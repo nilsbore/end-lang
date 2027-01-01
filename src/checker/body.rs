@@ -918,7 +918,7 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
-            for name in ["mut", "share", "give", "ref"] {
+            for name in ["mut", "share", "give", "ref", "dyn"] {
                 found.push(Suggestion { name: name.to_string(), kind: Suggested::Keyword, detail: String::new() });
             }
         }
@@ -1798,9 +1798,13 @@ impl<'a> BodyChecker<'a> {
     /// What a function gives of which others only know this.
     fn hides(&mut self, ty: Ty, bound: &Bound, written: &Spanned<ast::Type>, value: &Expr, results: &[Span]) {
         // Something like a `return` in the middle has the same problem, with a note that leads to the result.
+        let several = match bound.traits.iter().all(|trait_| self.infer.can_choose(trait_.id)) {
+            true => format!("The result can be an `A | B`, or `dyn {}` if others can add more", written.0),
+            false => format!("Use `dyn {}`, since a method of the trait changes the value, and an `A | B` cannot have it then", written.0),
+        };
         for error in self.errors.iter_mut().filter(|error| error.message.starts_with("expected ") && error.notes.iter().any(|note| note.span == written.1)) {
             let headline = error.message.split(". ").next().unwrap_or_default().to_string();
-            error.message = format!("{}. All values that this function gives need the same type, since others cannot know which one it is. Use `dyn {}` for several, or an `A | B`", headline, written.0);
+            error.message = format!("{}. All values that this function gives need the same type, since others cannot know which one it is. {}", headline, several);
         }
         if self.infer.open_kind(&ty) == Some(Kind::Any) {
             if self.errors.is_empty() {
@@ -1816,7 +1820,7 @@ impl<'a> BodyChecker<'a> {
         self.obligations.push(Obligation { ty, bound: bound.clone(), span, asked_by, of_parts: None });
     }
 
-    /// `dyn x`, where something says which trait.
+    /// `x.dyn`, where something says which trait.
     fn dyn_(&mut self, value: &Spanned<ast::Expr>, span: &Span, hint: Option<&Ty>) -> Expr {
         let wanted = hint.map(|ty| self.infer.resolve(ty).unheld().clone());
         let value = self.expr(value, None);
@@ -1826,14 +1830,14 @@ impl<'a> BodyChecker<'a> {
         }
         let Some(ty @ Ty::Dyn(_)) = wanted else {
             let message = match wanted {
-                Some(ty) if !matches!(ty, Ty::Meta(_)) => format!("expected {}, and not a `dyn`. Leave out the `dyn`", self.described(&ty)),
-                _ => "nothing says which trait this `dyn` is for. Give the variable a type, as in `let x: dyn Show = dyn ...`".to_string(),
+                Some(ty) if !matches!(ty, Ty::Meta(_)) => format!("expected {}, and not a `dyn`. Leave out the `.dyn`", self.described(&ty)),
+                _ => "nothing says which trait this `.dyn` is for. Give the variable a type, as in `let x: dyn Show = value.dyn`".to_string(),
             };
             return self.failed(message, span);
         };
         let Ty::Dyn(trait_) = &ty else { unreachable!("it was just looked at") };
         if let Ty::Dyn(_) = self.infer.shallow(&value.ty).unheld() {
-            return self.failed(format!("this is a `{}` already. Leave out the `dyn`", self.show(&value.ty)), span);
+            return self.failed(format!("this is a `{}` already. Leave out the `.dyn`", self.show(&value.ty)), span);
         }
         if let Some(message) = self.env.no_dyn(trait_) {
             return self.failed(message, span);

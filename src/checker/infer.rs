@@ -961,7 +961,7 @@ impl<'a> Infer<'a> {
 
     /// Whether all methods of a trait get exactly one value of the type, and only read it. Then the type
     /// of that value says which function to call.
-    fn can_choose(&self, id: TraitId) -> bool {
+    pub fn can_choose(&self, id: TraitId) -> bool {
         let mentions = |ty: &Ty| ty.any(&mut |ty| matches!(ty, Ty::Param(param) if param.index == 0));
         self.env.trait_(id).members.iter().all(|member| {
             let Some((first, others)) = member.params.split_first() else { return false };
@@ -1437,15 +1437,15 @@ impl<'a> Infer<'a> {
         if let Ty::Hidden(id, _) = &from {
             let name = &self.env.func(*id).name;
             return match &to {
-                Ty::Dyn(trait_) if self.implementation(&from, trait_).is_ok() => ". Write `dyn` in front of the value, which puts it on the heap".to_string(),
-                Ty::Hidden(..) => ". Each function gives a type of its own. For values of several, use `dyn`".to_string(),
+                Ty::Dyn(trait_) if self.implementation(&from, trait_).is_ok() => ". Write `.dyn` after the value, which puts it on the heap".to_string(),
+                Ty::Hidden(..) => ". Each function gives a type of its own. If they are the same, write it as the result of both. Otherwise, put each on the heap with `.dyn`".to_string(),
                 _ => format!(". Nothing else is known about what `{}` gives. If others have to know the type, write it there", name),
             };
         }
         if let Ty::Dyn(trait_) = &to {
             return match &from {
                 Ty::Dyn(_) => String::new(),
-                _ if self.implementation(&from, trait_).is_ok() => ". Write `dyn` in front of the value, which puts it on the heap".to_string(),
+                _ if self.implementation(&from, trait_).is_ok() => ". Write `.dyn` after the value, which puts it on the heap".to_string(),
                 _ => String::new(),
             };
         }

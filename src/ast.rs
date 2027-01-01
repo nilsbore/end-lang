@@ -410,7 +410,7 @@ pub enum Expr {
     Member(Box<Spanned<Self>>, Spanned<String>),
     /// `v[i]`. When the parser cannot tell this from type arguments, it is a `QualifiedIdent`.
     Index(Box<Spanned<Self>>, Box<Spanned<Self>>),
-    /// `dyn x`, which goes on the heap, and of which only its methods for a trait are known then
+    /// `x.dyn`, which goes on the heap, and of which only its methods for a trait are known then
     Dyn(Box<Spanned<Self>>),
     /// `a..b`, `a..` or `..b`, which is only possible as an index
     Range(Option<Box<Spanned<Self>>>, Option<Box<Spanned<Self>>>),

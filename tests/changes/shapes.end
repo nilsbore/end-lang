@@ -12,8 +12,8 @@ close Show & Shape
 
 def type Hidden = {size: i32}
 def (Show & Hidden).show(self: Hidden) -> String = "hidden " + self.size.toString()
-export def hidden(size: i32) -> dyn Show = dyn Hidden(size = size)
-export def several: Vec[dyn Show] = [hidden(1), dyn Point(x = 2)]
+export def hidden(size: i32) -> dyn Show = Hidden(size = size).dyn
+export def several: Vec[dyn Show] = [hidden(1), Point(x = 2).dyn]
 
 # That is a part of this one.
 export def around(n: i32) -> Show = (wrapped(n), 1)

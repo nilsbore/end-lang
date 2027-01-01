@@ -361,7 +361,6 @@ module.exports = grammar({
       $.access,
       $.try,
       $.unary_expression,
-      $.dyn_expression,
       $.not_expression,
       $.binary_expression,
       alias($._primitive_type, $.primitive_type),
@@ -458,14 +457,11 @@ module.exports = grammar({
 
     access: $ => prec(PREC.postfix, seq(field('value', $._expression), '.', field('permission', $.permission))),
 
-    permission: _ => choice('give', 'share', 'ref', 'mut'),
+    permission: _ => choice('give', 'share', 'ref', 'mut', 'dyn'),
 
     try: $ => prec(PREC.postfix, seq($._expression, '?')),
 
     unary_expression: $ => prec(PREC.unary, seq(field('operator', '-'), field('operand', $._expression))),
-
-    // `dyn Circle(2)`
-    dyn_expression: $ => prec(PREC.unary, seq('dyn', field('value', $._expression))),
 
     not_expression: $ => prec(PREC.not, seq('not', field('operand', $._expression))),
 

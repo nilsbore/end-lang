@@ -214,7 +214,7 @@ pub enum ExprKind {
     Record(Vec<(String, Expr)>),
     /// Position of the variant in the enum.
     Variant(usize, Vec<Expr>),
-    /// `dyn x`, whose type says for which trait.
+    /// `x.dyn`, whose type says for which trait.
     Dyn(Box<Expr>),
     /// An `A` as an `A | B`. The type of the value is exactly one of those.
     OneOf(Box<Expr>),

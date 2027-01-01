@@ -142,18 +142,18 @@ This is **end-lang**, an experimental programming language that combines structu
 def draw(shape: Show) -> String = shape.show()                  # any type with `Show`, which is known where it is called
 def odds(n: i32) -> Iterate[i32] = range(0, n).filter(fn(x) => x % 2 == 1)      # one type, which only this function knows
 
-let shapes: Vec[dyn Show] = [dyn Circle(2), dyn Square(3)]      # different types, each on the heap
+let shapes: Vec[dyn Show] = [Circle(2).dyn, Square(3).dyn]      # different types that nobody knows here, each on the heap
 for shape in shapes: print(draw(shape))
-def evens(n: i32) -> dyn Iterate[i32] = dyn range(0, n).filter(fn(x) => x % 2 == 0)
 ```
 
 - `x: Show` is for every type with the trait, and as fast as `x: T` with `for T: Show`. `a: Show, b: Show` can be two types
 - `-> Show` gives a value on the stack, as fast as if the type was written. Whoever calls it only knows the trait, so the function can change the type later. All of its values need the same type, each such function has one of its own, and a value always moves
-- What it gives can borrow from all arguments, like a function does. It is only for a whole result, as in `-> Show` or `-> Show & {id: i32}`, and not for a method of a trait, or inside of another type. There, it is `dyn Show`
-- `dyn x` puts a value on the heap, and something has to say for which trait, such as the type of a variable, parameter or result. It is always written, also where a `dyn Show` is expected
+- What it gives can borrow from all arguments, like a function does. It is only for a whole result, as in `-> Show` or `-> Show & {id: i32}`, and not for a method of a trait, or inside of another type. There, it can be `dyn Show`
+- `dyn` is for when nothing else works: a list or field for types that others can add, such as the views of an interface, or one of several iterators. Before that, think of a parameter `x: Show`, a result `-> Show`, and an `A | B` if all types are known, which needs no heap and is faster.
+  An `A | B` has no trait whose methods change the value, such as `Iterate`
+- `x.dyn` makes the value, and then puts it on the heap. Something has to say for which trait, such as the type of a variable, parameter or result. It is always written, also where a `dyn Show` is expected
 - A `dyn Show` is a type like all others. It has the trait, and those that it asks for, but nobody finds out which type is inside. It moves, and a `.share` is independent
 - There is none for a trait whose methods do not have the type only as their first parameter, such as `Equal` and `Add`, or that give a `mut` of something in it
-- If there are only some types, an `A | B` needs no heap, and is faster
 
 ### Tuples
 
@@ -1392,7 +1392,7 @@ Rules that are easy to miss:
   they are only written once, except for `len`, `isEmpty`, `get`, `first` and `last`, where counting an owner would cost too much. Where a function returns `v[a..]`, `is_slice_of` in `permissions.rs` makes the list move. `s[i]` is `s.whole[s.placeOf(i)]`
 - `v[a..b].mut` is a call of `mutPartOf` or `mutRestOf` (`Expr::is_lent_part`), which is never there in a compiled program. `take_part` in `lower.rs` moves the list into a slice before the call, and back after it. So the list has one owner, and is not copied. Nobody
   can look at it in between, since it is borrowed. That only works for arguments, which `permissions.rs` makes sure of. Nothing else may take the place of such a slice, or the rest of the list would be gone (`is_others_part`). `v[a..b][i]` as a place is a call of `elementOfPart`
-- `dyn Show` is a `Ty::Dyn`, and `dyn x` an `ExprKind::Dyn`. To the checker of the last form, it is a handle that only the runtime looks into. In fact, it is the address of a `DynBox` of the prelude, with the address of a table and the value. `DynPart` in `emit.rs` has the functions behind it.
+- `dyn Show` is a `Ty::Dyn`, and `x.dyn` an `ExprKind::Dyn`. To the checker of the last form, it is a handle that only the runtime looks into. In fact, it is the address of a `DynBox` of the prelude, with the address of a table and the value. `DynPart` in `emit.rs` has the functions behind it.
   Only `Make` and `Call` turn a handle into a box or the other way around, so they are all that has to be believed. `Env::dyn_methods` is the order of the table, and `Env::no_dyn` says which traits have none. In `borrows.rs` it is like a function value, which can hold what it borrowed
 - The result of `def f() -> Show` is a `Ty::Hidden` with `f` and its type arguments, and `FuncDef::hides` has what is known about it. The checker treats it like a type parameter with this bound, but as something that can have a `Cleanup`, and can borrow. The body is checked against an unknown type, which is `typed::Body::hidden` then.
   Only `Program::known` of the code generation looks at that, and everything there has to get its types from it, instead of from `subst`. So other modules depend on the body, and for `changes.rs` such a function is a generic one. `endless_results` finds types that would contain themselves, once all bodies are checked

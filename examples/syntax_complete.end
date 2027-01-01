@@ -79,9 +79,9 @@ def describe(thing: Printable) -> String = "This is " + thing.toString()
 # Only the function knows which type this is, and others that it can be printed
 def nameOf(host: Person) -> Printable = host.share
 
-# `dyn` puts a value on the heap, where only its trait is known. So a list can have several types
+# `dyn` is for a list whose types nobody knows here. Each value is on the heap. If there are only some types, an `A | B` is better
 def introduce(guests: Vec[dyn Printable]) -> Vec[String] = guests.map(fn(guest) => guest.toString())
-def guestsOf(host: Person) -> Vec[dyn Printable] = [dyn host]
+def guestsOf(host: Person) -> Vec[dyn Printable] = [host.dyn]
 
 # Functions can require intersection types
 def printAndReturn(x: given T) -> T for T: Printable =

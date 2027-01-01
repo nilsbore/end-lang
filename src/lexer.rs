@@ -284,6 +284,7 @@ impl Token {
                 | Token::Question
                 | Token::Give
                 | Token::Share
+                | Token::Dyn
                 | Token::Ref
                 | Token::Mut
         )

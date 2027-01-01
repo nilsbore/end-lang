@@ -23,20 +23,20 @@ def name(self: Words) -> ref[self] String = self.title
 close Loud & Words
 def type Temp without copy = {name: String, cleanup: Cleanup}
 def (Show & Temp).show(self: Temp) -> String = self.name
-def temp(name: String) -> dyn Show = dyn Temp(name = name, cleanup = onRelease(fn() => print("cleaned", name)))
+def temp(name: String) -> dyn Show = Temp(name = name, cleanup = onRelease(fn() => print("cleaned", name))).dyn
 def shown(x: Show) -> String = "<" + x.show() + ">"
 def each(all: Vec[dyn Show]) -> () = for x in all: print(shown(x))
 def main() -> () =
-    let loud: dyn Loud = dyn Words(words = ["a", "b"], title = "T")
+    let loud: dyn Loud = Words(words = ["a", "b"], title = "T").dyn
     print(loud.show(), loud.loud(2), loud.name(), shown(loud))
     let same = loud.share
     print(loud.give.finish(), same.show())
-    let deep: dyn Node = dyn Leaf(n = 1)
-    for _ in range(0, 100000): deep = dyn Inner(left = deep.give, others = [])
+    let deep: dyn Node = Leaf(n = 1).dyn
+    for _ in range(0, 100000): deep = Inner(left = deep.give, others = []).dyn
     print("made")
-    let small: dyn Node = dyn Inner(left = dyn Leaf(n = 1), others = [])
+    let small: dyn Node = Inner(left = Leaf(n = 1).dyn, others = []).dyn
     let before = small.share
-    let leaf: dyn Node = dyn Leaf(n = 5)
+    let leaf: dyn Node = Leaf(n = 5).dyn
     small.mut.grow(leaf)
     print(small.depth(), before.depth())
     if true:
@@ -48,11 +48,11 @@ def main() -> () =
     let _ = list.mut.remove(0)
     print("removed")
     let prefix = ["x", "y"]
-    let mapped: dyn Iterate[String] = dyn ["p", "q"].items().map(fn(s) => s + prefix[0])
+    let mapped: dyn Iterate[String] = ["p", "q"].items().map(fn(s) => s + prefix[0]).dyn
     for s in mapped.give: print(s)
     let task = spawn(fn() => small.depth() + before.depth())
     print(task.wait())
-    let maybe: Option[dyn Show] = Some(dyn Words(words = ["z"], title = ""))
+    let maybe: Option[dyn Show] = Some(Words(words = ["z"], title = "").dyn)
     print(maybe.map(fn(x) => x.show()), match maybe:
         | Some(x) => shown(x)
         | None => "")

@@ -4541,42 +4541,42 @@ fn a_trait_can_be_the_type_of_a_parameter() {
 fn a_dyn_is_any_type_with_a_trait() {
     let with = |code: &str| format!("def trait Show for T: type = {{show: (T) -> String}}\ndef trait Grow for T: Show = {{grow: (mut T) -> ()}}\ndef type A = {{n: i32}}\ndef type B without copy = {{v: Vec[i32]}}\ndef (Show & A).show(self: A) -> String = \"\"\ndef (Show & B).show(self: B) -> String = \"\"\ndef (Grow & A).grow(self: mut A) -> () = self.n += 1\n{}", code);
     for source in [
-        "def f(x: dyn Show) -> String = x.show()\ndef g() -> String = f(dyn A(n = 1)) + f(dyn B(v = []))",
-        "def f(b: bool) -> Vec[dyn Show] = [dyn A(n = 1), if b: dyn A(n = 2) else: dyn B(v = [])]",
+        "def f(x: dyn Show) -> String = x.show()\ndef g() -> String = f(A(n = 1).dyn) + f(B(v = []).dyn)",
+        "def f(b: bool) -> Vec[dyn Show] = [A(n = 1).dyn, if b: A(n = 2).dyn else: B(v = []).dyn]",
         // It has the trait itself, and the one that this asks for.
         "def f(x: Show) -> String = x.show()\ndef g(x: dyn Show, y: dyn Grow) -> String = f(x) + f(y) + y.show()",
         "def f(x: mut dyn Grow) -> () = x.mut.grow()",
-        "def f(n: i32) -> dyn Iterate[i32] = dyn range(0, n).map(fn(x) => x * 2)\ndef g() -> Vec[i32] = collect(f(1).filter(fn(x) => x > 1))",
-        "def f(x: T) -> dyn Show for T: Show = dyn x.share",
-        "def f() -> Result[dyn Show, String] = Ok(dyn A(n = 1))",
-        "def type C without copy = {x: dyn Show, other: Option[dyn Show]}\ndef f(a: A) -> C = {x = dyn a, other = None}",
+        "def f(n: i32) -> dyn Iterate[i32] = range(0, n).map(fn(x) => x * 2).dyn\ndef g() -> Vec[i32] = collect(f(1).filter(fn(x) => x > 1))",
+        "def f(x: T) -> dyn Show for T: Show = x.share.dyn",
+        "def f() -> Result[dyn Show, String] = Ok(A(n = 1).dyn)",
+        "def type C without copy = {x: dyn Show, other: Option[dyn Show]}\ndef f(a: A) -> C = {x = a.dyn, other = None}",
         "def (ToString & dyn Show).toString(self: dyn Show) -> String = self.show()\ndef f(x: dyn Show) -> () = print(x)",
-        "def all: Vec[dyn Show] = [dyn A(n = 1)]",
+        "def all: Vec[dyn Show] = [A(n = 1).dyn]",
     ] {
         accepts(&with(source));
     }
     for (source, message) in [
-        ("def f(x: dyn Show) -> i32 = 1\ndef g() -> i32 = f(A(n = 1))", "expected `dyn Show`, found `A`. Write `dyn` in front of the value"),
-        ("def f() -> dyn Show = dyn 1", "`i32` does not implement `Show`"),
-        ("def f() -> () =\n    let x = dyn A(n = 1)", "nothing says which trait this `dyn` is for"),
-        ("def f() -> i32 = dyn 1", "Leave out the `dyn`"),
-        ("def f(x: given dyn Show) -> dyn Show = dyn x.give", "this is a `dyn Show` already"),
+        ("def f(x: dyn Show) -> i32 = 1\ndef g() -> i32 = f(A(n = 1))", "expected `dyn Show`, found `A`. Write `.dyn` after the value"),
+        ("def f() -> dyn Show = 1.dyn", "`i32` does not implement `Show`"),
+        ("def f() -> () =\n    let x = A(n = 1).dyn", "nothing says which trait this `.dyn` is for"),
+        ("def f() -> i32 = 1.dyn", "Leave out the `.dyn`"),
+        ("def f(x: given dyn Show) -> dyn Show = x.give.dyn", "this is a `dyn Show` already"),
         ("def f(x: dyn Show) -> dyn Show = x", "`x` is only borrowed here"),
         ("def f(x: dyn Grow) -> () = x.mut.grow()", "`x` can only be read here"),
-        ("def f(b: B) -> dyn Show = dyn b", "`b`"),
-        ("def f() -> () =\n    let b = B(v = [])\n    let x: dyn Show = dyn b.give\n    print(b.v)", "was moved"),
+        ("def f(b: B) -> dyn Show = b.dyn", "`b`"),
+        ("def f() -> () =\n    let b = B(v = [])\n    let x: dyn Show = b.give.dyn\n    print(b.v)", "was moved"),
         ("def f(x: dyn A) -> () = ()", "`A` is no trait"),
         ("def f(x: dyn (Show & Grow)) -> () = ()", "a `dyn` is for a single trait"),
         ("def f(x: A | dyn Show) -> () = ()", "only types with a name can be in an `A | B`"),
         ("def f(x: dyn Equal) -> () = ()", "`equals` needs two values of the same type"),
-        ("def f() -> () =\n    let x: dyn Add = dyn 1", "there is no `dyn Add`"),
+        ("def f() -> () =\n    let x: dyn Add = 1.dyn", "there is no `dyn Add`"),
         ("def f(x: Vec[dyn CollectionMut[i32, i32]]) -> () = ()", "`changeAt` gives something that can be changed"),
         ("def trait New for T: type = {new: () -> T}\ndef f(x: dyn New) -> () = ()", "`new` has no value of the type as its first parameter"),
         ("def trait Same for T: type = {same: (T) -> T}\ndef f(x: dyn Same) -> () = ()", "`same` gives a value of the type"),
         // What it borrows is not forgotten.
-        ("def f() -> dyn Iterate[i32] =\n    let v = [1]\n    dyn v.items().map(fn(x) => 1)", "borrows from `v`"),
-        ("def f(v: mut Vec[A]) -> () =\n    let it: dyn Iterate[ref A] = dyn v.items()\n    v.mut.push(A(n = 1))\n    for x in it.give: print(x.n)", "`v` cannot be changed while it is borrowed"),
-        ("def f(v: mut Vec[i32]) -> () =\n    let it: dyn Iterate[i32] = dyn v.items().map(fn(x) => 1)\n    v.mut.push(1)\n    for x in it.give: print(x)", "`v` cannot be changed while it is borrowed"),
+        ("def f() -> dyn Iterate[i32] =\n    let v = [1]\n    v.items().map(fn(x) => 1).dyn", "borrows from `v`"),
+        ("def f(v: mut Vec[A]) -> () =\n    let it: dyn Iterate[ref A] = v.items().dyn\n    v.mut.push(A(n = 1))\n    for x in it.give: print(x.n)", "`v` cannot be changed while it is borrowed"),
+        ("def f(v: mut Vec[i32]) -> () =\n    let it: dyn Iterate[i32] = v.items().map(fn(x) => 1).dyn\n    v.mut.push(1)\n    for x in it.give: print(x)", "`v` cannot be changed while it is borrowed"),
     ] {
         rejects(&with(source), message);
     }
@@ -4593,26 +4593,27 @@ fn a_result_can_hide_its_type() {
         // It also has what the trait asks for, and can be passed to everything that only asks for these.
         "def f() -> Grow = A(n = 1)\ndef g(x: Show) -> String = x.show()\ndef h() -> String = g(f()) + f().show()",
         "def f() -> Grow = A(n = 1)\ndef g() -> String =\n    let x = f()\n    x.mut.grow()\n    x.show()",
-        "def f() -> Show = A(n = 1)\ndef g() -> Vec[dyn Show] = [dyn f(), dyn B(v = [])]",
+        "def f() -> Show = A(n = 1)\ndef g() -> Vec[dyn Show] = [f().dyn, B(v = []).dyn]",
         "def f() -> Show & {n: i32} = A(n = 1)\ndef g() -> i32 = f().n",
         "def f(x: given T) -> Show for T: Show = x\ndef g() -> String = f(f(B(v = []))).show()",
         "def f(a: given Show, b: Show) -> Show = a",
         "def f(v: Vec[A]) -> Iterate[ref A] = v.items()",
         "def A.more(self: A) -> Iterate[i32] = range(0, self.n)",
         // A type for the next round that is always as large
-        "def type L without copy = {next: Option[dyn Show]}\ndef (Show & L).show(self: L) -> String = \"\"\ndef f(n: i32) -> Show = L(next = if n == 0: None else: Some(dyn f(n - 1)))",
+        "def type L without copy = {next: Option[dyn Show]}\ndef (Show & L).show(self: L) -> String = \"\"\ndef f(n: i32) -> Show = L(next = if n == 0: None else: Some(f(n - 1).dyn))",
     ] {
         accepts(&with(source));
     }
     for (source, message) in [
         ("def f(b: bool) -> Show = if b: A(n = 1) else: B(v = [])", "All values that this function gives need the same type"),
-        ("def f(b: bool) -> Show =\n    if b: return A(n = 1)\n    B(v = [])", "Use `dyn Show` for several"),
+        ("def f(b: bool) -> Show =\n    if b: return A(n = 1)\n    B(v = [])", "The result can be an `A | B`, or `dyn Show` if others can add more"),
         ("def f() -> Show = 1", "`i32` does not implement `Show`"),
         ("def f() -> Show = panic(\"\")", "nothing here says which type with `Show` this is"),
         // Nobody else knows more.
         ("def f() -> Show = A(n = 1)\ndef g() -> i32 = f().n", "`Show of f` has no field `n`"),
         ("def f() -> Show = A(n = 1)\ndef g() -> A = f()", "Nothing else is known about what `f` gives"),
         ("def f() -> Show = A(n = 1)\ndef g() -> () = f().mut.grow()", "grow"),
+        ("def f(b: bool) -> Iterate[i32] = if b: range(0, 1) else: [1].items()", "Use `dyn Iterate[i32]`, since a method of the trait changes the value"),
         ("def f() -> Show = A(n = 1)\ndef g() -> Show = A(n = 1)\ndef h() -> i32 = [f(), g()].len()", "Each function gives a type of its own"),
         // It moves, also if it could be copied.
         ("def f() -> Show = A(n = 1)\ndef g() -> () =\n    let a = f()\n    let b = Some(a.give)\n    print(a.show())", "`a` is used after it was moved"),

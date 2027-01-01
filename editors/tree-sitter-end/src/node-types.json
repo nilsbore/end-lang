@@ -74,10 +74,6 @@
         "named": true
       },
       {
-        "type": "dyn_expression",
-        "named": true
-      },
-      {
         "type": "float",
         "named": true
       },
@@ -956,22 +952,6 @@
     "type": "continue_statement",
     "named": true,
     "fields": {}
-  },
-  {
-    "type": "dyn_expression",
-    "named": true,
-    "fields": {
-      "value": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "_expression",
-            "named": true
-          }
-        ]
-      }
-    }
   },
   {
     "type": "dyn_type",

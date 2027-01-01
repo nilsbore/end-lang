@@ -30,7 +30,7 @@ def main() -> () =
     let doubled: Array[i32, slots * 2] = row() + row()
     print(doubled.toVec(), padded(1), among("a"))
     for x in several: print(x.show())
-    let inside: dyn Show = dyn Line(1, 2)
+    let inside: dyn Show = Line(1, 2).dyn
     print(hidden(3).show() + inside.show())
     let found = [around(1), around(2)]
     print(found[0].show() + twice(fn(x) => x.share, found[1].share).show())

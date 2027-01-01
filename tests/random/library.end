@@ -155,7 +155,7 @@ def more(self: mut Tree) -> () = growT(self.mut)
 def back(self: given Tree) -> Tree = self
 close Hidden & Tree
 def behindDyn(t: given Tree, kept: mut Vec[Tree]) -> Tree =
-    let all: Vec[dyn Hidden] = [dyn t.give]
+    let all: Vec[dyn Hidden] = [t.give.dyn]
     let old = all[0].share
     all[0].mut.more()
     let _ = cap(old.total() + all[0].total())

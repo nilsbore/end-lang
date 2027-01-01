@@ -26,7 +26,7 @@ def (Show & Temp).show(self: Temp) -> String = self.name
 def draw(x: Show) -> String = "<" + x.show() + ">"
 def number() -> Show & {n: i32} = A(n = 8)
 
-def walk(n: i32) -> Show = Link(next = if n == 0: None else: Some(dyn walk(n - 1)))
+def walk(n: i32) -> Show = Link(next = if n == 0: None else: Some(walk(n - 1).dyn))
 def type Link without copy = {next: Option[dyn Show]}
 def (Show & Link).show(self: Link) -> String = match self.next:
     | Some(next) => "-" + next.show()
@@ -48,7 +48,7 @@ def main() -> () =
     print(pick(1).show(), pick(5).show())
     let all = [one(1), one(2)]
     for x in all: print(x.show())
-    let boxed: Vec[dyn Show] = [dyn one(3), dyn three()]
+    let boxed: Vec[dyn Show] = [one(3).dyn, three().dyn]
     for x in boxed: print(x.show())
     let it = evens(9)
     print(it.mut.next(), it.mut.next())
