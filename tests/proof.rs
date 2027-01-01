@@ -68,16 +68,22 @@ fn lean_agrees() {
     assert!(errors.is_empty(), "{}", errors);
     println!("{}", printed);
 
+    // What a `dyn` would be, which `src/mir/tests.rs` writes.
+    let (printed, errors) = check(&[root().join("tests/mir/dyn.mir")]);
+    assert!(errors.is_empty(), "{}", errors);
+    println!("{}", printed);
+
     // Mistakes that nobody noticed before a rule was proven, and then one mistake in each file.
     let mut wrong: Vec<PathBuf> = fs::read_dir(root().join("tests/mir/wrong")).unwrap().map(|entry| entry.unwrap().path()).collect();
     assert!(!wrong.is_empty());
-    for path in paths.iter().filter(|path| path.ends_with("main.mir")) {
+    let dyn_ = root().join("tests/mir/dyn.mir");
+    for path in paths.iter().filter(|path| path.ends_with("main.mir")).chain([&dyn_]) {
         let text = fs::read_to_string(path).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         for (at, line) in lines.iter().enumerate() {
             // Where the program ends, nothing has to be released.
             let is_release = line.starts_with("  release ") && lines[at + 1..].iter().find(|line| is_end(line)).map_or(false, |end| !end.contains("unreachable") && end.trim() != "stop");
-            if !(line.starts_with("  unique ") || is_release && at % 10 == 0) {
+            if !(line.starts_with("  unique ") || is_release && (at % 10 == 0 || *path == dyn_)) {
                 continue;
             }
             for twice in [false, true] {

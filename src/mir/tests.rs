@@ -328,3 +328,98 @@ fn different_members_are_lent_together() {
     assert!(swap([Place::local(0), member(1)]).is_err());
     assert!(swap([member(1), Place::local(0)]).is_err());
 }
+
+/// The plan for `dyn Bag`: to whoever uses one, it is a handle, which nobody else can look into. Behind that is a box with the address of the methods and the
+/// value. Functions for each type make it, and call the methods of the value. They see the box, and so they are checked like all others. Only that the
+/// methods in a box are for the type of its value has to be believed. `tests/proof.rs` gives the same file to the checker that is proven.
+#[test]
+fn a_dyn_can_be_a_handle() {
+    const NUMBER: TypeId = 0;
+    const NOTHING: TypeId = 1;
+    const LIST: TypeId = 2;
+    const DYN: TypeId = 3;
+    const BOXED: TypeId = 4;
+    const ALL: TypeId = 7;
+    let named = |name: &str, offset: u64, ty: TypeId| Field { name: name.to_string(), offset, ty };
+    let types = Types(vec![
+        plain("i32", 4, false, Shape::Plain("i32")),
+        plain("()", 0, false, Shape::Record(Vec::new())),
+        plain("Vec[i32]", 8, true, Shape::Vec(NUMBER)),
+        plain("dyn-Bag", 8, true, Shape::Handle),
+        plain("Bag-of-Vec[i32]", 8, true, Shape::Box(5)),
+        plain("Bag-of-Vec[i32]'", 16, true, Shape::Record(vec![named("methods", 0, 6), named("value", 8, LIST)])),
+        plain("i64", 8, false, Shape::Plain("i64")),
+        plain("Vec[dyn-Bag]", 8, true, Shape::Vec(DYN)),
+    ]);
+    let (owned, borrowed, pointer) = (Kind::Owned, Kind::Borrowed, Kind::Pointer);
+    let called = |symbol: &str, params: &[(TypeId, Kind)], result: TypeId, args: Vec<Arg>| {
+        let signature = Signature { params: params.iter().map(|(ty, kind)| param(*ty, *kind)).collect(), result, gives_mut: false };
+        Value::Call(Callee::Func(symbol.to_string(), false), Box::new(signature), args)
+    };
+    let function = |symbol: &str, params: usize, locals: &[(TypeId, Kind)], ops: Vec<Op>| {
+        let all: Vec<_> = locals.iter().map(|(ty, kind)| param(*ty, *kind)).collect();
+        let result = locals.len() - 1;
+        let statements = ops.into_iter().map(|op| Statement { op, span: 0..0 }).collect();
+        let mut function = Function {
+            symbol: symbol.to_string(),
+            signature: Signature { params: all[..params].to_vec(), result: locals[result].0, gives_mut: false },
+            locals: all.iter().map(|param| Local { ty: param.ty, kind: param.kind, is_lent: false }).collect(),
+            captures: Vec::new(),
+            result,
+            blocks: vec![Block { entry: check::State::default(), statements, end: End::Return }],
+        };
+        check::annotate(&types, &mut function).and_then(|()| check(&types, &function)).unwrap_or_else(|error| panic!("{}: {}", symbol, error));
+        plant_mistakes(&types, &function);
+        function
+    };
+    let read = |id: LocalId| Arg::Borrow(Input::Place(Place::local(id)));
+    let constant = |value: i64, ty: TypeId| Operand::Constant(Constant::Int(value.into()), ty);
+    let value = || Place::local(0).then(Step::Inside).then(Step::Field(1));
+    let make = |from: LocalId| called("make", &[(LIST, owned)], DYN, vec![Arg::Own(Operand::Move(from))]);
+    let size = |place: Place| called("dyn size", &[(DYN, borrowed)], NUMBER, vec![Arg::Borrow(Input::Place(place))]);
+    let add = |place: Place| called("dyn add", &[(DYN, pointer), (NUMBER, borrowed)], NOTHING, vec![Arg::Mut(place), Arg::Borrow(Input::Constant(Constant::Int(5), NUMBER))]);
+    let all = [
+        // A `dyn` is made, shared, changed, and put into a list.
+        function("use", 2, &[(LIST, owned), (ALL, owned), (DYN, owned), (DYN, owned), (NOTHING, owned), (DYN, borrowed), (NUMBER, owned)], vec![
+            Op::Assign(2, make(0)),
+            Op::Assign(3, Value::Use(Operand::Copy(Place::local(2)))),
+            Op::Assign(4, add(Place::local(2))),
+            Op::Release(2),
+            Op::Assign(4, called("push", &[(ALL, pointer), (DYN, owned)], NOTHING, vec![Arg::Mut(Place::local(1)), Arg::Own(Operand::Move(3))])),
+            Op::Unique(Place::local(1)),
+            Op::Assign(4, add(Place::local(1).then(Step::Element(Index::Constant(0), At(0..0))))),
+            Op::Assign(5, Value::Borrow(Place::local(1).then(Step::Element(Index::Constant(0), At(0..0))))),
+            Op::Assign(6, size(Place::local(5))),
+            Op::Release(1),
+        ]),
+        // And these see the box. Only the types of their parameters and results are others than those that callers believe.
+        function("make for Vec[i32]", 1, &[(LIST, owned), (5, owned), (BOXED, owned)], vec![
+            Op::Assign(1, Value::Record(vec![constant(0, 6), Operand::Move(0)])),
+            Op::Assign(2, Value::Boxed(Operand::Move(1))),
+        ]),
+        function("size for Vec[i32]", 1, &[(BOXED, borrowed), (NUMBER, owned)], vec![
+            Op::Assign(1, called("len", &[(LIST, borrowed)], NUMBER, vec![Arg::Borrow(Input::Place(value()))])),
+        ]),
+        function("add for Vec[i32]", 2, &[(BOXED, pointer), (NUMBER, borrowed), (NOTHING, owned)], vec![
+            Op::Unique(Place::local(0)),
+            Op::Assign(2, called("add", &[(LIST, pointer), (NUMBER, borrowed)], NOTHING, vec![Arg::Mut(value()), read(1)])),
+        ]),
+    ];
+    let mut text = text::types(&types) + "\n";
+    let mut declared = BTreeMap::new();
+    for statement in all.iter().flat_map(|function| &function.blocks[0].statements) {
+        if let Op::Assign(_, Value::Call(Callee::Func(symbol, _), signature, _)) = &statement.op {
+            declared.insert(symbol.clone(), text::declaration(&types, symbol, signature));
+        }
+    }
+    text.extend(declared.into_values());
+    for function in &all {
+        text += "\n";
+        text += &text::function(&types, function, &[]);
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mir/dyn.mir");
+    if std::env::var_os("UPDATE_MESSAGES").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n"), text);
+}
