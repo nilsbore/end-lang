@@ -1058,12 +1058,12 @@ impl Env {
         self.modules[module].scope.get(name).or_else(shared).copied()
     }
 
-    /// The operator that a trait of the prelude is for, such as `Add`. Not for `Order`, which gives a number.
+    /// The operator that a trait of the prelude is for, such as `Add` or `AddInPlace`. Not for `Order`, which gives a number.
     pub fn operator(&self, id: TraitId) -> Option<BinaryOp> {
         if id.module != PRELUDE {
             return None;
         }
-        Some(match &self.trait_(id).name[..] {
+        Some(match self.trait_(id).name.trim_end_matches("InPlace") {
             "Add" => BinaryOp::Add,
             "Subtract" => BinaryOp::Sub,
             "Multiply" => BinaryOp::Mul,
@@ -1072,6 +1072,11 @@ impl Env {
             "Equal" => BinaryOp::Eq,
             _ => return None,
         })
+    }
+
+    /// Whether this is `AddInPlace`, or another trait of the prelude for `+=` and the like.
+    pub fn is_in_place(&self, id: TraitId) -> bool {
+        id.module == PRELUDE && self.trait_(id).name.ends_with("InPlace")
     }
 
     pub fn prelude_trait(&self, name: &str) -> Option<TraitId> {

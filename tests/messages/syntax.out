@@ -148,14 +148,14 @@ Error: expected `:`, found `if`
     │ Help: Write `elif`
 ────╯
 
-Error: expected an expression, found `=`
-    ╭─[ tests/messages/syntax.end:39:8 ]
+Error: expected end of line, found `+=`
+    ╭─[ tests/messages/syntax.end:39:11 ]
     │
- 39 │     a += 1
-    │        ┬
-    │        ╰── this is `=`
+ 39 │     a = b += 1
+    │           ─┬
+    │            ╰── this is `+=`
     │
-    │ Help: There is no `+=`. Write `a = a + b`
+    │ Help: It changes a variable, on a line of its own, and gives no value. In a value, write `a + b`
 ────╯
 
 Error: expected a variable name, but `mut` is a reserved word

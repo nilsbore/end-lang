@@ -691,6 +691,20 @@ fn defaults_of_type_parameters_can_be_renamed() {
 }
 
 #[test]
+fn a_changed_variable_is_renamed_once() {
+    let source = "def main() -> () =\n    const let count = 1\n    const for x in [1, 2]:\n        const if x > count: const count += x\n        print(count, const count * 2)\n    let f = fn(y: i32) => y + count\n    print(f(count))\n";
+    let directory = world(&[("a.end", source)]);
+    let mut editor = Editor::new(directory.path());
+    editor.open("a.end", source);
+    for place in ["const let cou|nt", "const cou|nt += ", "print(cou|nt", "y + cou|nt"] {
+        let marked = source.replacen(&place.replace('|', ""), place, 1);
+        let answer = editor.at("rename", "a.end", &marked, json!({"newName": "total"}));
+        let changes = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{}: {}", place, answer));
+        assert_eq!(changes.values().next().unwrap().as_array().unwrap().len(), 7, "{}", place);
+    }
+}
+
+#[test]
 fn defaults_can_be_renamed() {
     let source = "def usual: i32 = 80\ndef type Port = {number: i32 = usual}\ndef type Server = {port: Port = Port(number = usual), name: String = \"a\"}\ndef f(n: i32 = usual, p: Port = Port()) -> i32 = n\ndef main() -> () = print(Server(port = Port()).port.number)\n";
     let directory = world(&[("a.end", source)]);

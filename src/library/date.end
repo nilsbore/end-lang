@@ -187,6 +187,8 @@ def (Subtract[Moment, Duration] & Moment).subtract(self: Moment, earlier: Moment
     if self < earlier: return seconds(0)
     seconds(f64(self.seconds - earlier.seconds) + f64(self.nanoseconds - earlier.nanoseconds) / 1000000000.0)
 
+def AddInPlace[Duration] & Moment
+
 def Equal & Moment
 def Order & Moment
 def Hash & Moment
@@ -237,7 +239,7 @@ def readMoment(text: String) -> Option[Moment] =
     let nanoseconds = 0
     if rest.startsWith("."):
         let length = 0
-        while digits(rest, length + 1, length + 2).isSome(): length = length + 1
+        while digits(rest, length + 1, length + 2).isSome(): length += 1
         if length == 0: return None
         let digits_ = rest.slice(1, min(length, 9) + 1)
         nanoseconds = i32(digits_.toInt()?) * i32(pow(10.0, f64(9 - digits_.len())))

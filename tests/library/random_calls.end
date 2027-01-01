@@ -20,7 +20,7 @@ def boundary(random: mut Random, text: String) -> i32 =
 
 def callText(random: mut Random, a: String, b: String) -> String =
     let (x, y) = (boundary(random.mut, a), boundary(random.mut, a))
-    match random.mut.within(range(0, 29)):
+    match random.mut.within(range(0, 30)):
         | 0 => a + b
         | 1 => a.slice(min(x, y), max(x, y))
         | 2 => a.toUpper()
@@ -49,10 +49,15 @@ def callText(random: mut Random, a: String, b: String) -> String =
         | 25 => a.padStart(random.mut.within(range(-1, 9)))
         | 26 => a.padEnd(random.mut.within(range(-1, 9)), 'ß')
         | 27 => a.toFloat().map(fn(n) => n.toFixed(x)).or(b)
+        | 28 =>
+            let text = a
+            for _ in range(0, random.mut.within(range(0, 9))): text += b
+            text
         | _ => a.get(x, y).or(b)
 
-def callList(random: mut Random, list: mut Vec[String], other: Vec[String], text: String) -> () = match random.mut.within(range(0, 14)):
+def callList(random: mut Random, list: mut Vec[String], other: Vec[String], text: String) -> () = match random.mut.within(range(0, 15)):
     | 0 => list.mut.push(text)
+    | 14 => if list.len() > 0: list[random.mut.within(range(0, list.len()))] += text
     | 1 =>
         let _ = list.mut.pop()
     | 2 => list.mut.insert(random.mut.within(range(0, list.len() + 1)), text)

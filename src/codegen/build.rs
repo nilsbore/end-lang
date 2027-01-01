@@ -764,8 +764,27 @@ impl Builder<'_, '_> {
 
     /// What generic code does with an operator, if the type turns out to be a number or the like. That is a single instruction, and no call.
     fn operator(&mut self, target: LocalId, callee: &ir::Callee, args: &[ir::Argument]) -> Result<bool, String> {
-        let (ir::Callee::Member { trait_, ty, .. }, [ir::Argument::Value(left), ir::Argument::Value(right)]) = (callee, args) else { return Ok(false) };
+        let (ir::Callee::Member { trait_, ty, .. }, [left, ir::Argument::Value(right)]) = (callee, args) else { return Ok(false) };
         let ty = self.known(ty);
+        let left = match left {
+            ir::Argument::Value(left) => left,
+            // `a += b`
+            ir::Argument::Mut(place) => {
+                let (Ty::Prim(prim), Some(op)) = (&ty, self.module.program.env.operator(trait_.id)) else { return Ok(false) };
+                // A text grows where it is.
+                if *prim == Prim::String || trait_.args.iter().any(|arg| self.known(arg) != ty) {
+                    return Ok(false);
+                }
+                let (at, found) = self.place(place, true)?;
+                let value = Value::Binary(Input::Place(at.clone()), op, self.input(right)?);
+                let sum = self.temporary(found, Kind::Owned);
+                self.assign(sum, value);
+                self.push(Op::Replace(at, Operand::Move(sum)));
+                // Nobody asks for the result, which is `()`.
+                self.assign(target, Value::Record(Vec::new()));
+                return Ok(true);
+            }
+        };
         let (Ty::Prim(_), Some(op)) = (&ty, self.module.program.env.operator(trait_.id)) else { return Ok(false) };
         let result = if op == BinaryOp::Eq { Ty::Prim(Prim::Bool) } else { ty.clone() };
         let found = self.types().get(self.locals[target].ty).ty.clone();

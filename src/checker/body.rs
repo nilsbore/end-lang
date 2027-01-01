@@ -747,11 +747,12 @@ impl<'a> BodyChecker<'a> {
         if self.has_hidden_error || self.errors.iter().any(is_known) {
             self.errors.retain(is_known);
         }
+        if let Some(index) = &mut self.index {
+            // In each round, and for both meanings of `n` in `const n += 1`
+            let mut known = HashSet::new();
+            index.uses.retain(|found| known.insert((found.span.start, found.span.end, found.target.clone())));
+        }
         if !rounds.is_empty() {
-            if let Some(index) = &mut self.index {
-                let mut known = HashSet::new();
-                index.uses.retain(|found| known.insert((found.span.start, found.span.end, found.target.clone())));
-            }
             // The same mistake is there in each round.
             let mut reported: Vec<Span> = Vec::new();
             self.errors.retain(|error| {
@@ -5369,7 +5370,7 @@ impl<'a> BodyChecker<'a> {
             Statement::ConstLet(let_) => self.const_let(let_, span),
             Statement::ConstAssign(name, value) if self.is_in_const() => {
                 let target = ast::Expr::QualifiedIdent(ast::QualifiedType { path: vec![name.clone()], type_args: Vec::new() });
-                self.assign(&ast::Assign { target: (target, name.1.clone()), value: value.clone() }, span)
+                self.assign(&ast::Assign { target: (target, name.1.clone()), op: None, value: value.clone() }, span)
             }
             Statement::ConstAssign(name, value) => self.const_assign(name, value, span),
             Statement::Break(value) => return self.break_(value.as_deref(), span),
@@ -5647,6 +5648,9 @@ impl<'a> BodyChecker<'a> {
                 return self.failed(message, &assign.target.1);
             }
         }
+        if let Some(op) = assign.op {
+            return self.assign_with(assign, op, span);
+        }
         if let Some(value) = self.map_assign(assign, span) {
             return value;
         }
@@ -5659,15 +5663,165 @@ impl<'a> BodyChecker<'a> {
             self.assigned(&assign.value, Want::Value);
             return self.failed(message, &assign.target.1);
         }
+        self.assign_to(target, &assign.value, span)
+    }
+
+    fn assign_to(&mut self, target: Expr, new: &AssignExpr, span: &Span) -> Expr {
         let before = self.errors.len();
-        let value = self.assigned(&assign.value, Want::Type(target.ty.clone()));
+        let value = self.assigned(new, Want::Type(target.ty.clone()));
         if let ExprKind::Local(id) = target.kind {
             if let Some(origin) = self.frame.locals[id].origin.clone() {
                 let note = format!("`{}` got its type here", self.frame.locals[id].name);
-                self.explain_since(before, &results(&assign.value), None, Some(Note::new(note, origin)));
+                self.explain_since(before, &results(new), None, Some(Note::new(note, origin)));
             }
         }
         unit_expr(ExprKind::Assign(Box::new(target), Box::new(value)), span)
+    }
+
+    /// `target += value`. For numbers that is an instruction, and for everything else a method that changes the target.
+    fn assign_with(&mut self, assign: &ast::Assign, op: BinaryOp, span: &Span) -> Expr {
+        let mut target = self.expr(&assign.target, None);
+        if target.ty.has_error() {
+            self.assigned(&assign.value, Want::Value);
+            return error_expr(span);
+        }
+        // A map that comes from a call is in a variable first.
+        let mut items = Vec::new();
+        if let ExprKind::Block(mut all) = target.kind {
+            target = all.pop().expect("a block with a value has one");
+            items = all;
+        }
+        if let Some(message) = self.not_lent(&target) {
+            self.assigned(&assign.value, Want::Value);
+            return self.failed(message, &assign.target.1);
+        }
+        let value = match &*assign.value {
+            AssignExpr::Expr(value) => (**value).clone(),
+            AssignExpr::BlockExpr(block, place) => (ast::Expr::Control(block.clone()), place.clone()),
+        };
+        let is_built_in = match self.infer.shallow(&target.ty) {
+            Ty::Prim(Prim::String) => false,
+            _ => self.operand_type(&target.ty).is_some(),
+        };
+        if is_built_in {
+            return self.change_number(target, op, value, items, span);
+        }
+        let (trait_name, method) = match op {
+            BinaryOp::Add => ("AddInPlace", "addInPlace"),
+            BinaryOp::Sub => ("SubtractInPlace", "subtractInPlace"),
+            BinaryOp::Mul => ("MultiplyInPlace", "multiplyInPlace"),
+            BinaryOp::Div => ("DivideInPlace", "divideInPlace"),
+            _ => ("RemainderInPlace", "remainderInPlace"),
+        };
+        let trait_ = self.env.prelude_trait(trait_name).expect("the prelude has it");
+        let args = [(None, value)];
+        if !self.has_trait(&target.ty, trait_, method) {
+            return self.no_operator(&target, op, trait_, &args[0].1, span);
+        }
+        if let (ExprKind::Local(id), Ty::Prim(_)) = (&target.kind, self.infer.shallow(&target.ty)) {
+            let local = &self.frame.locals[*id];
+            if local.is_param && local.permission.is_none() {
+                // A parameter that is always copied gets a value of its own when something is assigned to it, as with `n += 1`.
+                // Nobody wrote this, so it has no place for errors.
+                let own = Expr { span: target.span.start..target.span.start, ..target.clone() };
+                items.push(unit_expr(ExprKind::Assign(Box::new(own.clone()), Box::new(own.clone())), &own.span));
+            }
+        }
+        let receiver = match self.gives_mut(&target) {
+            true => target,
+            false => Expr { ty: target.ty.clone(), span: target.span.clone(), kind: ExprKind::Access(ast::AccessOp::Mut, Box::new(target)) },
+        };
+        items.push(self.operator_call(receiver, trait_, method, &args, span));
+        unit_expr(ExprKind::Block(items), span)
+    }
+
+    /// The error for `a += b`, if the type of `a` has no such trait.
+    fn no_operator(&mut self, target: &Expr, op: BinaryOp, trait_: TraitId, value: &Spanned<ast::Expr>, span: &Span) -> Expr {
+        let right = self.expr(value, None);
+        if right.ty.has_error() {
+            return error_expr(span);
+        }
+        self.infer.default_literals(&right.ty);
+        let (ty, other) = (self.infer.resolve(&target.ty).unheld().clone(), self.infer.resolve(&right.ty).unheld().clone());
+        let name = self.env.trait_(trait_).name.clone();
+        let (left, right) = (self.described(&ty), self.described(&other));
+        // The trait for the operator without the `=`, and its sign
+        let plain = self.env.prelude_trait(name.trim_end_matches("InPlace")).expect("the prelude has it");
+        let sign = match op {
+            BinaryOp::Add => "+",
+            BinaryOp::Sub => "-",
+            BinaryOp::Mul => "*",
+            BinaryOp::Div => "/",
+            _ => "%",
+        };
+        let mut message = format!("`{}=` cannot be applied to {} and {}", sign, left, right);
+        message += &self.infer.advice_for_wrapped(&ty, &other);
+        if !message.contains(". ") {
+            message += &format!(". It needs the trait `{}`, which `{}` does not implement", name, self.show(&ty));
+            let wanted = TraitRef { id: trait_, args: vec![other.clone()] };
+            let has_plain = self.infer.implementation(&ty, &TraitRef { id: plain, args: vec![other, ty.clone()] }).is_ok();
+            message += &match &ty {
+                Ty::Named(id, _) if Some(*id) == self.env.prelude_type("Vec") && op == BinaryOp::Add => ". A list has `.mut.push(x)` and `.mut.extend(others)`".to_string(),
+                Ty::Named(id, args) if has_plain && id.module != PRELUDE && args.is_empty() => {
+                    let shown = self.env.show_trait_of(&ty, &wanted);
+let method = &self.env.trait_(trait_).members[0].name;
+                    format!(". Write `def {} & {}`, which makes it `self = self {} other`, or the method `{}` yourself", shown, self.show(&ty), sign, method)
+                }
+                _ => self.infer.how_to_implement(&ty, &wanted),
+            };
+        }
+        self.failed(message, span)
+    }
+
+    /// `n += 1`, where the new value is computed first, as for every other assignment, and then added to what is there.
+    fn change_number(&mut self, target: Expr, op: BinaryOp, value: Spanned<ast::Expr>, mut items: Vec<Expr>, span: &Span) -> Expr {
+        // Stands for the number, which was checked already.
+        let old = (ast::Expr::Tuple(Vec::new()), target.span.clone());
+        self.checked.insert(&old, target.clone());
+        let sum = self.binary(&old, op, &value, span);
+        if sum.ty.has_error() {
+            return error_expr(span);
+        }
+        let before = self.errors.len();
+        let sum = match self.infer.coerce(&sum.ty, &target.ty) {
+            // It is the same type, also if that is not known yet.
+            true => Expr { ty: target.ty.clone(), ..sum },
+            false => self.fit(sum, &target.ty),
+        };
+        if let (ExprKind::Local(id), true) = (&target.kind, self.errors.len() > before) {
+            if let Some(origin) = self.frame.locals[*id].origin.clone() {
+                let note = format!("`{}` got its type here", self.frame.locals[*id].name);
+                self.add_note(Some(Note::new(note, origin)));
+            }
+        }
+        let ExprKind::Binary(left, op, right) = sum.kind else {
+            // Something was wrong, or it is not the built-in operator.
+            return if sum.ty.has_error() { error_expr(span) } else { self.failed("this operator gives another type", span) };
+        };
+        // What is computed comes before the place, as it could change what is there.
+        let right = match permissions::unconverted(&right).kind {
+            ExprKind::Literal(_) | ExprKind::Const(_) => right,
+            _ => Box::new(self.kept(*right, &mut items)),
+        };
+        let (target, left) = match permissions::Path::of(&target) {
+            Some(_) => {
+                let place = self.same_place(target, &mut items);
+                (place.clone(), Box::new(Expr { kind: place.kind, ..*left }))
+            }
+            // What a call gives is only asked for once.
+            None => {
+                let (ty, place) = (target.ty.clone(), target.span.clone());
+                let lent = match self.gives_mut(&target) {
+                    true => target,
+                    false => Expr { kind: ExprKind::Access(ast::AccessOp::Mut, Box::new(target)), ty: ty.clone(), span: place },
+                };
+                let place = self.kept(lent, &mut items);
+                (place.clone(), Box::new(Expr { kind: place.kind, ..*left }))
+            }
+        };
+        let sum = Expr { kind: ExprKind::Binary(left, op, right), ..sum };
+        items.push(unit_expr(ExprKind::Assign(Box::new(target), Box::new(sum)), span));
+        unit_expr(ExprKind::Block(items), span)
     }
 
     /// Why nothing can be assigned to this, if it starts with a call or another value instead of a variable.
@@ -8440,7 +8594,7 @@ fn const_lines(body: &ControlExpr) -> Vec<Spanned<Statement>> {
             Statement::ConstLet(let_) => Statement::Let(let_.clone()),
             Statement::ConstAssign(name, value) => {
                 let target = ast::Expr::QualifiedIdent(ast::QualifiedType { path: vec![name.clone()], type_args: Vec::new() });
-                Statement::Assign(Box::new(ast::Assign { target: (target, name.1.clone()), value: value.clone() }))
+                Statement::Assign(Box::new(ast::Assign { target: (target, name.1.clone()), op: None, value: value.clone() }))
             }
             Statement::Expr(value) => {
                 let AssignExpr::BlockExpr(block, place) = &**value else { continue };

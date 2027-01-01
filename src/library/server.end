@@ -253,7 +253,7 @@ export def fileResponse(directory: Path, name: String) -> Response =
     let parts = name.split("/")
     if parts.any(fn(part) => part.isEmpty() or part.startsWith(".") or part.contains("\0") or part.contains(r"\")): return Response.of(404)
     let file = directory
-    for part in parts: file = file / part
+    for part in parts: file /= part
     if not file.isFile(): return Response.of(404)
     let kind = kindOf(file.extension().or("").toLower())
     let size = fileInfo(file).map(fn(info) => info.size).or(0)
@@ -276,7 +276,7 @@ def largeFile(file: Path, kind: String, size: i64) -> Response =
                 let bytes = own.readBytes(i32(min(left, 131072)))
                 if bytes.isEmpty(): return Err({message = "the file became shorter"})
                 out.writeBytes(bytes)?
-                left = left - i64(bytes.len())
+                left -= i64(bytes.len())
             Ok(()))
         response.length = Some(size)
         response
@@ -342,7 +342,7 @@ export def startServerThrough(
     let task = spawn(fn() => own.serve(limits.connections, fn(connection) =>
         let limited = connection.share.within(limits.time)
         let id = open_ones.change(fn(all) =>
-            all.next = all.next + 1
+            all.next += 1
             all.next)
         let waits = fn(is_waiting: bool) => open_ones.change(fn(all) =>
             if is_waiting and not all.is_over: all.waiting[id] = connection.share
@@ -586,7 +586,7 @@ def hexText(number: i32) -> String =
     let left = number
     while left > 0:
         text = digits.slice(left % 16, left % 16 + 1) + text
-        left = left / 16
+        left /= 16
     text
 
 # Such as `Sun, 06 Nov 1994 08:49:37 GMT`.

@@ -71,7 +71,7 @@ def assignTest() -> () =
 def whileTest(iters: u32) -> () =
     let i = 0
     while i < iters:
-        i = i + 1
+        i += 1
 
 # NOTE: the trait definition just defines
 # what members and member function a type
@@ -149,7 +149,7 @@ def let_examples() -> () =
     # a function can change variables around it. Functions that accept one say so: f: mut (i32) -> ()
     let total = 0
     l.each(fn(x) =>
-        total = total + x)
+        total += x)
     let doubled = l.filter(fn(x) => x != 5).map(fn(x) => 2 * x)
     # TODO: let l: Vec[i32] = [2*i for i in range(0, 9) if i != 5]
 

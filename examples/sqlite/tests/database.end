@@ -90,7 +90,7 @@ def test "one row after the other" -> Result[(), SqlError] =
     let rows = people()?.rows("with recursive n(x) as (select 1 union all select x + 1 from n) select x from n", [])?
     # Nobody has the database itself any more, and this never ends
     let sum = i64(0)
-    for row in rows.give.take(1000).give: sum = sum + row.give?.integer("x")?
+    for row in rows.give.take(1000).give: sum += row.give?.integer("x")?
     assertEqual(sum, 500500)
     Ok(())
 

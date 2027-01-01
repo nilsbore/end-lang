@@ -495,6 +495,8 @@ pub struct EachArg {
 pub struct Assign {
     /// A variable or a field of one. The parser accepts nothing else.
     pub target: Spanned<Expr>,
+    /// For `target += value` and so on
+    pub op: Option<BinaryOp>,
     pub value: Box<AssignExpr>,
 }
 

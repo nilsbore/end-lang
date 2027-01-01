@@ -466,7 +466,7 @@ def askShared(
     | (_, Some(file)) => if has_body:
         let left = size.or(0)
         sendFile(file, left, fn(bytes) -> Result[(), HttpError | NotAccepted] =>
-            left = left - i64(bytes.len())
+            left -= i64(bytes.len())
             exchange.write(bytes, left == 0, limit).mapErr(fn(e) => named(e)))?
     | _ => ()
     let head = exchange.head(limit).mapErr(fn(e) => named(e))?
@@ -584,7 +584,7 @@ def sendFile(file: Path, size: i64, write: mut (Vec[u8]) -> Result[(), E]) -> Re
         let bytes = reader.readBytes(i32(min(left, 131072)))
         if bytes.isEmpty(): return Err(bad(f"{file} became shorter while it was sent"))
         write(bytes)?
-        left = left - i64(bytes.len())
+        left -= i64(bytes.len())
     reader.give.close().mapErr(fn(e) => bad(e.message))
 
 def noAnswer: String = "there was no answer"

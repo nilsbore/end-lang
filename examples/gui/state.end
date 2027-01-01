@@ -21,7 +21,7 @@ export def Ui.new(wake: given () -> ()) -> Ui =
     {core = Mutex.new(core.give), wake.give}
 
 export def Ui.newId(self: Ui) -> i32 = self.core.change(fn(core) =>
-    core.next = core.next + 1
+    core.next += 1
     core.next)
 
 # A new state, which belongs to whoever has it.

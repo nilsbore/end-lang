@@ -224,6 +224,11 @@ def (Multiply[f64] & Vec2).multiply(self: Vec2, by: f64) -> Vec2 = {x = self.x *
 def (Multiply[Vec2, Vec2] & f64).multiply(self: f64, other: Vec2) -> Vec2 = other * self
 
 def sum(all: Vec[T], zero: T) -> T for T: Add = all.fold(zero.share, fn(a, b) => a + b)
+
+# `v += w` changes `v` where it is, with the trait `AddInPlace`. This takes what it offers: `self = self + other`
+def AddInPlace & Vec2
+def twice(v: mut Vec2) -> () = v += v
+
 def main() -> () = print(sum([1, 2], 0), (2.0 * Vec2(x = 1.0, y = 2.0)).y)
 ```
 

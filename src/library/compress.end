@@ -81,7 +81,7 @@ export def readZip(bytes: given Vec[u8]) -> Result[Zip, BadArchive] =
     # The list is at the end, and a comment can come after it.
     let end = bytes.len() - 22
     let last = max(0, end - 65535)
-    while end >= last and not (bytes[end] == 80 and numberAt(bytes, end, 4) == 101010256 and end + 22 + i32(numberAt(bytes, end + 20, 2)) == bytes.len()): end = end - 1
+    while end >= last and not (bytes[end] == 80 and numberAt(bytes, end, 4) == 101010256 and end + 22 + i32(numberAt(bytes, end + 20, 2)) == bytes.len()): end -= 1
     if end < last or end < 0: return Err(bad("this is not a zip archive, or its end is missing"))
     let (count, start) = (i32(numberAt(bytes, end + 10, 2)), numberAt(bytes, end + 16, 4))
     if count == 65535 or start == 4294967295: return Err(bad("this archive is too large"))
@@ -142,7 +142,7 @@ export def Zip.read(self: Zip, entry: ZipEntry) -> Result[Vec[u8], BadArchive] =
 export def Zip.extract(self: Zip, directory: Path, most: i64 = 1000000000) -> Result[(), BadArchive | NotFound | NoPermission | IoError] =
     let left = most
     for entry in self.entries:
-        left = left - entry.size
+        left -= entry.size
         if left < 0: return Err(bad(f"the files have more than {most} bytes"))
         if not isInside(entry.name): return Err(bad(f"`{entry.name}` would be outside of the directory"))
     makeDirectory(directory)?
@@ -165,7 +165,7 @@ export def makeZip(files: Vec[(String, Vec[u8])]) -> Vec[u8] =
         let rest = number
         for _ in range(0, count):
             to.mut.push(u8(rest % 256))
-            rest = rest / 256
+            rest /= 256
     let time = Moment.now().dateTime(Local)
     let (year, month, day) = time.date.parts()
     let names: Set[String] = Set.new()

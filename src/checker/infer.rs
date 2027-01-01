@@ -1299,7 +1299,8 @@ impl<'a> Infer<'a> {
             _ if Some(trait_.id) == self.env.prelude_trait("Equal") => {
                 return format!(". Write `def Equal & {}` to compare all parts", name);
             }
-            [member, ..] if offers::could_take(self.env, &self.generics, trait_, &ty) => {
+            // `AddInPlace` offers something too, but only to types with `Add`.
+            [member, ..] if !def.name.ends_with("InPlace") && offers::could_take(self.env, &self.generics, trait_, &ty) => {
                 let parts = if self.as_enum(&ty).is_some() { "variants" } else { "fields" };
                 return format!(". Write `def {} & {}` to go through all {}, or `{}` yourself", def.name, name, parts, member.name);
             }
@@ -1310,7 +1311,8 @@ impl<'a> Infer<'a> {
         let param = |(index, param): (usize, &ParamDef)| {
             let letter = ["a", "b", "c", "d"].get(index).unwrap_or(&"x");
             let written = param.name.as_deref().unwrap_or(if member.params.len() == 1 { "self" } else { letter });
-            format!("{}: {}", written, self.env.show(&param.ty.subst(own)))
+            let is_mut = matches!(param.permission, Some(crate::ast::Permission { kind: crate::ast::PermissionKind::Mut, .. }));
+            format!("{}: {}{}", written, if is_mut { "mut " } else { "" }, self.env.show(&param.ty.subst(own)))
         };
         let params: Vec<_> = member.params.iter().enumerate().map(param).collect();
         let result = self.env.show(&member.result.subst(own));

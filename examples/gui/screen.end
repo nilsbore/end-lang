@@ -102,7 +102,7 @@ def Screen.mount(self: mut Screen, view: View) -> i32 =
             children.mut.push(self.mut.mount(view))
             (Group(false), Fixed)
     self.changes.mut.push(Make(id, look, use))
-    self.work.made = self.work.made + 1
+    self.work.made += 1
     if not children.isEmpty(): self.changes.mut.push(Arrange(id, children.share))
     self.nodes[id] = {look, live, reads = Set.new(), children.give, keys = [], use, kept.give}
     self.mut.compute(id)
@@ -113,7 +113,7 @@ def Screen.unmount(self: mut Screen, id: i32) -> () =
         self.ui.forget(id, node.reads, Set.new())
         self.changes.mut.push(Remove(id))
         for child in node.children: self.mut.unmount(child)
-        self.work.removed = self.work.removed + 1
+        self.work.removed += 1
 
 def Screen.compute(self: mut Screen, id: i32) -> () = match self.nodes[id].live:
     | Fixed => ()
@@ -126,14 +126,14 @@ def Screen.compute(self: mut Screen, id: i32) -> () = match self.nodes[id].live:
 def Screen.watch(self: mut Screen, id: i32, compute: () -> T) -> T for T: type =
     let (value, reads) = self.ui.watch(id, self.nodes[id].reads, compute)
     self.nodes[id].reads = reads.give
-    self.work.computed = self.work.computed + 1
+    self.work.computed += 1
     value
 
 def Screen.show(self: mut Screen, id: i32, look: Look) -> () =
     if self.nodes[id].look != look:
         self.changes.mut.push(Show(id, look))
         self.nodes[id].look = look
-        self.work.changed = self.work.changed + 1
+        self.work.changed += 1
 
 # Rows with a key that was there already keep their nodes, and everything in them.
 def Screen.rows(self: mut Screen, id: i32, rows: Vec[Row]) -> () =
@@ -149,7 +149,7 @@ def Screen.rows(self: mut Screen, id: i32, rows: Vec[Row]) -> () =
                 child
             | None => self.mut.mount(row.make()))
     for (_, child) in old.values(): self.mut.unmount(child)
-    self.work.moved = self.work.moved + kept.len() - in_order(kept)
+    self.work.moved += kept.len() - in_order(kept)
     if children != before: self.changes.mut.push(Arrange(id, children.share))
     self.nodes[id].children = children.give
     self.nodes[id].keys = rows.map(fn(row) => row.key)
@@ -195,7 +195,7 @@ def Screen.lines(self: Screen, id: i32, number: mut i32) -> Vec[String] =
     let node = self.nodes[id]
     match node.look:
     | Label(_) | Group(_) => ()
-    | _ => number = number + 1
+    | _ => number += 1
     let tag = f"[{number}] "
     match node.look:
     | Label(value) => [value]

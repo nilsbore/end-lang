@@ -255,7 +255,7 @@ module.exports = grammar({
 
     continue_statement: _ => 'continue',
 
-    assignment: $ => prec.right(1, seq(field('target', $._expression), '=', field('value', $._value_body))),
+    assignment: $ => prec.right(1, seq(field('target', $._expression), choice('=', '+=', '-=', '*=', '/=', '%='), field('value', $._value_body))),
 
     expression_statement: $ => $._expression,
 

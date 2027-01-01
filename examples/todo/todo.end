@@ -9,14 +9,14 @@ export def counter(ui: Ui, label: String) -> View =
     let count = ui.state(0)
     row([
         live(fn() => f"{label}: {count.get()}"),
-        button("+", fn() => count.change(fn(n) => n = n + 1)),
+        button("+", fn() => count.change(fn(n) => n += 1)),
         when(fn() => count.get() > 2, fn() => text("that is a lot")),
     ])
 
 # Counts tenths of a second on its own, until it is not shown any more
 export def stopwatch(ui: Ui) -> View =
     let tenths = ui.state(0)
-    keep(every(milliseconds(100), fn() => tenths.change(fn(n) => n = n + 1)),
+    keep(every(milliseconds(100), fn() => tenths.change(fn(n) => n += 1)),
         live(fn() => f"Time: {tenths.get() / 10}.{tenths.get() % 10}"))
 
 # Changes a todo that belongs to somebody else
@@ -38,7 +38,7 @@ export def todoApp(ui: Ui) -> View =
     # Can be called from several threads
     let append = fn(title: String) =>
         let id = last.change(fn(last) =>
-            last = last + 1
+            last += 1
             last)
         todos.change(fn(todos) => todos.mut.push({id, title}))
     let add = fn() =>

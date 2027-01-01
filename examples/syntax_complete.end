@@ -1,6 +1,7 @@
 # End-Lang Complete Syntax Examples
 # Showcasing structural typing with nominal anchoring and intersection types
 
+# =====================================================================
 # ============================================================================
 # BASIC TYPES AND LITERALS
 # ============================================================================
@@ -318,6 +319,19 @@ def (Scale & Distance).scale(self: Distance, by: f64) -> Distance = {meters = se
 
 def type Range2 for A: type, B: type = A = {from_: A, to: B}
 def width2(range: Range2[i32]) -> i32 = range.to - range.from_
+
+# ============================================================================
+# CHANGING VARIABLES
+# ============================================================================
+
+# `total += price` changes `total` where it is. There are `-=`, `*=`, `/=` and `%=` too. For own types, that is the trait `AddInPlace`.
+# This one takes what the trait offers to types with an `Add`: `self = self + other`
+def AddInPlace & Complex
+
+def sumOf(prices: Vec[f64]) -> f64 =
+    let total = 0.0
+    for price in prices: total += price
+    total
 
 # ============================================================================
 # FIELDS BY THEIR NAMES

@@ -52,7 +52,7 @@ def main() -> Result[(), HttpError | BadRegex | NotUtf8] =
         let bad = 0
         for url in waiting:
             if let Some(message) = problem(client, url):
-                bad = bad + 1
+                bad += 1
                 print(message)
         bad))
     let bad = workers.fold(0, fn(sum, worker) => sum + worker.wait())

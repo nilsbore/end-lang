@@ -4368,3 +4368,44 @@ fn type_parameters_have_defaults() {
     // A private type of another module
     accepts_modules(&[("", "from a import Box, one\ndef f() -> Box[i32] = one()"), ("a", "def type Secret = {n: i32}\nexport def type Box for T: type, U: type = Secret = {a: T, b: U}\nexport def one() -> Box[i32] = {a = 1, b = {n = 2}}")]);
 }
+
+#[test]
+fn a_variable_can_be_changed_with_an_operator() {
+    for source in [
+        "def f(n: mut i32, v: mut Vec[u8], m: mut Map[String, f64]) -> () =\n    n += 1\n    v[n] -= 2\n    m[\"a\"] *= 2",
+        "def f(m: mut Map[String, i32]) -> () = m.mut.at(\"a\", 0) += m.len()",
+        "def lent(m: mut Map[String, i32]) -> mut[m] Map[String, i32] = m.mut\ndef f(m: mut Map[String, i32]) -> () = lent(m.mut)[\"a\"] += 1",
+        "def f(a: mut T, b: T) -> () for T: AddInPlace = a += b",
+        "def f() -> i32 =\n    const let n = 1\n    const n += 2\n    const n",
+        "def f(v: mut Vec[i32]) -> () = v[0] += v.mut.pop().or(0)",
+        "def f(text: String) -> String =\n    text += \"a\"\n    text",
+        "def f(t: mut Duration, i: mut Instant, p: mut Path) -> () =\n    t += t\n    t *= 2\n    i += t\n    p /= \"a\"",
+    ] {
+        accepts(source);
+    }
+    let with = |code: &str| format!("def type P = {{x: i32}}\ndef (Add & P).add(self: P, other: P) -> P = {{x = self.x + other.x}}\ndef type T without copy = {{v: Vec[i32]}}\ndef (AddInPlace & T).addInPlace(self: mut T, other: T) -> () = self.v.mut.extend(other.v)\n{}", code);
+    accepts(&with("def AddInPlace & P\ndef f(p: mut P) -> () = p += {x = 1}"));
+    accepts(&with("def f(t: mut T) -> () = t += t.share"));
+    for (source, message) in [
+        ("def f(n: i32) -> () = n += 1", "this has no effect"),
+        ("def f(text: String) -> () = text += \"a\"", "this has no effect"),
+        ("def f(v: Vec[i32]) -> () =\n    for x in v: x += 1", "loop over `v.mut`"),
+        ("def f(v: Vec[String]) -> () =\n    for x in v: x += \"a\"", "loop over `v.mut`"),
+        ("def f(v: Vec[i32]) -> () = v[0] += 1", "`v`"),
+        ("def f(n: mut i64, k: i32) -> () = n += k", "`+` cannot be applied to `i64` and `i32`"),
+        ("def f(text: mut String) -> () = text += 1", "expected `String`, found an integer. Use `.toString()`"),
+        ("def f(text: mut String) -> () = text -= \"a\"", "`-=` cannot be applied to `String` and `String`"),
+        ("def f() -> () = n += 1", "`n` is not defined"),
+        ("def made() -> i32 = 1\ndef f() -> () = made() += 1", "what this call gives is a value of its own"),
+        ("def f(v: mut Vec[i32]) -> () = v += [1]", "A list has `.mut.push(x)` and `.mut.extend(others)`"),
+        ("def f(t: mut T) -> () = t += t", "`t` cannot be changed while it is borrowed"),
+        ("def f(t: mut T) -> () = t += t.give", "`t`"),
+        // A `+` is not enough.
+        ("def f(p: mut P, q: P) -> () = p += q", "Write `def AddInPlace & P`, which makes it `self = self + other`, or the method `addInPlace` yourself"),
+        ("def f(p: mut P) -> () = p -= 1", "Write `def (SubtractInPlace[i32] & P).subtractInPlace(a: mut P, b: i32) -> () = ...`"),
+        ("def f(a: mut X, b: X) -> () for X: Add = a += b", "Write `for X: Add & AddInPlace`"),
+        ("def type Q = {x: i32}\ndef AddInPlace & Q", "because `Q` does not implement `Add`"),
+    ] {
+        rejects(&with(source), message);
+    }
+}

@@ -88,9 +88,9 @@ def Parser.value(self: mut Parser) -> Result[Json, JsonError] =
 
 def Parser.nested(self: mut Parser, read: (mut Parser) -> Result[Json, JsonError]) -> Result[Json, JsonError] =
     if self.depth == deepest: return Err(self.error(self.chars.offset(), "this is nested too deeply"))
-    self.depth = self.depth + 1
+    self.depth += 1
     let value = read(self.mut)?
-    self.depth = self.depth - 1
+    self.depth -= 1
     Ok(value)
 
 def Parser.list(self: mut Parser) -> Result[Json, JsonError] =

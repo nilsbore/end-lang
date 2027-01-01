@@ -217,11 +217,12 @@ impl Parser {
                 format!("Write `{} = ...` for the field of a value. A `:` is for types", name)
             }
             ("`=`", _, Token::Colon | Token::Newline | Token::LBrace) => "What a function does comes after a `=`".to_string(),
-            // `a += 1` and `a++`
             ("an expression", Some(operator @ (Token::Plus | Token::Minus | Token::Star | Token::Slash | Token::Percent)), Token::Assign) => {
-                format!("There is no `{0}=`. Write `a = a {0} b`", text(operator))
+                format!("Write `{}=` without a space", text(operator))
             }
-            ("an expression", Some(Token::Plus), Token::Plus) => "There is no `++`. Write `a = a + 1`".to_string(),
+            ("an expression", Some(Token::Plus), Token::Plus) => "There is no `++`. Write `a += 1`".to_string(),
+            ("`=`", _, Token::AssignWith(_)) => "What is new has no value yet, so write `=`".to_string(),
+            (_, _, Token::AssignWith(op)) => format!("It changes a variable, on a line of its own, and gives no value. In a value, write `a {} b`", text(&Token::AssignWith(*op)).trim_end_matches('=')),
             ("an expression", Some(Token::Slash), Token::Slash) => "A comment starts with `#`".to_string(),
             ("an expression", Some(Token::Star), Token::Star) => {
                 "`**` is only for fields, as in `f(**order)`. For numbers, there is `power(a, b)` in `std.math`".to_string()
@@ -1303,7 +1304,7 @@ impl Parser {
     /// has one if its line starts with it, or gives it to something, as in `let x = for ...`.
     fn loop_body(&mut self, start: usize) -> Parse<(Box<ControlExpr>, Option<ControlExpr>)> {
         let line = self.line_start(start);
-        let is_given = start > line && matches!(self.tokens[start - 1].0, Token::Assign | Token::Return | Token::Break);
+        let is_given = start > line && matches!(self.tokens[start - 1].0, Token::Assign | Token::AssignWith(_) | Token::Return | Token::Break);
         let first = if self.tokens[line].0 == Token::Const { line + 1 } else { line };
         let has_other = matches!(self.tokens[first].0, Token::If | Token::Elif | Token::Else | Token::Pipe | Token::For | Token::While);
         if start != line && (!is_given || has_other) {
@@ -1368,12 +1369,18 @@ impl Parser {
                     _ => unreachable!("it starts with a `let`"),
                 }
             }
-            Token::Const if matches!(self.peek_at(1), Token::Ident(_)) && *self.peek_at(2) == Token::Assign => {
+            Token::Const if matches!(self.peek_at(1), Token::Ident(_)) && matches!(self.peek_at(2), Token::Assign | Token::AssignWith(_)) => {
                 self.advance();
                 self.consts += 1;
                 let name = self.name("a variable")?;
+                let op = if let Token::AssignWith(op) = self.peek() { Some(*op) } else { None };
                 self.advance();
-                Statement::ConstAssign(name, Box::new(self.block_or_expression()?))
+                let mut value = self.block_or_expression()?;
+                if let Some(op) = op {
+                    let old = Expr::QualifiedIdent(QualifiedType { path: vec![name.clone()], type_args: Vec::new() });
+                    value = combined((old, name.1.clone()), op, value, self.span_from(start));
+                }
+                Statement::ConstAssign(name, Box::new(value))
             }
             Token::Return => {
                 self.advance();
@@ -1411,7 +1418,7 @@ impl Parser {
     fn function_body(&mut self) -> Parse<AssignExpr> {
         let start = self.span().start;
         let body = self.block_or_expression()?;
-        if !matches!((&body, self.peek()), (AssignExpr::Expr(_), Token::Assign)) {
+        if !matches!((&body, self.peek()), (AssignExpr::Expr(_), Token::Assign | Token::AssignWith(_))) {
             return Ok(body);
         }
         let assign = self.assignment(body, start)?;
@@ -1422,7 +1429,7 @@ impl Parser {
     /// What was just parsed is the target if a `=` follows, and otherwise the whole statement.
     fn assignment(&mut self, expr: AssignExpr, start: usize) -> Parse<Spanned<Statement>> {
         let statement = match expr {
-            AssignExpr::Expr(target) if self.at(&Token::Assign) => {
+            AssignExpr::Expr(target) if matches!(self.peek(), Token::Assign | Token::AssignWith(_)) => {
                 if let Expr::Const(_) = &target.0 {
                     let message = "a `const let` can only get another value as a whole. Write `const name = ...`";
                     return Err(Diagnostic::new(message, target.1));
@@ -1430,9 +1437,10 @@ impl Parser {
                 if !is_place(&target.0) {
                     return Err(Diagnostic::new("only a variable, a field, or what a call gives as a `mut` can be assigned to", target.1));
                 }
+                let op = if let Token::AssignWith(op) = self.peek() { Some(*op) } else { None };
                 self.advance();
                 let value = Box::new(self.block_or_expression()?);
-                Statement::Assign(Box::new(Assign { target: *target, value }))
+                Statement::Assign(Box::new(Assign { target: *target, op, value }))
             }
             expr => Statement::Expr(Box::new(expr)),
         };
@@ -2079,6 +2087,15 @@ impl Parser {
         self.advance();
         Expr::Literal(literal)
     }
+}
+
+/// `old + value`, for `old += value`
+fn combined(old: Spanned<Expr>, op: BinaryOp, value: AssignExpr, span: Span) -> AssignExpr {
+    let value = match value {
+        AssignExpr::Expr(value) => value,
+        AssignExpr::BlockExpr(block, span) => Box::new((Expr::Control(block), span)),
+    };
+    AssignExpr::Expr(Box::new((Expr::Binary(Box::new(old), op, value), span)))
 }
 
 fn ends_value(token: &Token) -> bool {
@@ -2740,7 +2757,7 @@ def localHelper() -> i32 = 42
     #[test]
     fn a_function_can_be_one_assignment() {
         for start in ["def f(x: mut T) -> () =", "def test \"a\" ="] {
-            for assignment in ["x = 1", "x.n = x.n + 1", "x[0] = 1", "g(x.mut) = 1", "x.mut.at(1).n[0] = 1", "x = if a: 1 else: 2", "x =\n    let y = 1\n    y"] {
+            for assignment in ["x = 1", "x.n = x.n + 1", "x[0] = 1", "x += 1", "x.n[i] %= 2", "x *= if a: 1 else: 2", "g(x.mut) += 1", "g(x.mut) = 1", "x.mut.at(1).n[0] = 1", "x = if a: 1 else: 2", "x =\n    let y = 1\n    y"] {
                 let body = |source: &str| match parse_program(source).unwrap().defs.remove(0) {
                     Def::Func(def) => def.body,
                     other => panic!("{:?}", other),
@@ -2751,6 +2768,13 @@ def localHelper() -> i32 = 42
         }
         assert!(error("def f() -> () = a + b = 1").contains("only a variable, a field, or what a call gives as a `mut` can be assigned to"));
         assert!(error("def f() -> () = a = b = 1").contains("expected end of line"));
+        assert!(error("def f() -> () = a + b += 1").contains("only a variable, a field, or what a call gives as a `mut` can be assigned to"));
+        assert!(error("def f() -> () = a = b += 1").contains("In a value, write `a + b`"));
+        assert!(error("def f() -> () = g(a -= 1)").contains("In a value, write `a - b`"));
+        assert!(error("def f() -> () =\n    let a += 1").contains("so write `=`"));
+        assert!(error("def a: i32 += 1").contains("so write `=`"));
+        assert!(error("def f() -> () = a + = 1").contains("Write `+=` without a space"));
+        assert!(error("def f() -> () =\n    a++").contains("Write `a += 1`"));
         assert!(error("def a: i32 = b = 1").contains("To compare, write `==`"));
     }
 

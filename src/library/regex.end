@@ -87,7 +87,7 @@ def (Iterate[Match] & Matches).next(self: mut Matches) -> Option[Match] =
         # Nothing, right after the one before, does not count.
         let is_new = found.start < found.end or found.start != self.last
         if found.start == found.end:
-            self.at = self.at + self.text.slice(self.at, self.text.len()).chars().peek().map(fn(c) => c.utf8Len()).or(1)
+            self.at += self.text.slice(self.at, self.text.len()).chars().peek().map(fn(c) => c.utf8Len()).or(1)
         self.last = found.end
         if is_new: return Some(found.give)
     None
@@ -218,7 +218,7 @@ def PatternReader.repeated(self: mut PatternReader) -> Result[Node, BadRegex] =
 def PatternReader.number(self: mut PatternReader) -> Result[i32, BadRegex] =
     let start = self.chars.offset()
     let digits = ""
-    while self.chars.peek().map(fn(c) => c.isDigit()).or(false): digits = digits + self.chars.mut.next().map(fn(c) => c.toString()).or("")
+    while self.chars.peek().map(fn(c) => c.isDigit()).or(false): digits += self.chars.mut.next().map(fn(c) => c.toString()).or("")
     if digits.isEmpty(): return Err(bad(start, "a number is missing"))
     let number = if digits.len() < 5: digits.toInt().or(0) else: 10000
     if number > 1000: Err(bad(start, "nothing can be repeated more than 1000 times"))
@@ -240,7 +240,7 @@ def PatternReader.atom(self: mut PatternReader) -> Result[Node, BadRegex] =
 
 def PatternReader.group(self: mut PatternReader, start: i32) -> Result[Node, BadRegex] =
     if self.depth == 200: return Err(bad(start, "this is nested too deeply"))
-    self.depth = self.depth + 1
+    self.depth += 1
     let number = -1
     if self.mut.eat('?'):
         let rest = self.chars.rest()
@@ -260,7 +260,7 @@ def PatternReader.group(self: mut PatternReader, start: i32) -> Result[Node, Bad
         self.names.mut.push(None)
     let inside = self.mut.either()?
     if not self.mut.eat(')'): return Err(bad(start, "this `(` is never closed"))
-    self.depth = self.depth - 1
+    self.depth -= 1
     if number < 0: Ok(inside)
     else: Ok(Group(number, inside.give))
 

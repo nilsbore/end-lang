@@ -598,6 +598,18 @@ impl<'a> Builder<'a> {
                 let sources = self.call(callee, args, expr);
                 if expr.ty.is_unit() {
                     self.changed_parts(args);
+                    // `text += "a"` is like an assignment.
+                    let trait_ = match callee {
+                        Callee::Func(id, _) => match &self.env.func(*id).owner {
+                            Owner::Impl(id) => Some(self.env.impl_(*id).trait_.id),
+                            _ => None,
+                        },
+                        Callee::TraitMember { trait_, .. } => Some(trait_.id),
+                        Callee::Value(_) => None,
+                    };
+                    if let (Some((_, Expr { kind: ExprKind::Access(AccessOp::Mut, place), .. })), true) = (args.first(), trait_.map_or(false, |id| self.env.is_in_place(id))) {
+                        self.assigned(place);
+                    }
                 }
                 if expr.ty == Ty::Never {
                     self.ends.clear();
@@ -639,14 +651,7 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Assign(target, value) => {
                 self.assign(target, value, span);
-                if let Some(Path { root, fields }) = Path::of(target) {
-                    // What the loop goes through changes with a `mut`, and a `Cleanup` does something when it is released.
-                    let local = &self.locals[root];
-                    let is_param = local.is_param && !local.is_captured;
-                    if (is_param || local.item.is_some() || local.copy_of.is_some() && !fields.is_empty()) && self.modes[root] != Mode::Mut && !self.env.is_cleaning(&local.ty) {
-                        self.add(Event::Assigned(root, target.span.clone()));
-                    }
-                }
+                self.assigned(target);
                 Vec::new()
             }
             ExprKind::Return(value) => {
@@ -778,6 +783,17 @@ impl<'a> Builder<'a> {
                 Vec::new()
             }
             ExprKind::Match(value, arms) => self.match_(value, arms, expr),
+        }
+    }
+
+    /// Something in this function gets another value, and somebody has to look at that.
+    fn assigned(&mut self, target: &Expr) {
+        let Some(Path { root, fields }) = Path::of(target) else { return };
+        // What the loop goes through changes with a `mut`, and a `Cleanup` does something when it is released.
+        let local = &self.locals[root];
+        let is_param = local.is_param && !local.is_captured;
+        if (is_param || local.item.is_some() || local.copy_of.is_some() && !fields.is_empty()) && self.modes[root] != Mode::Mut && !self.env.is_cleaning(&local.ty) {
+            self.add(Event::Assigned(root, target.span.clone()));
         }
     }
 

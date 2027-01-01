@@ -188,6 +188,15 @@ fn find_call(name: &str) -> Option<Call> {
             machine.own_list(&args[0])?.push(args[1].clone());
             Ok(nothing())
         },
+        "addInPlace" => |machine, args, _| {
+            let Value::Pointer(address) = &args[0] else { unreachable!("{:?} is no address", args[0]) };
+            let old = machine.at_mut(address).clone();
+            let text = format!("{}{}", machine.text(&old), machine.text(&args[1]));
+            let text = machine.new_text(text)?;
+            *machine.at_mut(address) = text;
+            machine.release(old);
+            Ok(nothing())
+        },
         "takeLast" => |machine, args, _| match machine.own_list(&args[0])?.pop() {
             Some(value) => Ok(value),
             None => stops("there is no last element in an empty Vec"),

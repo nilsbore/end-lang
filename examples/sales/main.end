@@ -105,10 +105,10 @@ def read_lines(dir: Path, shop: Shop, index: i32, put: Sender[Lines]) -> Result[
     let part = 0
     for line in file:
         lines.mut.push(line)
-        count = count + 1
+        count += 1
         if lines.len() == batch_size:
             put.put({shop = index, part, first = count - lines.len(), lines = replace(lines.mut, [])})
-            part = part + 1
+            part += 1
     put.put({shop = index, part, first = count - lines.len(), lines.give})
     file.give.close()?
     Ok(count)
@@ -151,7 +151,7 @@ def finish(batches: Vec[Batch]) -> Part =
             if seen.mut.add(sale.order):
                 report.mut.count(sale)
                 clean.mut.push(clean_row(sale))
-            else: doubles = doubles + 1
+            else: doubles += 1
         for {file, line, reason} in batch.rejected: rejected.mut.push(row([file, line.toString(), reason.toString()]) + "\n")
     {
         report,

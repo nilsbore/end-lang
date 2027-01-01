@@ -159,8 +159,16 @@ void end_release_closure(void *contents) {
     if (closure->release) closure->release(closure->captures);
 }
 
+// How much memory a text with this length has. That is up to a quarter more than it needs, so that one that grows a bit at a time is seldom moved. All texts with
+// the same size have room for the longest of them, so nothing else has to remember the capacity.
+static size_t text_size(size_t length) {
+    size_t size = sizeof(String) + length + 1, step = 16;
+    while (size > step * 8) step *= 2;
+    return (size + step - 1) / step * step;
+}
+
 static String *allocate(size_t length) {
-    String *string = malloc(sizeof(String) + length + 1);
+    String *string = malloc(text_size(length));
     if (!string) end_panic("out of memory");
     string->count = 1;
     string->length = length;
@@ -179,6 +187,27 @@ const String *end_string_add(const String *a, const String *b) {
     memcpy(string->bytes, a->bytes, a->length);
     memcpy(string->bytes + a->length, b->bytes, b->length);
     return string;
+}
+
+// `text += other`, where the text only moves if it has other owners, or no room left.
+void end_addInPlace(const String **variable, const String *other) {
+    String *text = (String *)*variable;
+    size_t length = text->length, more = other->length;
+    if (owners(&text->count) != 1) {
+        *variable = end_string_add(text, other);
+        // The other owners can be threads that gave it up in the meantime.
+        if (owners(&text->count) && drop_owner(&text->count)) free(text);
+        return;
+    }
+    bool is_same = text == other;
+    if (text_size(length + more) != text_size(length)) {
+        text = realloc(text, text_size(length + more));
+        if (!text) end_panic("out of memory");
+        *variable = text;
+    }
+    memcpy(text->bytes + length, is_same ? text->bytes : other->bytes, more);
+    text->length = length + more;
+    text->bytes[length + more] = 0;
 }
 
 // Negative, zero or positive. Orders by bytes, which for UTF-8 is the order of the characters.
@@ -939,7 +968,7 @@ static String *read_locked(FILE *file, bool whole) {
     while ((c = getc_unlocked(file)) != EOF) {
         if (length == capacity) {
             capacity *= 2;
-            text = realloc(text, sizeof(String) + capacity + 1);
+            text = realloc(text, text_size(capacity));
             if (!text) end_panic("out of memory");
         }
         text->bytes[length++] = c;

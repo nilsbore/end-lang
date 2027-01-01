@@ -93,8 +93,8 @@ def test "whatever fails, every backup is whole" =
             | Ok(made) =>
                 assertEqual(made.skipped.len(), 0)
                 expected[made.name] = content(place.source)
-                worked = worked + 1
-            | Err(_) => failed = failed + 1
+                worked += 1
+            | Err(_) => failed += 1
         # Somebody sees that nothing runs any more, and uses `unlock`.
         place.store.remove("lock").orPanic()
         # Of a backup that failed at the very end, only the last answer was lost.
@@ -132,7 +132,7 @@ def test "a patient store hides short problems" =
 def test "trying again" =
     let calls = Mutex.new(0)
     let count = fn() => calls.change(fn(calls) =>
-        calls = calls + 1
+        calls += 1
         calls)
     let result: Result[i32, Refused | Unavailable] = retry(5, milliseconds(1), fn(_) => (), fn() => if count() < 3: Err(Unavailable(message = "no")) else: Ok(count()))
     assertEqual((result.isOk(), calls.get()), (true, 4))

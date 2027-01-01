@@ -129,7 +129,7 @@ def CsvRows[I].values(self: mut CsvRows[I]) -> Result[Option[Vec[String]], CsvEr
 
 def CsvRows[I].nextLine(self: mut CsvRows[I]) -> Option[String] for I: Iterate[String] =
     let line = self.lines.mut.next()?
-    self.line = self.line + 1
+    self.line += 1
     Some(line.stripSuffix("\r").or(line))
 
 # The whole text of a table. Every row needs a value for each column.

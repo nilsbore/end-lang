@@ -5,7 +5,7 @@
 #     let label = Label.new("Nobody has clicked yet")
 #     let button = Button.new("Click")
 #     button.onClick(fn() =>
-#         count.change(fn(n) => n = n + 1)
+#         count.change(fn(n) => n += 1)
 #         label.set(count.get().toString() + " clicks"))
 #     let window = Window.new("Counter", 300, 150)
 #     window.setContent(column([label, button]))

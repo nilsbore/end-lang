@@ -160,7 +160,7 @@ export def TlsConnection.readExactly(self: TlsConnection, count: i32) -> Result[
 export def TlsConnection.readLine(self: TlsConnection) -> Result[Option[String], Lost | NotUtf8] = self.arrived.change(fn(arrived) -> Result[Option[String], Lost | NotUtf8] =>
     let at = 0
     while true:
-        while at < arrived.len() and arrived[at] != 10: at = at + 1
+        while at < arrived.len() and arrived[at] != 10: at += 1
         if at < arrived.len() or not self.more(arrived.mut)?:
             if arrived.isEmpty(): return Ok(None)
             let end = if at > 0 and at < arrived.len() and arrived[at - 1] == 13: at - 1 else: at

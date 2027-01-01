@@ -1533,7 +1533,15 @@ Steps:
 - [x] 1. Defaults for type parameters of types and traits
 - [x] 2. The five traits, and `==` and `<` only through theirs. `Multiply[Vec2, Vec2] & f64` is for `2.0 * v`, so an implementation can now also be in the module of a type that is an argument of the trait. In generic code, an operator of a
   number was a call at first, which made a sum of products four times slower. Now `build.rs` makes the instruction of it
-- [ ] 3. `+=` and the others
+- [x] 3. `+=`, `-=`, `*=`, `/=` and `%=`, also for what a call lends, as in `counts.mut.at(word, 0) += 1`. The library and the examples use them. It is a statement and gives no value, and there is no `++`
+
+About `+=`:
+
+- **The other side is computed first,** then the place, and then it is added to what is there at that time. So `self.sum += self.mut.next()` also has what `next` adds to `self.sum`. That is how every call with a `mut` argument works. `a = a + b` reads the old `a` first
+- **A text grows where it is,** if nothing else has it. Putting 200,000 parts together took 0.5 s with `text = text + x`, and now 4 ms. All texts have up to a quarter more room than they need, by sizes that follow from their length (`text_size` in
+  `runtime.c`), so nothing has to remember the capacity
+- There is none for a `Vec`, as it could mean an element or a list. `push` and `extend` say which one
+- `text = text + x` still makes a new text. It could be done in place too, if nothing else has it
 - [ ] The prelude gets larger: 51 implementations for numbers and texts, which add 2 to 3 ms to the 18 ms of checking any program. Its interface could be kept in the cache
 
 About the defaults:

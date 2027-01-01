@@ -7,7 +7,7 @@ def test "clicks and texts" -> Result[(), NoDisplay] =
     let label = Label.new("start")
     let button = Button.new("Click")
     button.onClick(fn() => label.set("first"))
-    button.onClick(fn() => count.change(fn(n) => n = n + 1))
+    button.onClick(fn() => count.change(fn(n) => n += 1))
     button.click()
     button.click()
     assertEqual((label.text(), count.get()), ("first", 2))

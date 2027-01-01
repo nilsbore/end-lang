@@ -488,9 +488,9 @@ def Parser.while_(self: mut Parser, test: (char) -> bool) -> String =
 # A value that is this many levels further inside.
 def Parser.value_in(self: mut Parser, levels: i32) -> Result[Value, TomlError] =
     self.check_depth(levels)?
-    self.depth = self.depth + levels
+    self.depth += levels
     let value = self.mut.value()?
-    self.depth = self.depth - levels
+    self.depth -= levels
     Ok(value)
 
 def Parser.value(self: mut Parser) -> Result[Value, TomlError] = match self.chars.peek():
@@ -513,7 +513,7 @@ def Parser.value(self: mut Parser) -> Result[Value, TomlError] = match self.char
         if word.len() == 10 and word.get(4, 5) == Some("-") and ahead.mut.next() == Some(' ')
             and ahead.peek().map(fn(c) => c.isDigit()).or(false):
             self.chars = ahead.give
-            word = word + "T" + self.mut.while_(fn(c) => is_bare(c) or c == '+' or c == '.' or c == ':')
+            word += "T" + self.mut.while_(fn(c) => is_bare(c) or c == '+' or c == '.' or c == ':')
         scalar(word).mapErr(fn(message) => self.error_at(start, message))
 
 def Parser.list(self: mut Parser) -> Result[Value, TomlError] =
@@ -561,7 +561,7 @@ def Parser.last_quotes(self: mut Parser, quote: char) -> Option[String] =
     let count = 0
     while count < 5 and ahead.peek() == Some(quote):
         ahead.mut.next()
-        count = count + 1
+        count += 1
     if count < 3: return None
     self.chars = ahead.give
     Some(quote.toString().repeat(count - 3))
@@ -713,7 +713,7 @@ def number(word: String) -> Result[Value, String] =
     match exponent:
     | Some(exponent) =>
         let size = exponent.stripPrefix("+").or(exponent.stripPrefix("-").or(exponent))
-        text = text + "e" + (if exponent.startsWith("-"): "-" else: "") + without_underscores(size).okOr(invalid)?
+        text += "e" + (if exponent.startsWith("-"): "-" else: "") + without_underscores(size).okOr(invalid)?
     | None => pass
     Ok(Float(text.toFloat().okOr(invalid)?))
 

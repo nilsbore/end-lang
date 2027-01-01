@@ -36,7 +36,7 @@ def g4() -> () =
     else if c: d()
 
 def g5() -> () =
-    a += 1
+    a = b += 1
 
 def g6() -> () =
     let mut a = 1
