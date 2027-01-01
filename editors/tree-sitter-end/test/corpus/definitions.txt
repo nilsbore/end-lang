@@ -1056,3 +1056,113 @@ def join(words: Vec[String], sep: String = ", ", lazy limit: i32 = 1 + 2) -> Str
           (integer))))
     (type_identifier)
     (identifier)))
+
+================================================================================
+Defaults of type parameters
+================================================================================
+
+def trait Plus for T: type, Other: type = T, Sum: type = T = {plus: (T, Other) -> Sum}
+
+def type Pair for A: type, B: type = Vec[A] = {a: A, b: B}
+
+def type Same for A: type = B
+
+def type S for N: size = 3 = {a: A}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (trait_definition
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (primitive_type))
+      (type_parameter
+        (type_identifier)
+        (primitive_type)
+        (type_identifier))
+      (type_parameter
+        (type_identifier)
+        (primitive_type)
+        (type_identifier)))
+    (trait_members
+      (trait_member
+        (identifier)
+        (function_type
+          (tuple_type
+            (type_identifier)
+            (type_identifier))
+          (type_identifier)))))
+  (type_definition
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (primitive_type))
+      (type_parameter
+        (type_identifier)
+        (primitive_type)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)))))
+    (record_type
+      (field_declaration
+        (field_identifier)
+        (type_identifier))
+      (field_declaration
+        (field_identifier)
+        (type_identifier))))
+  (type_definition
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (primitive_type)))
+    (type_identifier))
+  (type_definition
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (type_identifier)
+        (size)))
+    (record_type
+      (field_declaration
+        (field_identifier)
+        (type_identifier)))))
+
+================================================================================
+Changing a variable with an operator
+================================================================================
+
+def f(n: mut i32) -> () =
+    n += 1
+    n.a[0] *= 2 - n
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (permission_type
+          (type_identifier))))
+    (unit_type)
+    (block
+      (assignment
+        (identifier)
+        (integer))
+      (assignment
+        (index
+          (member
+            (identifier)
+            (identifier))
+          (integer))
+        (binary_expression
+          (integer)
+          (identifier))))))

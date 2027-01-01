@@ -186,7 +186,7 @@ def main() -> () =
 
 ### Trait Definition
 - A trait lists functions. The first type parameter is the type that has the trait
-- A trait can ask for another one, and can have more type parameters
+- A trait can ask for another one, and can have more type parameters. These can have defaults, as in `def trait Scale for T: type, By: type = f64 = {scale: (T, By) -> T}`, so `Scale & Vec2` means `Scale[f64] & Vec2`. The same goes for types
 - It has no functions with a body
 
 ```python
@@ -213,9 +213,28 @@ def twice(x: T) -> String for T: Loud = x.show() + x.loud()
 def main() -> () = print(twice(1))
 ```
 
+### Operators
+`a + b` is for everything with the trait `Add` of the library. The others are `Subtract`, `Multiply`, `Divide`, `Remainder`, `Equal` and `Order`. Only the trait counts, and no other function with the same name. Numbers have them too.
+
+```python
+def type Vec2 = {x: f64, y: f64}
+def (Add & Vec2).add(self: Vec2, other: Vec2) -> Vec2 = {x = self.x + other.x, y = self.y + other.y}
+# The other side can have another type, here in `v * 2.0` and `2.0 * v`
+def (Multiply[f64] & Vec2).multiply(self: Vec2, by: f64) -> Vec2 = {x = self.x * by, y = self.y * by}
+def (Multiply[Vec2, Vec2] & f64).multiply(self: f64, other: Vec2) -> Vec2 = other * self
+
+def sum(all: Vec[T], zero: T) -> T for T: Add = all.fold(zero.share, fn(a, b) => a + b)
+
+# `v += w` changes `v` where it is, with the trait `AddInPlace`. This takes what it offers: `self = self + other`
+def AddInPlace & Vec2
+def twice(v: mut Vec2) -> () = v += v
+
+def main() -> () = print(sum([1, 2], 0), (2.0 * Vec2(x = 1.0, y = 2.0)).y)
+```
+
 ### Trait Implementation
 - It is always written, for one type and one trait. Nothing gets a trait because it happens to have the right functions
-- It can come later than the type, also in another module. It has to be in the module of the trait or that of the type, so that
+- It can come later than the type, also in another module. It has to be in the module of the trait, that of the type, or that of a type that is an argument of the trait, so that
   there cannot be two that nobody knows about
 - It holds everywhere, also for modules that do not import it
 - `def Equal & Color` without a body compares all parts, and `def MustUse & Change` is enough for traits without functions
@@ -714,7 +733,7 @@ number needs a type of its own.
 2. **What if several traits have a method with the same name?** A field comes first, then a method of the type, then one of a trait. If several still fit, it
    is an error
 3. **Is there a `Self` type?** No. The first type parameter of the trait stands for it, and has a name like the others
-4. **How are conflicting implementations prevented?** They have to be in the module of the trait or the type, and may not overlap
+4. **How are conflicting implementations prevented?** They have to be in the module of the trait, the type or an argument of the trait, and may not overlap
 5. **How far does inference reach?** To the end of the function. Signatures are always written
 6. **How is memory managed?** With owners, borrowing and counts. See above
 7. **What about effects?** Only one is a part of the type: whether a function changes something around it

@@ -56,7 +56,7 @@ def after(names: Vec[String], now: Moment) -> Moment =
     let Some(newest) = names.last() else: return now
     let time = newest.stripPrefix(snapshots).or("").splitOnce("-").map(fn((time, _)) => time).or("")
     let made = now
-    while sortable(made) <= time: made = made + milliseconds(1)
+    while sortable(made) <= time: made += milliseconds(1)
     made
 
 # What there is, before anything is read
@@ -108,7 +108,7 @@ def save(work: Work, name: String, before: Option[ref Saved]) -> Result[Saved, S
     let skipped = fn(message: String) => Skipped(path = name, message = message)
     let tries = 0
     while tries < 3:
-        tries = tries + 1
+        tries += 1
         let start = fileInfo(place).mapErr(fn(e) => skipped(e.message))?
         if let Some(old) = before:
             let is_same = old.size == start.size and old.modified == start.modified
@@ -139,7 +139,7 @@ def store(work: Work, place: Path) -> Result[Vec[String], AccessError | NotText 
             if let Some(problem) = writeObject(work.store, sum, bytes).err():
                 work.problem.change(fn(first) => if first.isNone(): first = Some(problem))
                 return Err(problem)
-            work.new_bytes.change(fn(count) => count = count + i64(bytes.len()))
+            work.new_bytes.change(fn(count) => count += i64(bytes.len()))
         sums.mut.push(sum)
         bytes = file.readBytes(partSize)
     # Only this tells if it was the end or an error.

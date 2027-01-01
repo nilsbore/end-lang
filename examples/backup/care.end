@@ -24,9 +24,9 @@ export def check(store: Store, repairs: bool) -> Result[Report, Locked | StoreEr
             report.problems.mut.push(message)
             if repairs:
                 store.remove(name)?
-                report.removed = report.removed + 1
+                report.removed += 1
     for name in store.list(snapshots)?:
-        report.snapshots = report.snapshots + 1
+        report.snapshots += 1
         match readSnapshot(store, name):
         | Ok(snapshot) => for file in snapshot.files:
             if not file.sums.all(fn(sum) => good.contains(sum)): report.problems.mut.push(f"{name}: {file.path} cannot be restored completely")
@@ -48,7 +48,7 @@ export def prune(store: Store, keep: i32) -> Result[Pruned, Locked | NotStored |
     for name in names:
         let snapshot = readSnapshot(store, name)?
         let count = kept.mut.at(snapshot.source, 0)
-        count = count + 1
+        count += 1
         if count > keep: old.mut.push(name)
         else: for file in snapshot.files: needed.mut.addAll(file.sums.items())
     let unused = store.list("objects/")?.filter(fn(name) => not needed.contains(sumIn(name)))

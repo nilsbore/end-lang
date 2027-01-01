@@ -1,0 +1,66 @@
+# Type parameters of types and traits can have defaults
+
+from shapes import Box, Scale, meters
+
+def trait Plus for T: type, Other: type = T, Sum: type = T = {plus: (T, Other) -> Sum}
+def type Vec2 = {x: f64, y: f64}
+def type Time = {at: i32}
+def type Span = {length: i32}
+
+def (Plus & Vec2).plus(self: Vec2, other: Vec2) -> Vec2 = {x = self.x + other.x, y = self.y + other.y}
+def (Plus[Span] & Time).plus(self: Time, other: Span) -> Time = {at = self.at + other.length}
+def (Plus[Time, Span] & Time).plus(self: Time, other: Time) -> Span = {length = self.at + other.at}
+def (Plus & Option[T]).plus(self: Option[T], other: Option[T]) -> Option[T] for T: Plus = match (self.ref, other.ref):
+    | (Some(a), Some(b)) => Some(a.plus(b))
+    | _ => None
+open Plus & i32
+def plus(self: i32, other: i32) -> i32 = self + other
+close Plus & i32
+
+def total(all: Vec[T], start: T) -> T for T: Plus =
+    let sum = start.share
+    for x in all: sum = sum.plus(x)
+    sum
+def after(at: T, all: Vec[S]) -> T for T: Plus[S], S: type =
+    let end = at.share
+    for x in all: end = end.plus(x)
+    end
+
+def (Scale & Vec2).scale(self: Vec2, by: f64) -> Vec2 = {x = self.x * by, y = self.y * by}
+def type Word = {text: String}
+def (Scale[i32] & Word).scale(self: Word, by: i32) -> Word = {text = self.text.repeat(by)}
+def (Scale[bool, i32] & Word).scale(self: Word, by: bool) -> i32 = if by: 1 else: 0
+
+# Something offered, for whoever has another trait
+def trait PlusInPlace for T: type, Other: type = T = {plusInPlace: (mut T, Other) -> ()}
+def PlusInPlace.plusInPlace(self: mut T, other: T) -> () for T: Plus = self = self.plus(other)
+def PlusInPlace & Vec2
+
+def type Pair for A: type, B: type = A = {a: A, b: B}
+def type Tree for T: type = i32 without copy = | Leaf(T) | Node(Vec[Tree[T]])
+def type Either for A: type, B: type = Vec[A] = A | B
+def type Nested for T: type, P: type = Pair[T] = {inner: P}
+def swap(pair: Pair[i32]) -> Pair[i32] = {a = pair.b, b = pair.a}
+def sum(tree: Tree) -> i32 = match tree:
+    | Leaf(n) => n
+    | Node(all) => all.fold(0, fn(a, b) => a + sum(b))
+def size(x: Either[i32]) -> i32 = match x:
+    | i32(n) => n
+    | Vec(all) => all.len()
+def boxed(box: Box[String]) -> i32 = box.items.len()
+
+def main() -> () =
+    let v = total([Vec2(x = 1.0, y = 2.0), {x = 3.0, y = 4.0}], {x = 0.5, y = 0.5})
+    print(v.x, v.y, total([1, 2, 3], 0), total([Some(1), Some(2)], Some(3)))
+    print(after(Time(at = 1), [Span(length = 2), {length = 3}]).at, Time(at = 1).plus(Time(at = 2)).length)
+    v.mut.plusInPlace({x = 1.0, y = 1.0})
+    print(v.x, v.scale(2.0).y, Word(text = "ab").scale(2).text, Word(text = "").scale(true))
+    let pair = swap({a = 1, b = 2})
+    # If the values say something else, that counts
+    let mixed = Pair(a = 1, b = "x")
+    let written = Pair[String](a = "a", b = "b")
+    print(pair.a, mixed.b, written.b, sum(Node([Leaf(1), Node([Leaf(2)])])), size([1, 2, 3]), size(7))
+    let nested: Nested[i32] = {inner = {a = 1, b = 2}}
+    let box: Box[String] = {items = ["a", "b"], unit = meters(1.5)}
+    let long: Box[i32, bool, 3] = {items = [1, 2, 3], unit = true}
+    print(nested.inner.b, boxed(box), box.unit, long.items.len())

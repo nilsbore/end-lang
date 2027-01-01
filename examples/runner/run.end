@@ -43,7 +43,7 @@ def run(job: Job, inputs: String) -> Outcome =
         let done = Run(job = job.name, start = begin, time = clock.elapsed(), is_fine = is_fine, inputs = inputs)
         if is_fine: return Worked(done, text)
         if left == 0: return Broke(done, text)
-        left = left - 1
+        left -= 1
 
 # `last` has the inputs with which each job worked before. `report` gets every outcome as soon as there is one.
 export def runAll(jobs: Vec[Job], limit: i32, last: Map[String, String], is_forced: bool, report: mut (Job, Outcome) -> ()) -> bool =
@@ -61,14 +61,14 @@ export def runAll(jobs: Vec[Job], limit: i32, last: Map[String, String], is_forc
                 report(job, LeftOut(need))
             | None =>
                 if running < limit and job.needs.all(fn(need) => worked.contains(need)):
-                    running = running + 1
+                    running += 1
                     let before = if is_forced: None else: last.get(job.name)
                     spawn(fn() => put.put((job.share, outcome(job, before))))
                 else: later.mut.push(job.give)
         waiting = later.give
         if running > 0:
             if let Some((job, outcome)) = outcomes.get():
-                running = running - 1
+                running -= 1
                 match outcome:
                 | Broke(_, _) => failed.mut.add(job.name)
                 | _ => worked.mut.add(job.name)

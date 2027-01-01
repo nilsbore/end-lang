@@ -1,10 +1,8 @@
-def trait Add for T: type = {
-    add: (T, T) -> T,
-}
+def type Money = {cents: i32}
 
-open Add & i32
+open Add & Money
 
-def add(a: i32, b: i32) -> i32 =
-    a + b
+def add(a: Money, b: Money) -> Money =
+    {cents = a.cents + b.cents}
 
-close Add & i32
+close Add & Money

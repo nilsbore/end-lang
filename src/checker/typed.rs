@@ -357,11 +357,14 @@ impl Expr {
         }
     }
 
-    /// Whether an argument is what another call lends, or a part of that. This is only looked up when the call with this argument starts, after all others,
-    /// because these could use what it is a part of.
+    /// Whether an argument is what another call lends, or a part of that, or an element. This is only looked up when the call with this argument starts, after
+    /// all others, because these could use or change what it is a part of.
     pub fn is_lent(&self, env: &Env) -> bool {
+        fn has_index(place: &Expr) -> bool {
+            matches!(place.kind, ExprKind::Index(..)) || place.whole().map_or(false, has_index)
+        }
         match &self.kind {
-            ExprKind::Access(AccessOp::Mut, place) => place.start().gives_mut(env),
+            ExprKind::Access(AccessOp::Mut, place) => place.start().gives_mut(env) || has_index(place),
             _ => self.gives_mut(env),
         }
     }

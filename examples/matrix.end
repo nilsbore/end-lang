@@ -10,7 +10,7 @@ def Matrix[M, N].build(f: mut (i32, i32) -> f64) -> Matrix[M, N] for M: size, N:
 def Matrix[M, N].times(self: Matrix[M, N], other: Matrix[N, L]) -> Matrix[M, L] for M: size, N: size, L: size =
     Matrix.build(fn(i, j) =>
         let sum = 0.0
-        for k in range(0, N): sum = sum + self.rows[i][k] * other.rows[k][j]
+        for k in range(0, N): sum += self.rows[i][k] * other.rows[k][j]
         sum)
 
 def Matrix[M, N].transposed(self: Matrix[M, N]) -> Matrix[N, M] for M: size, N: size =

@@ -25,7 +25,7 @@ def Header.size(self: Header) -> i32 = self.name.len() + self.value.len() + 32
 def Decoder.shrink(self: mut Decoder, limit: i32) -> () =
     while self.size > limit:
         match self.known.mut.pop():
-        | Some(last) => self.size = self.size - last.size()
+        | Some(last) => self.size -= last.size()
         | None => self.size = 0
 
 def Decoder.remember(self: mut Decoder, header: Header) -> () =
@@ -33,7 +33,7 @@ def Decoder.remember(self: mut Decoder, header: Header) -> () =
     # One that is too large only removes all others.
     if header.size() > self.limit: return
     self.known.mut.insert(0, header)
-    self.size = self.size + header.size()
+    self.size += header.size()
 
 def Decoder.find(self: Decoder, number: i32) -> Result[Header, BadHeaders] =
     let found = if number <= common.len(): common.get(number - 1) else: self.known.get(number - common.len() - 1)
@@ -54,7 +54,7 @@ export def Decoder.headers(self: mut Decoder, bytes: Vec[u8], most: i32) -> Resu
             self.mut.shrink(limit)
         else:
             let header = self.mut.header(cursor.mut, first)?
-            left = left - header.size()
+            left -= header.size()
             if left < 0: return Err(bad("there are too many headers"))
             found.mut.push((header.name, header.value))
     Ok(found)
@@ -73,7 +73,7 @@ def type Cursor without copy = {bytes: Vec[u8], at: i32}
 
 def Cursor.next(self: mut Cursor) -> Result[i32, BadHeaders] =
     if self.at >= self.bytes.len(): return Err(bad("the headers end too early"))
-    self.at = self.at + 1
+    self.at += 1
     Ok(i32(self.bytes[self.at - 1]))
 
 # A number in the part of a byte that is less than `size`, or in more bytes if it does not fit.
@@ -83,17 +83,17 @@ def Cursor.number(self: mut Cursor, size: i32) -> Result[i32, BadHeaders] =
     let factor = i64(1)
     while true:
         let byte = self.mut.next()?
-        number = number + i64(byte % 128) * factor
+        number += i64(byte % 128) * factor
         if number > 1000000 or factor > 1000000: return Err(bad("a number is too large"))
         if byte < 128: return Ok(i32(number))
-        factor = factor * 128
+        factor *= 128
 
 def Cursor.text(self: mut Cursor) -> Result[String, BadHeaders] =
     let is_short = i32(self.bytes.get(self.at).or(0)) >= 128
     let length = self.mut.number(128)?
     if length > self.bytes.len() - self.at: return Err(bad("the headers end too early"))
     let bytes = self.bytes.slice(self.at, self.at + length)
-    self.at = self.at + length
+    self.at += length
     Ok(fromUtf8Lossy(if is_short: unpacked(bytes)? else: bytes))
 
 # Frequent characters are shorter than others. Each letter is the length of the code for one byte: `5` is 5, and `N` is 30. The last one is for the end,
@@ -119,10 +119,10 @@ def unpacked(bytes: Vec[u8]) -> Result[Vec[u8], BadHeaders] =
         let bit = 128
         while bit > 0:
             code = code * 2 + left / bit
-            left = left % bit
-            bit = bit / 2
-            length = length + 1
-            first = first * 2
+            left %= bit
+            bit /= 2
+            length += 1
+            first *= 2
             # There are no longer ones, so this is the end, which must not be there.
             if length > 30: return Err(bad("a text has a wrong character"))
             let here = codes[length].ref
@@ -131,7 +131,7 @@ def unpacked(bytes: Vec[u8]) -> Result[Vec[u8], BadHeaders] =
                 code = 0
                 length = 0
                 first = 0
-            else: first = first + here.len()
+            else: first += here.len()
     # At the end, there are only ones until the byte is full.
     if length > 7 or code != ones(length): return Err(bad("a text does not end where it should"))
     Ok(found)
@@ -174,7 +174,7 @@ def putNumber(bytes: mut Vec[u8], start: i32, size: i32, number: i32) -> () =
     let left = number - (size - 1)
     while left >= 128:
         bytes.mut.push(u8(128 + left % 128))
-        left = left / 128
+        left /= 128
     bytes.mut.push(u8(left))
 
 # Those that everybody knows, from 1 to 61

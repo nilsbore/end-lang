@@ -97,9 +97,9 @@ export def power(base: i64, exponent: i32) -> i64 =
     if exponent < 0: panic("a negative exponent has no integer as its result. Use `pow`")
     let (result, factor, left) = (i64(1), base, exponent)
     while left > 0:
-        if left % 2 == 1: result = result * factor
-        left = left / 2
-        if left > 0: factor = factor * factor
+        if left % 2 == 1: result *= factor
+        left /= 2
+        if left > 0: factor *= factor
     result
 
 export def trait Signed for T: type = {
@@ -141,7 +141,7 @@ def (Numbers[f64] & Vec[f64]).sum(self: Vec[f64]) -> f64 =
     let (sum, lost) = (0.0, 0.0)
     for x in self:
         let next = sum + x
-        if isFinite(next): lost = lost + (if sum.abs() >= x.abs(): sum - next + x else: x - next + sum)
+        if isFinite(next): lost += (if sum.abs() >= x.abs(): sum - next + x else: x - next + sum)
         sum = next
     sum + lost
 def (Numbers[f64] & Vec[f64]).mean(self: Vec[f64]) -> Option[f64] = if self.isEmpty(): None

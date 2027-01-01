@@ -279,7 +279,7 @@ fn visible_tokens(source: &str) -> Vec<Spanned<Token>> {
 }
 
 fn generics_end(generics: &Option<Generics>) -> Option<usize> {
-    generics.as_ref()?.args.last().map(|param| param.ty.1.end)
+    generics.as_ref()?.args.last().map(|param| param.end())
 }
 
 impl<'a> Docs<'a> {

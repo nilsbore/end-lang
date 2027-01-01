@@ -63,7 +63,6 @@ def type Person = {name: String, age: i32}
 def type Pet = {name: String, age: i32}
 def type Option for T: type = | None | Some(T)
 def trait Show for T: type = {show: (T) -> String}
-def trait Add for T: type = {add: (T, T) -> T}
 open Show & Person
 def show(p: Person) -> String = p.name
 close Show & Person
@@ -133,12 +132,16 @@ def type V = {x: i32}
 open Add & V
 def add(a: V, b: V) -> V = V(x = a.x + b.x)
 close Add & V
-def V.multiply(self: V, by: i32) -> V = V(x = self.x * by)
+def (Multiply[i32] & V).multiply(self: V, by: i32) -> V = V(x = self.x * by)
+def V.divide(self: V, by: i32) -> V = self
 ";
     accepts_with_common(&format!("{}def f(a: V) -> V = a + a * 2 + a", vector));
     accepts_with_common("def double(x: T) -> T for T: Add = x + x");
-    rejects_with_common(&format!("{}def f(a: V) -> V = a - a", vector), "calls a method `subtract`");
-    rejects_with_common("def double(x: T) -> T for T: Show = x + x", "calls a method `add`");
+    rejects_with_common(&format!("{}def f(a: V) -> V = a - a", vector), "needs the trait `Subtract`, which `V` does not implement. Write `def (Subtract & V).subtract(a: V, b: V) -> V = ...`");
+    // A method with that name is not enough.
+    rejects_with_common(&format!("{}def f(a: V) -> V = a / 2", vector), "Write `def (Divide[i32] & V).divide(a: V, b: i32) -> V = ...`");
+    rejects_with_common(&format!("{}def f(a: V) -> bool = a == a", vector), "needs the trait `Equal`");
+    rejects_with_common("def double(x: T) -> T for T: Show = x + x", "needs the trait `Add`, which `T` does not implement. Write `for T: Show & Add`");
 }
 
 // Structure and names
@@ -453,7 +456,7 @@ def sum(a: T, b: T) -> T for T: Add = a.add(b)
     // `sum` promises to return a `Student`, but adding gives a `Person`.
     rejects_with_common(
         &format!("{}def f(s: Student) -> Student = sum(s, s)", student),
-        "`Student` does not implement `Add`. `Person` does",
+        "`Student` does not implement `Add`, only `Add & Person`",
     );
 }
 
@@ -678,7 +681,7 @@ def largest(v: Vec[T]) -> Option[ref T] for T: Order =
     Some(best)
 ",
     );
-    rejects("def type P = {x: i32}\ndef f(a: P, b: P) -> bool = a == b", "It calls a method `equals`, which `P` does not have");
+    rejects("def type P = {x: i32}\ndef f(a: P, b: P) -> bool = a == b", "It needs the trait `Equal`, which `P` does not implement");
 }
 
 #[test]
@@ -1445,7 +1448,7 @@ fn what_tuples_can_do() {
     accepts("def f() -> bool = (1, 2, 3, 4, 5, 6, 7, 8, 9) == (1, 2, 3, 4, 5, 6, 7, 8, 9)");
     for (code, message) in [
         ("print((1, 2, 3, fn() => 1))".to_string(), "does not implement `ToString`, because value 4 is `() -> i32`"),
-        ("print((1, 2, 3, fn() => 1) < (1, 2, 3, fn() => 2))".to_string(), "does not have, because value 4 is `() -> i32`"),
+        ("print((1, 2, 3, fn() => 1) < (1, 2, 3, fn() => 2))".to_string(), "`Order`, which `(i32, i32, i32, () -> i32)` does not implement, because value 4 is `() -> i32`"),
         ("[(1, fn() => 1)].mut.sort()".to_string(), "`Order`, because value 2 is `() -> i32`"),
         ("print((1, 2, 3, 4) == (1, 2, 3))".to_string(), "expected `(i32, i32, i32, i32)`"),
     ] {
@@ -1849,7 +1852,6 @@ def (Iterate[i32] & Countdown).next(self: Countdown) -> Option[i32] = None
 def trait Into for A: type, B: type = {into: (A) -> B}
 def (Into[i32] & Countdown).into(a: Countdown) -> i32 = 1
 def (Into[String] & Countdown).into(a: Countdown) -> String = \"\"
-def trait Multiply for A: type, B: type, C: type = {multiply: (A, B) -> C}
 def (Multiply[f64, Countdown] & Countdown).multiply(a: Countdown, b: f64) -> Countdown = a
 def (Multiply[Countdown, f64] & Countdown).multiply(a: Countdown, b: Countdown) -> f64 = 1.0
 def (Multiply[Countdown, bool] & f64).multiply(a: f64, b: Countdown) -> bool = true
@@ -4324,4 +4326,86 @@ fn numbers_have_bits() {
     rejects("def f(a: i32) -> i32 = a.xor(1)", "Did you mean `bitXor(...)`?");
     // Somebody else can have a method with the same name.
     accepts("def type Set8 = {bits: u8}\ndef Set8.bitAnd(self: Set8, other: Set8) -> Set8 = {bits = self.bits.bitAnd(other.bits)}");
+}
+
+#[test]
+fn type_parameters_have_defaults() {
+    let with = |rest: &str| format!("def trait Plus for T: type, Other: type = T, Sum: type = T = {{plus: (T, Other) -> Sum}}\ndef type V = {{x: i32}}\ndef type P for A: type, B: type = A = {{a: A, b: B}}\n{}", rest);
+    for source in [
+        "def (Plus & V).plus(self: V, other: V) -> V = self\ndef f(a: V) -> V = a.plus(a)",
+        "def (Plus[i32] & V).plus(self: V, other: i32) -> V = self\ndef (Plus[bool, i32] & V).plus(self: V, other: bool) -> i32 = 1",
+        "def f(a: T, b: T) -> T for T: Plus = a.plus(b)",
+        "def f(a: P[i32]) -> P[i32, i32] = a",
+        "def f() -> P[i32, bool] = P(a = 1, b = true)",
+        "def f() -> P[i32] = P[i32](a = 1, b = 2)",
+        "def type S for N: size = 3 = {a: Array[i32, N]}\ndef f(a: S) -> S[3] = a",
+        "def type L for T: type = i32 = {a: T, b: i32 = 3}\ndef f(a: L) -> i32 = a.a",
+        "def type E for T: type, U: type = Vec[T] = T | U\ndef f(a: given E[i32]) -> E[i32] = a",
+        // No default: these are the whole definition.
+        "def type L for T: type = (i32, T)\ndef f(a: L[i32]) -> i32 = 1",
+        "def type L for T: type = {\n    a: T,\n    b: i32 = 3,\n}",
+    ] {
+        accepts(&with(source));
+    }
+    for (source, message) in [
+        ("def type A for T: type = T = {a: T}", "the default of `T` cannot be `T` itself"),
+        ("def type A for T: type = U, U: type = i32 = {a: T, b: U}", "`U` comes after `T`"),
+        ("def type A for T: type = B = {a: T}\ndef type B for T: type = A = {b: T}", "the default of `T` needs itself"),
+        ("def type A for T: type = Nope = {a: T}", "type `Nope` is not defined"),
+        ("def type A for T: Plus = V = {a: T}", "`V` does not implement `Plus`"),
+        ("def type A for T: type, U: Plus = T = {a: T, b: U}", "`T` does not implement `Plus`"),
+        ("def type A for N: size = i32 = {a: Array[i32, N]}", "expected a size"),
+        ("def f(a: P) -> () = ()", "`P` takes 1 to 2 type arguments, but 0 were given"),
+        ("def f(a: P[i32, i32, i32]) -> () = ()", "`P` takes 1 to 2 type arguments, but 3 were given"),
+        ("def f(a: P[i32, bool]) -> P[i32] = a", "expected `P[i32]`, found `P[i32, bool]`"),
+        ("def f() -> P[i32] = P[i32](a = 1, b = true)", "expected `i32`, found `bool`"),
+        ("def (Plus & V).plus(self: V, other: i32) -> V = self", "`(V, V) -> V` to implement `Plus`"),
+        ("def f(a: T) -> i32 for T: Plus = 1\ndef g(v: V) -> i32 = f(v)", "`V` does not implement `Plus`. Write `def (Plus & V).plus(a: V, b: V) -> V = ...`"),
+        ("def f(a: T) -> i32 for T: Plus[i32] = 1\ndef g(v: V) -> i32 = f(v)", "`V` does not implement `Plus[i32]`"),
+    ] {
+        rejects(&with(source), message);
+    }
+    // A private type of another module
+    accepts_modules(&[("", "from a import Box, one\ndef f() -> Box[i32] = one()"), ("a", "def type Secret = {n: i32}\nexport def type Box for T: type, U: type = Secret = {a: T, b: U}\nexport def one() -> Box[i32] = {a = 1, b = {n = 2}}")]);
+}
+
+#[test]
+fn a_variable_can_be_changed_with_an_operator() {
+    for source in [
+        "def f(n: mut i32, v: mut Vec[u8], m: mut Map[String, f64]) -> () =\n    n += 1\n    v[n] -= 2\n    m[\"a\"] *= 2",
+        "def f(m: mut Map[String, i32]) -> () = m.mut.at(\"a\", 0) += m.len()",
+        "def lent(m: mut Map[String, i32]) -> mut[m] Map[String, i32] = m.mut\ndef f(m: mut Map[String, i32]) -> () = lent(m.mut)[\"a\"] += 1",
+        "def f(a: mut T, b: T) -> () for T: AddInPlace = a += b",
+        "def f() -> i32 =\n    const let n = 1\n    const n += 2\n    const n",
+        "def f(v: mut Vec[i32]) -> () = v[0] += v.mut.pop().or(0)",
+        "def f(text: String) -> String =\n    text += \"a\"\n    text",
+        "def f(t: mut Duration, i: mut Instant, p: mut Path) -> () =\n    t += t\n    t *= 2\n    i += t\n    p /= \"a\"",
+    ] {
+        accepts(source);
+    }
+    let with = |code: &str| format!("def type P = {{x: i32}}\ndef (Add & P).add(self: P, other: P) -> P = {{x = self.x + other.x}}\ndef type T without copy = {{v: Vec[i32]}}\ndef (AddInPlace & T).addInPlace(self: mut T, other: T) -> () = self.v.mut.extend(other.v)\n{}", code);
+    accepts(&with("def AddInPlace & P\ndef f(p: mut P) -> () = p += {x = 1}"));
+    accepts(&with("def f(t: mut T) -> () = t += t.share"));
+    for (source, message) in [
+        ("def f(n: i32) -> () = n += 1", "this has no effect"),
+        ("def f(text: String) -> () = text += \"a\"", "this has no effect"),
+        ("def f(v: Vec[i32]) -> () =\n    for x in v: x += 1", "loop over `v.mut`"),
+        ("def f(v: Vec[String]) -> () =\n    for x in v: x += \"a\"", "loop over `v.mut`"),
+        ("def f(v: Vec[i32]) -> () = v[0] += 1", "`v`"),
+        ("def f(n: mut i64, k: i32) -> () = n += k", "`+` cannot be applied to `i64` and `i32`"),
+        ("def f(text: mut String) -> () = text += 1", "expected `String`, found an integer. Use `.toString()`"),
+        ("def f(text: mut String) -> () = text -= \"a\"", "`-=` cannot be applied to `String` and `String`"),
+        ("def f() -> () = n += 1", "`n` is not defined"),
+        ("def made() -> i32 = 1\ndef f() -> () = made() += 1", "what this call gives is a value of its own"),
+        ("def f(v: mut Vec[i32]) -> () = v += [1]", "A list has `.mut.push(x)` and `.mut.extend(others)`"),
+        ("def f(t: mut T) -> () = t += t", "`t` cannot be changed while it is borrowed"),
+        ("def f(t: mut T) -> () = t += t.give", "`t`"),
+        // A `+` is not enough.
+        ("def f(p: mut P, q: P) -> () = p += q", "Write `def AddInPlace & P`, which makes it `self = self + other`, or the method `addInPlace` yourself"),
+        ("def f(p: mut P) -> () = p -= 1", "Write `def (SubtractInPlace[i32] & P).subtractInPlace(a: mut P, b: i32) -> () = ...`"),
+        ("def f(a: mut X, b: X) -> () for X: Add = a += b", "Write `for X: Add & AddInPlace`"),
+        ("def type Q = {x: i32}\ndef AddInPlace & Q", "because `Q` does not implement `Add`"),
+    ] {
+        rejects(&with(source), message);
+    }
 }

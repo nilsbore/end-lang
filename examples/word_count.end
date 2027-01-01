@@ -14,7 +14,7 @@ def add_line(counts: mut Map[String, i32], line: String) -> () =
         let word = word.trim()
         if not word.isEmpty():
             let times = counts.mut.at(word, 0)
-            times = times + 1
+            times += 1
 
 def add_input(counts: mut Map[String, i32]) -> () =
     while let Some(line) = readLine(): add_line(counts.mut, line)

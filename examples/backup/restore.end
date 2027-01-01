@@ -22,13 +22,13 @@ export def restore(store: Store, snapshot: Snapshot, target: Path) -> Result[Res
     let done = Restored(files = 0, links = 0, bytes = 0, failed = [])
     for (file, result) in snapshot.files.items().zip(results.items()): match result:
         | Ok(_) =>
-            done.files = done.files + 1
-            done.bytes = done.bytes + file.size
+            done.files += 1
+            done.bytes += file.size
         # Nobody can be reached, or lets us in. The others would fail as well.
         | Err(StoreError(e)) => return Err(e)
         | Err({message}) => done.failed.mut.push({path = file.path, message = f"{file.path}: {message}"})
     for link in snapshot.links: match makeLink(target / link.path, path(link.target)):
-        | Ok(_) => done.links = done.links + 1
+        | Ok(_) => done.links += 1
         # Such as on Windows, where not everybody may do that
         | Err({message}) => done.failed.mut.push({path = link.path, message})
     # Those inside of others come first.
@@ -67,7 +67,7 @@ def writeParts(store: Store, file: Saved, place: Path) -> Result[(), FileProblem
     let size: i64 = 0
     for sum in file.sums:
         let bytes = readObject(store, sum)?
-        size = size + i64(bytes.len())
+        size += i64(bytes.len())
         out.writeBytes(bytes)
     # Such as a full disk
     out.give.close().mapErr(wrong)?

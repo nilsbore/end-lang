@@ -3,7 +3,7 @@ from clean import Sale, Date
 
 export def type Sum = {sales: i32, items: i32, cents: i64}
 def nothing: Sum = {sales = 0, items = 0, cents = 0}
-def Sum.add(self: Sum, other: Sum) -> Sum =
+def (Add & Sum).add(self: Sum, other: Sum) -> Sum =
     {sales = self.sales + other.sales, items = self.items + other.items, cents = self.cents + other.cents}
 
 export def type Report without copy = {

@@ -59,7 +59,7 @@ export def retry(tries: i32, wait: Duration, tell: (String) -> (), work: () -> R
         | Err(Unavailable({message})) => tell(message + ". Trying again")
         | other => return other.give
         sleep(pause * (0.5 + random.mut.fraction()))
-        pause = pause * 2.0
+        pause *= 2.0
     work()
 
 # A store that does not give up right away

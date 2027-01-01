@@ -49,7 +49,6 @@ def each(values: given I, f: (T) -> ()) -> () for I: Iterate[T], T: type =
 def firstOf(values: mut I) -> Option[T] for I: Iterate[T], T: type = values.mut.next()
 
 # One trait, implemented several times
-def trait Multiply for A: type, B: type, C: type = {multiply: (A, B) -> C}
 def type Vec2 = {x: f64, y: f64}
 def (Multiply[f64, Vec2] & Vec2).multiply(a: Vec2, b: f64) -> Vec2 = {x = a.x * b, y = a.y * b}
 def (Multiply[Vec2, f64] & Vec2).multiply(a: Vec2, b: Vec2) -> f64 = a.x * b.x + a.y * b.y

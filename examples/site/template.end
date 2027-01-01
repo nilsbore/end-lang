@@ -38,7 +38,7 @@ export def parseTemplate(name: String, text: String) -> Result[Template, Templat
     let (at, line) = (0, 1)
     for found in tag.findAll(text).give:
         let before = text.slice(at, found.start)
-        line = line + before.split("\n").len() - 1
+        line += before.split("\n").len() - 1
         tags.mut.push({before, word = found.group(1).or(""), about = found.group(2).or(""), line})
         at = found.end
     let tags = Tags(name = name, all = tags.give, at = 0)
@@ -54,7 +54,7 @@ def Tags.parts(self: mut Tags) -> Result[(Vec[Part], Option[Tag]), TemplateError
     let parts: Vec[Part] = []
     while self.at < self.all.len():
         let {before, word, about, line} = self.all[self.at]
-        self.at = self.at + 1
+        self.at += 1
         parts.mut.push(Words(before))
         let is_alone = word != "each" and word != "if" and word != "include"
         if is_alone != about.isEmpty():

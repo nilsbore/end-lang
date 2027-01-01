@@ -11,7 +11,7 @@ def main() -> Result[(), {message: String}] =
     let clicks = Label.new("Nobody has clicked yet")
     let button = Button.new("Click me")
     button.onClick(fn() =>
-        count.change(fn(n) => n = n + 1)
+        count.change(fn(n) => n += 1)
         clicks.set(f"{count.get()} clicks"))
 
     let slow = Label.new("A task is running")

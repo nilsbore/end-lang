@@ -5,7 +5,7 @@
 //! produced inside brackets, or after a token that cannot end a line, such as `+`. The exception
 //! is a function without a name inside brackets, whose body can be a block.
 
-use crate::ast::Format;
+use crate::ast::{BinaryOp, Format};
 use crate::diagnostics::{Diagnostic, Span, Spanned};
 use std::fmt;
 
@@ -86,6 +86,8 @@ pub enum Token {
     DoubleColon,
     Pipe,
     Assign,
+    /// `+=`, `-=`, `*=`, `/=` or `%=`
+    AssignWith(BinaryOp),
     FatArrow,
     Arrow,
     Dot,
@@ -224,6 +226,13 @@ impl fmt::Display for Token {
             Token::DoubleColon => "::",
             Token::Pipe => "|",
             Token::Assign => "=",
+            Token::AssignWith(op) => match op {
+                BinaryOp::Add => "+=",
+                BinaryOp::Sub => "-=",
+                BinaryOp::Mul => "*=",
+                BinaryOp::Div => "/=",
+                _ => "%=",
+            },
             Token::FatArrow => "=>",
             Token::Arrow => "->",
             Token::Dot => ".",
@@ -682,6 +691,11 @@ impl Lexer {
             ('&', Some('&')) => (Token::AndAnd, 2),
             ('|', Some('|')) => (Token::OrOr, 2),
             (':', Some(':')) => (Token::DoubleColon, 2),
+            ('+', Some('=')) => (Token::AssignWith(BinaryOp::Add), 2),
+            ('-', Some('=')) => (Token::AssignWith(BinaryOp::Sub), 2),
+            ('*', Some('=')) => (Token::AssignWith(BinaryOp::Mul), 2),
+            ('/', Some('=')) => (Token::AssignWith(BinaryOp::Div), 2),
+            ('%', Some('=')) => (Token::AssignWith(BinaryOp::Rem), 2),
             ('(', _) => (Token::LParen, 1),
             (')', _) => (Token::RParen, 1),
             ('[', _) => (Token::LBracket, 1),
@@ -779,6 +793,8 @@ mod tests {
             tokens("3.14 1e3 2.5e-1 1_000 7"),
             vec![Float(3.14), Float(1000.0), Float(0.25), Int(1000), Int(7), Newline, Eof]
         );
+        let with = |op| Token::AssignWith(op);
+        assert_eq!(tokens("+=-=*=/=%===")[..6], [with(BinaryOp::Add), with(BinaryOp::Sub), with(BinaryOp::Mul), with(BinaryOp::Div), with(BinaryOp::Rem), Token::EqEq]);
         assert_eq!(tokens("1.abs"), vec![Int(1), Dot, id("abs"), Newline, Eof]);
         assert_eq!(tokens("0xfF_00 0b101 0o755 0xffffffffffffffff 0x1.abs")[..7], [Int(0xff00), Int(5), Int(0o755), Int(u64::MAX), Int(1), Dot, id("abs")]);
         // An `e` is a digit, and what stops the number otherwise.

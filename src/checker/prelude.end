@@ -70,6 +70,160 @@ export def type Field for T: type = {name: String, position: i32, hasDefault: bo
 # `| variant(*values) => ...` has the values as a tuple.
 export def type Variant for T: type = {name: String, position: i32, private of_compiler: ()}
 
+# `a + b` needs this, and a method with the same name is not enough. For two values of the same type that give a third, `def (Add & Vec2).add(self: Vec2, other: Vec2) -> Vec2`
+# is all. Otherwise, the arguments say what is on the other side, and what comes out: `Subtract[Instant, Duration] & Instant`.
+export def trait Add for T: type, Other: type = T, Sum: type = T = {
+    add: (T, Other) -> Sum,
+}
+
+export def trait Subtract for T: type, Other: type = T, Difference: type = T = {
+    subtract: (T, Other) -> Difference,
+}
+
+export def trait Multiply for T: type, Other: type = T, Product: type = T = {
+    multiply: (T, Other) -> Product,
+}
+
+export def trait Divide for T: type, Other: type = T, Quotient: type = T = {
+    divide: (T, Other) -> Quotient,
+}
+
+export def trait Remainder for T: type, Other: type = T, Rest: type = T = {
+    remainder: (T, Other) -> Rest,
+}
+
+# So generic code can use them too. Where the type is known, an operator is a single instruction.
+def (Add & i8).add(self: i8, other: i8) -> i8 = self + other
+def (Add & i16).add(self: i16, other: i16) -> i16 = self + other
+def (Add & i32).add(self: i32, other: i32) -> i32 = self + other
+def (Add & i64).add(self: i64, other: i64) -> i64 = self + other
+def (Add & u8).add(self: u8, other: u8) -> u8 = self + other
+def (Add & u16).add(self: u16, other: u16) -> u16 = self + other
+def (Add & u32).add(self: u32, other: u32) -> u32 = self + other
+def (Add & u64).add(self: u64, other: u64) -> u64 = self + other
+def (Add & f32).add(self: f32, other: f32) -> f32 = self + other
+def (Add & f64).add(self: f64, other: f64) -> f64 = self + other
+def (Subtract & i8).subtract(self: i8, other: i8) -> i8 = self - other
+def (Subtract & i16).subtract(self: i16, other: i16) -> i16 = self - other
+def (Subtract & i32).subtract(self: i32, other: i32) -> i32 = self - other
+def (Subtract & i64).subtract(self: i64, other: i64) -> i64 = self - other
+def (Subtract & u8).subtract(self: u8, other: u8) -> u8 = self - other
+def (Subtract & u16).subtract(self: u16, other: u16) -> u16 = self - other
+def (Subtract & u32).subtract(self: u32, other: u32) -> u32 = self - other
+def (Subtract & u64).subtract(self: u64, other: u64) -> u64 = self - other
+def (Subtract & f32).subtract(self: f32, other: f32) -> f32 = self - other
+def (Subtract & f64).subtract(self: f64, other: f64) -> f64 = self - other
+def (Multiply & i8).multiply(self: i8, other: i8) -> i8 = self * other
+def (Multiply & i16).multiply(self: i16, other: i16) -> i16 = self * other
+def (Multiply & i32).multiply(self: i32, other: i32) -> i32 = self * other
+def (Multiply & i64).multiply(self: i64, other: i64) -> i64 = self * other
+def (Multiply & u8).multiply(self: u8, other: u8) -> u8 = self * other
+def (Multiply & u16).multiply(self: u16, other: u16) -> u16 = self * other
+def (Multiply & u32).multiply(self: u32, other: u32) -> u32 = self * other
+def (Multiply & u64).multiply(self: u64, other: u64) -> u64 = self * other
+def (Multiply & f32).multiply(self: f32, other: f32) -> f32 = self * other
+def (Multiply & f64).multiply(self: f64, other: f64) -> f64 = self * other
+def (Divide & i8).divide(self: i8, other: i8) -> i8 = self / other
+def (Divide & i16).divide(self: i16, other: i16) -> i16 = self / other
+def (Divide & i32).divide(self: i32, other: i32) -> i32 = self / other
+def (Divide & i64).divide(self: i64, other: i64) -> i64 = self / other
+def (Divide & u8).divide(self: u8, other: u8) -> u8 = self / other
+def (Divide & u16).divide(self: u16, other: u16) -> u16 = self / other
+def (Divide & u32).divide(self: u32, other: u32) -> u32 = self / other
+def (Divide & u64).divide(self: u64, other: u64) -> u64 = self / other
+def (Divide & f32).divide(self: f32, other: f32) -> f32 = self / other
+def (Divide & f64).divide(self: f64, other: f64) -> f64 = self / other
+def (Remainder & i8).remainder(self: i8, other: i8) -> i8 = self % other
+def (Remainder & i16).remainder(self: i16, other: i16) -> i16 = self % other
+def (Remainder & i32).remainder(self: i32, other: i32) -> i32 = self % other
+def (Remainder & i64).remainder(self: i64, other: i64) -> i64 = self % other
+def (Remainder & u8).remainder(self: u8, other: u8) -> u8 = self % other
+def (Remainder & u16).remainder(self: u16, other: u16) -> u16 = self % other
+def (Remainder & u32).remainder(self: u32, other: u32) -> u32 = self % other
+def (Remainder & u64).remainder(self: u64, other: u64) -> u64 = self % other
+def (Remainder & f32).remainder(self: f32, other: f32) -> f32 = self % other
+def (Remainder & f64).remainder(self: f64, other: f64) -> f64 = self % other
+def (Add & String).add(self: String, other: String) -> String = self + other
+
+# `a += b` needs this, and changes `a` where it is. A type that only has `Add` can take what this offers, which is `self = self + other`, with `def AddInPlace & Vec2`.
+export def trait AddInPlace for T: type, Other: type = T = {
+    addInPlace: (mut T, Other) -> (),
+}
+def AddInPlace[Other].addInPlace(self: mut T, other: Other) -> () for T: Add[Other], Other: type = self = self + other
+
+export def trait SubtractInPlace for T: type, Other: type = T = {
+    subtractInPlace: (mut T, Other) -> (),
+}
+def SubtractInPlace[Other].subtractInPlace(self: mut T, other: Other) -> () for T: Subtract[Other], Other: type = self = self - other
+
+export def trait MultiplyInPlace for T: type, Other: type = T = {
+    multiplyInPlace: (mut T, Other) -> (),
+}
+def MultiplyInPlace[Other].multiplyInPlace(self: mut T, other: Other) -> () for T: Multiply[Other], Other: type = self = self * other
+
+export def trait DivideInPlace for T: type, Other: type = T = {
+    divideInPlace: (mut T, Other) -> (),
+}
+def DivideInPlace[Other].divideInPlace(self: mut T, other: Other) -> () for T: Divide[Other], Other: type = self = self / other
+
+export def trait RemainderInPlace for T: type, Other: type = T = {
+    remainderInPlace: (mut T, Other) -> (),
+}
+def RemainderInPlace[Other].remainderInPlace(self: mut T, other: Other) -> () for T: Remainder[Other], Other: type = self = self % other
+
+def (AddInPlace & i8).addInPlace(self: mut i8, other: i8) -> () = self = self + other
+def (AddInPlace & i16).addInPlace(self: mut i16, other: i16) -> () = self = self + other
+def (AddInPlace & i32).addInPlace(self: mut i32, other: i32) -> () = self = self + other
+def (AddInPlace & i64).addInPlace(self: mut i64, other: i64) -> () = self = self + other
+def (AddInPlace & u8).addInPlace(self: mut u8, other: u8) -> () = self = self + other
+def (AddInPlace & u16).addInPlace(self: mut u16, other: u16) -> () = self = self + other
+def (AddInPlace & u32).addInPlace(self: mut u32, other: u32) -> () = self = self + other
+def (AddInPlace & u64).addInPlace(self: mut u64, other: u64) -> () = self = self + other
+def (AddInPlace & f32).addInPlace(self: mut f32, other: f32) -> () = self = self + other
+def (AddInPlace & f64).addInPlace(self: mut f64, other: f64) -> () = self = self + other
+def (SubtractInPlace & i8).subtractInPlace(self: mut i8, other: i8) -> () = self = self - other
+def (SubtractInPlace & i16).subtractInPlace(self: mut i16, other: i16) -> () = self = self - other
+def (SubtractInPlace & i32).subtractInPlace(self: mut i32, other: i32) -> () = self = self - other
+def (SubtractInPlace & i64).subtractInPlace(self: mut i64, other: i64) -> () = self = self - other
+def (SubtractInPlace & u8).subtractInPlace(self: mut u8, other: u8) -> () = self = self - other
+def (SubtractInPlace & u16).subtractInPlace(self: mut u16, other: u16) -> () = self = self - other
+def (SubtractInPlace & u32).subtractInPlace(self: mut u32, other: u32) -> () = self = self - other
+def (SubtractInPlace & u64).subtractInPlace(self: mut u64, other: u64) -> () = self = self - other
+def (SubtractInPlace & f32).subtractInPlace(self: mut f32, other: f32) -> () = self = self - other
+def (SubtractInPlace & f64).subtractInPlace(self: mut f64, other: f64) -> () = self = self - other
+def (MultiplyInPlace & i8).multiplyInPlace(self: mut i8, other: i8) -> () = self = self * other
+def (MultiplyInPlace & i16).multiplyInPlace(self: mut i16, other: i16) -> () = self = self * other
+def (MultiplyInPlace & i32).multiplyInPlace(self: mut i32, other: i32) -> () = self = self * other
+def (MultiplyInPlace & i64).multiplyInPlace(self: mut i64, other: i64) -> () = self = self * other
+def (MultiplyInPlace & u8).multiplyInPlace(self: mut u8, other: u8) -> () = self = self * other
+def (MultiplyInPlace & u16).multiplyInPlace(self: mut u16, other: u16) -> () = self = self * other
+def (MultiplyInPlace & u32).multiplyInPlace(self: mut u32, other: u32) -> () = self = self * other
+def (MultiplyInPlace & u64).multiplyInPlace(self: mut u64, other: u64) -> () = self = self * other
+def (MultiplyInPlace & f32).multiplyInPlace(self: mut f32, other: f32) -> () = self = self * other
+def (MultiplyInPlace & f64).multiplyInPlace(self: mut f64, other: f64) -> () = self = self * other
+def (DivideInPlace & i8).divideInPlace(self: mut i8, other: i8) -> () = self = self / other
+def (DivideInPlace & i16).divideInPlace(self: mut i16, other: i16) -> () = self = self / other
+def (DivideInPlace & i32).divideInPlace(self: mut i32, other: i32) -> () = self = self / other
+def (DivideInPlace & i64).divideInPlace(self: mut i64, other: i64) -> () = self = self / other
+def (DivideInPlace & u8).divideInPlace(self: mut u8, other: u8) -> () = self = self / other
+def (DivideInPlace & u16).divideInPlace(self: mut u16, other: u16) -> () = self = self / other
+def (DivideInPlace & u32).divideInPlace(self: mut u32, other: u32) -> () = self = self / other
+def (DivideInPlace & u64).divideInPlace(self: mut u64, other: u64) -> () = self = self / other
+def (DivideInPlace & f32).divideInPlace(self: mut f32, other: f32) -> () = self = self / other
+def (DivideInPlace & f64).divideInPlace(self: mut f64, other: f64) -> () = self = self / other
+def (RemainderInPlace & i8).remainderInPlace(self: mut i8, other: i8) -> () = self = self % other
+def (RemainderInPlace & i16).remainderInPlace(self: mut i16, other: i16) -> () = self = self % other
+def (RemainderInPlace & i32).remainderInPlace(self: mut i32, other: i32) -> () = self = self % other
+def (RemainderInPlace & i64).remainderInPlace(self: mut i64, other: i64) -> () = self = self % other
+def (RemainderInPlace & u8).remainderInPlace(self: mut u8, other: u8) -> () = self = self % other
+def (RemainderInPlace & u16).remainderInPlace(self: mut u16, other: u16) -> () = self = self % other
+def (RemainderInPlace & u32).remainderInPlace(self: mut u32, other: u32) -> () = self = self % other
+def (RemainderInPlace & u64).remainderInPlace(self: mut u64, other: u64) -> () = self = self % other
+def (RemainderInPlace & f32).remainderInPlace(self: mut f32, other: f32) -> () = self = self % other
+def (RemainderInPlace & f64).remainderInPlace(self: mut f64, other: f64) -> () = self = self % other
+# The text grows where it is, if nothing else has it. So putting one together from many parts takes as long as all of them.
+def (AddInPlace & String).addInPlace(self: mut String, other: String) -> () = builtin
+
 # `a == b` and `a != b` for types that are not built in call this. `def Equal & Color` without more compares all parts.
 export def trait Equal for T: type = {
     equals: (T, T) -> bool,
@@ -417,7 +571,7 @@ def all(self: given I, test: mut (T) -> bool) -> bool =
     true
 def count(self: given I) -> i32 =
     let count = 0
-    for item in self.give: count = count + 1
+    for item in self.give: count += 1
     count
 def first(self: given I) -> Option[T] = self.mut.next()
 close Iterator[T] & I
@@ -518,19 +672,19 @@ def (Iterate[T] & Shared[I]).next(self: mut Shared[I]) -> Option[T] for I: Itera
 
 def (Iterate[T] & Limited[I]).next(self: mut Limited[I]) -> Option[T] for I: Iterate[T], T: type =
     if self.left <= 0: return None
-    self.left = self.left - 1
+    self.left -= 1
     self.inner.mut.next()
 
 def (Iterate[T] & Skipping[I]).next(self: mut Skipping[I]) -> Option[T] for I: Iterate[T], T: type =
     while self.left > 0:
-        self.left = self.left - 1
+        self.left -= 1
         if self.inner.mut.next().isNone(): return None
     self.inner.mut.next()
 
 def (Iterate[(i32, T)] & Numbered[I]).next(self: mut Numbered[I]) -> Option[(i32, T)] for I: Iterate[T], T: type =
     match self.inner.mut.next().give:
     | Some(item) =>
-        self.position = self.position + 1
+        self.position += 1
         Some((self.position - 1, item.give))
     | None => None
 
@@ -802,7 +956,7 @@ export def Vec[T].insert(self: mut Vec[T], index: i32, item: given T) -> () for 
     let i = self.len() - 1
     while i > index:
         self.mut.swap(i, i - 1)
-        i = i - 1
+        i -= 1
 
 export def Vec[T].remove(self: mut Vec[T], index: i32) -> T for T: type =
     if index < 0 or index >= self.len(): panic("cannot remove index " + index.toString())
@@ -896,11 +1050,11 @@ export def Vec[T].sortBy(self: mut Vec[T], key: mut (T) -> K) -> () for T: type,
 export def Vec[T].sortWith(self: mut Vec[T], compare: mut (T, T) -> i32) -> () for T: type =
     let start = self.len() / 2
     while start > 0:
-        start = start - 1
+        start -= 1
         siftDown(self.mut, start, self.len(), compare)
     let end = self.len()
     while end > 1:
-        end = end - 1
+        end -= 1
         self.mut.swap(0, end)
         siftDown(self.mut, 0, end, compare)
 
@@ -909,7 +1063,7 @@ def siftDown(heap: mut Vec[T], start: i32, end: i32, compare: mut (T, T) -> i32)
     let root = start
     while 2 * root + 1 < end:
         let child = 2 * root + 1
-        if child + 1 < end and compare(heap[child], heap[child + 1]) < 0: child = child + 1
+        if child + 1 < end and compare(heap[child], heap[child + 1]) < 0: child += 1
         if compare(heap[root], heap[child]) >= 0: return
         heap.mut.swap(root, child)
         root = child
@@ -964,7 +1118,7 @@ export def Array[T, N].with(self: Array[T, N], item: T) -> Array[T, N + 1] for T
     Array.build(fn(i) => if i < N: self[i].share else: item.share)
 
 # Both, one after the other: `a + b`
-export def Array[T, N].add(self: Array[T, N], other: Array[T, M]) -> Array[T, N + M] for T: type, N: size, M: size =
+def (Add[Array[T, M], Array[T, N + M]] & Array[T, N]).add(self: Array[T, N], other: Array[T, M]) -> Array[T, N + M] for T: type, N: size, M: size =
     Array.build(fn(i) => if i < N: self[i].share else: other[i - N].share)
 
 # There always is one, since this is only for arrays that have at least one element.
@@ -1565,14 +1719,14 @@ export def type Chars without copy = {private text: String, private at: i32, pri
 
 def (Iterate[char] & Chars).next(self: mut Chars) -> Option[char] =
     let c = self.peek()?
-    self.at = self.at + c.utf8Len()
+    self.at += c.utf8Len()
     Some(c)
 
 # The last character that is left, which is not given again.
 export def Chars.nextBack(self: mut Chars) -> Option[char] =
     if self.at >= self.end: return None
-    self.end = self.end - 1
-    while not self.text.isCharBoundary(self.end): self.end = self.end - 1
+    self.end -= 1
+    while not self.text.isCharBoundary(self.end): self.end -= 1
     Some(charAt(self.text, self.end))
 
 # The next character, which stays the next one.
@@ -1599,7 +1753,7 @@ export def type Graphemes without copy = {private text: String, private at: i32,
 
 def (Iterate[String] & Graphemes).next(self: mut Graphemes) -> Option[String] =
     let found = self.peek()?
-    self.at = self.at + found.len()
+    self.at += found.len()
     Some(found)
 
 # The last one that is left, which is not given again.
@@ -1623,7 +1777,7 @@ export def Graphemes.count(self: Graphemes) -> i32 =
     let (at, count) = (self.at, 0)
     while at < self.end:
         at = graphemeEnd(self.text, at, self.end)
-        count = count + 1
+        count += 1
     count
 
 export def type GraphemeIndices without copy = {private graphemes: Graphemes}
@@ -1700,8 +1854,10 @@ def rootLength(text: String) -> i32 =
     elif text.startsWith("/"): 1
     else: 0
 
+def DivideInPlace[String] & Path
+
 # Something in this directory, also if `name` starts with a `/`. There is always exactly one `/` between them.
-export def Path.divide(self: Path, name: String) -> Path =
+def (Divide[String] & Path).divide(self: Path, name: String) -> Path =
     let rest = withSlashes(name)
     while rest.startsWith("/"): rest = rest.slice(1, rest.len())
     if self.text.isEmpty() or rest.isEmpty() or self.text.endsWith("/"): {text = self.text + rest}
@@ -1969,12 +2125,17 @@ def durationOf(count: f64, unit: f64) -> Duration =
 export def Duration.toSeconds(self: Duration) -> f64 = f64(self.nanoseconds) / 1000000000.0
 export def Duration.toMilliseconds(self: Duration) -> f64 = f64(self.nanoseconds) / 1000000.0
 
-export def Duration.add(self: Duration, other: Duration) -> Duration = {nanoseconds = self.nanoseconds + other.nanoseconds}
+def (Add & Duration).add(self: Duration, other: Duration) -> Duration = {nanoseconds = self.nanoseconds + other.nanoseconds}
 
 # What is left, or nothing if `other` is longer. So `limit - start.elapsed()` can be used to wait.
-export def Duration.subtract(self: Duration, other: Duration) -> Duration = {nanoseconds = max(self.nanoseconds - other.nanoseconds, 0)}
-export def Duration.multiply(self: Duration, times: f64) -> Duration = seconds(self.toSeconds() * times)
-export def Duration.divide(self: Duration, parts: f64) -> Duration = seconds(self.toSeconds() / parts)
+def (Subtract & Duration).subtract(self: Duration, other: Duration) -> Duration = {nanoseconds = max(self.nanoseconds - other.nanoseconds, 0)}
+def (Multiply[f64] & Duration).multiply(self: Duration, times: f64) -> Duration = seconds(self.toSeconds() * times)
+def (Divide[f64] & Duration).divide(self: Duration, parts: f64) -> Duration = seconds(self.toSeconds() / parts)
+
+def AddInPlace & Duration
+def SubtractInPlace & Duration
+def MultiplyInPlace[f64] & Duration
+def DivideInPlace[f64] & Duration
 
 def Equal & Duration
 def (Order & Duration).compare(a: Duration, b: Duration) -> i32 = a.nanoseconds.compare(b.nanoseconds)
@@ -2009,9 +2170,11 @@ def clock() -> i64 = builtin
 export def Instant.elapsed(self: Instant) -> Duration = Instant.now() - self
 
 # The time between them, or nothing if `earlier` is the later one.
-export def Instant.subtract(self: Instant, earlier: Instant) -> Duration =
+def (Subtract[Instant, Duration] & Instant).subtract(self: Instant, earlier: Instant) -> Duration =
     {nanoseconds = max(self.nanoseconds - earlier.nanoseconds, 0)}
-export def Instant.add(self: Instant, duration: Duration) -> Instant = {nanoseconds = self.nanoseconds + duration.nanoseconds}
+def (Add[Duration] & Instant).add(self: Instant, duration: Duration) -> Instant = {nanoseconds = self.nanoseconds + duration.nanoseconds}
+
+def AddInPlace[Duration] & Instant
 
 def Equal & Instant
 def (Order & Instant).compare(a: Instant, b: Instant) -> i32 = a.nanoseconds.compare(b.nanoseconds)

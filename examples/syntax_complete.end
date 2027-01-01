@@ -1,6 +1,7 @@
 # End-Lang Complete Syntax Examples
 # Showcasing structural typing with nominal anchoring and intersection types
 
+# =====================================================================
 # ============================================================================
 # BASIC TYPES AND LITERALS
 # ============================================================================
@@ -108,31 +109,29 @@ def example2() -> f64 =
 # INTERSECTION TYPES WITH MULTIPLE TRAITS
 # ============================================================================
 
-def trait Add for T: type = {
-    add: (T, T) -> T,
-}
-
-def trait Multiply for T: type = {
-    multiply: (T, T) -> T,
-}
-
+# The library has a trait for each operator: `Add`, `Subtract`, `Multiply`, `Divide` and `Remainder`.
 # Function requiring intersection of two traits
 def quadratic(a: T, b: T, c: T, x: T) -> T for T: Add & Multiply =
     # T must implement both Add AND Multiply
-    let ax2 = a.multiply(x.multiply(x))
-    let bx = b.multiply(x)
-    return ax2.add(bx).add(c)
+    let ax2 = a * x * x
+    let bx = b.multiply(x)  # the same as `b * x`
+    return ax2 + bx + c
 
-# Implement both traits for f64
-open Add & f64
-def add(a: f64, b: f64) -> f64 = a + b
-close Add & f64
+# Implement both traits for a type. Numbers have them already
+def type Complex = {re: f64, im: f64}
 
-open Multiply & f64
-def multiply(a: f64, b: f64) -> f64 = a * b
-close Multiply & f64
+open Add & Complex
+def add(a: Complex, b: Complex) -> Complex = {re = a.re + b.re, im = a.im + b.im}
+close Add & Complex
 
-# Now f64 has type f64 & Add & Multiply
+def (Multiply & Complex).multiply(a: Complex, b: Complex) -> Complex =
+    {re = a.re * b.re - a.im * b.im, im = a.re * b.im + a.im * b.re}
+
+# The other side can have another type, and so can the result
+def (Multiply[f64] & Complex).multiply(a: Complex, b: f64) -> Complex = {re = a.re * b, im = a.im * b}
+def (Multiply[Complex, Complex] & f64).multiply(a: f64, b: Complex) -> Complex = b * a
+
+# Now Complex has type Complex & Add & Multiply
 
 # Traits without methods need no block, and neither does `Equal`, which compares all parts
 def type Celsius = {degrees: f64}
@@ -306,6 +305,33 @@ def wider(a: Array[i32, N]) -> Array[i32, N + width] for N: size = a + Array.fil
 
 # Only for arrays that have at least one element
 def changes(a: Array[i32, N + 1]) -> Array[i32, N] for N: size = Array.build(fn(i) => a[i + 1] - a[i])
+
+# ============================================================================
+# DEFAULTS OF TYPE PARAMETERS
+# ============================================================================
+
+# `Scale & Distance` is short for `Scale[f64] & Distance`, and `Range2[i32]` for `Range2[i32, i32]`
+def trait Scale for T: type, By: type = f64 = {
+    scale: (T, By) -> T,
+}
+def type Distance = {meters: f64}
+def (Scale & Distance).scale(self: Distance, by: f64) -> Distance = {meters = self.meters * by}
+
+def type Range2 for A: type, B: type = A = {from_: A, to: B}
+def width2(range: Range2[i32]) -> i32 = range.to - range.from_
+
+# ============================================================================
+# CHANGING VARIABLES
+# ============================================================================
+
+# `total += price` changes `total` where it is. There are `-=`, `*=`, `/=` and `%=` too. For own types, that is the trait `AddInPlace`.
+# This one takes what the trait offers to types with an `Add`: `self = self + other`
+def AddInPlace & Complex
+
+def sumOf(prices: Vec[f64]) -> f64 =
+    let total = 0.0
+    for price in prices: total += price
+    total
 
 # ============================================================================
 # FIELDS BY THEIR NAMES

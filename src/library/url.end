@@ -57,8 +57,10 @@ export def Url.with(self: Url, name: String, value: String) -> Url =
     url.query = Some(self.query.map(fn(query) => if query.isEmpty(): more else: f"{query}&{more}").or(more))
     url
 
+def DivideInPlace[String] & Url
+
 # With another part of the path. A `/` in it does not start one more.
-export def Url.divide(self: Url, part: String) -> Url =
+def (Divide[String] & Url).divide(self: Url, part: String) -> Url =
     if part == "." or part == "..": panic(f"`{part}` in a path would not be a name")
     let url = self
     url.path = (if url.path.endsWith("/"): url.path else: url.path + "/") + urlPart(part)

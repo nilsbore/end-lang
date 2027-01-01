@@ -217,11 +217,12 @@ impl Parser {
                 format!("Write `{} = ...` for the field of a value. A `:` is for types", name)
             }
             ("`=`", _, Token::Colon | Token::Newline | Token::LBrace) => "What a function does comes after a `=`".to_string(),
-            // `a += 1` and `a++`
             ("an expression", Some(operator @ (Token::Plus | Token::Minus | Token::Star | Token::Slash | Token::Percent)), Token::Assign) => {
-                format!("There is no `{0}=`. Write `a = a {0} b`", text(operator))
+                format!("Write `{}=` without a space", text(operator))
             }
-            ("an expression", Some(Token::Plus), Token::Plus) => "There is no `++`. Write `a = a + 1`".to_string(),
+            ("an expression", Some(Token::Plus), Token::Plus) => "There is no `++`. Write `a += 1`".to_string(),
+            ("`=`", _, Token::AssignWith(_)) => "What is new has no value yet, so write `=`".to_string(),
+            (_, _, Token::AssignWith(op)) => format!("It changes a variable, on a line of its own, and gives no value. In a value, write `a {} b`", text(&Token::AssignWith(*op)).trim_end_matches('=')),
             ("an expression", Some(Token::Slash), Token::Slash) => "A comment starts with `#`".to_string(),
             ("an expression", Some(Token::Star), Token::Star) => {
                 "`**` is only for fields, as in `f(**order)`. For numbers, there is `power(a, b)` in `std.math`".to_string()
@@ -476,7 +477,18 @@ impl Parser {
         self.advance();
         self.advance();
         let name = self.name("a type name")?;
-        let generics = self.optional_generics()?;
+        let generics = match self.eat(&Token::For) {
+            true => {
+                let mut args = vec![self.type_parameter()?];
+                self.default_type(&mut args)?;
+                while self.eat(&Token::Comma) {
+                    args.push(self.type_parameter()?);
+                    self.default_type(&mut args)?;
+                }
+                Some(Generics { args })
+            }
+            false => None,
+        };
         let without_copy = self.words("without", "copy")?;
         self.expect(Token::Assign)?;
         self.defaults = Some((name.0.clone(), generics.clone(), Vec::new()));
@@ -551,9 +563,13 @@ impl Parser {
         }
         // The first one is the type that implements it.
         let mut args = vec![self.type_parameter()?];
+        if self.has_default_type() {
+            return self.error("this is the type that implements the trait, so it has no default. Those after it can have one");
+        }
         let without_copy = self.words("without", "copy")?;
         while self.eat(&Token::Comma) {
             args.push(self.type_parameter()?);
+            self.default_type(&mut args)?;
         }
         let generics = Generics { args };
         self.expect(Token::Assign)?;
@@ -591,7 +607,7 @@ impl Parser {
         let result = Box::new(self.type_()?);
         let (names, types) = params.into_iter().map(|param| ((param.name, param.name_span), param.ty)).unzip();
         let ty = (Type::Func(types, result), self.span_from(start));
-        Ok((Item { name, name_span, ty, private: false, is_lazy: false, default: None }, names))
+        Ok((Item { name, name_span, ty, private: false, is_lazy: false, default: None, default_type: None }, names))
     }
 
     fn function_or_constant(&mut self) -> Parse<Def> {
@@ -817,6 +833,35 @@ impl Parser {
         Ok(Some(Generics { args }))
     }
 
+    /// Whether the `=` here is for the type parameter before it, and not for the whole definition. Then there is a `,` or another `=` in the line.
+    fn has_default_type(&self) -> bool {
+        let mut depth = 0;
+        let rest = self.tokens[self.pos..].iter().map(|(token, _)| token);
+        self.at(&Token::Assign) && rest.skip(1).take_while(|token| !matches!(token, Token::Newline | Token::Indent | Token::Dedent | Token::Eof)).any(|token| {
+            match token {
+                Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+                Token::RParen | Token::RBracket | Token::RBrace => depth -= 1,
+                Token::Comma | Token::Assign => return depth == 0,
+                _ => {}
+            }
+            false
+        })
+    }
+
+    /// `= T` after the last of these type parameters of a type or trait
+    fn default_type(&mut self, params: &mut [Item]) -> Parse<()> {
+        let has_default = self.has_default_type();
+        let (param, others) = params.split_last_mut().expect("there is one");
+        if has_default {
+            self.advance();
+            param.default_type = Some(self.type_or_size()?);
+        } else if let Some(other) = others.last().filter(|other| other.default_type.is_some()) {
+            let message = format!("`{0}` comes after `{1}`, which has a default, so it needs one too. Or write `{0}` before `{1}`", param.name, other.name);
+            return Err(Diagnostic::new(message, param.name_span.clone()));
+        }
+        Ok(())
+    }
+
     fn type_parameter(&mut self) -> Parse<Item> {
         let mut item = self.typed_name("a type parameter")?;
         // Only a special word here, because it is a good name for a variable.
@@ -831,7 +876,7 @@ impl Parser {
         let (name, name_span) = self.name(what)?;
         self.expect(Token::Colon)?;
         let ty = self.type_()?;
-        Ok(Item { name, name_span, ty, private: false, is_lazy: false, default: None })
+        Ok(Item { name, name_span, ty, private: false, is_lazy: false, default: None, default_type: None })
     }
 
     /// `name: Type`, `private name: Type` or `name: Type = value`. The `{` is at `start`.
@@ -1259,7 +1304,7 @@ impl Parser {
     /// has one if its line starts with it, or gives it to something, as in `let x = for ...`.
     fn loop_body(&mut self, start: usize) -> Parse<(Box<ControlExpr>, Option<ControlExpr>)> {
         let line = self.line_start(start);
-        let is_given = start > line && matches!(self.tokens[start - 1].0, Token::Assign | Token::Return | Token::Break);
+        let is_given = start > line && matches!(self.tokens[start - 1].0, Token::Assign | Token::AssignWith(_) | Token::Return | Token::Break);
         let first = if self.tokens[line].0 == Token::Const { line + 1 } else { line };
         let has_other = matches!(self.tokens[first].0, Token::If | Token::Elif | Token::Else | Token::Pipe | Token::For | Token::While);
         if start != line && (!is_given || has_other) {
@@ -1324,12 +1369,18 @@ impl Parser {
                     _ => unreachable!("it starts with a `let`"),
                 }
             }
-            Token::Const if matches!(self.peek_at(1), Token::Ident(_)) && *self.peek_at(2) == Token::Assign => {
+            Token::Const if matches!(self.peek_at(1), Token::Ident(_)) && matches!(self.peek_at(2), Token::Assign | Token::AssignWith(_)) => {
                 self.advance();
                 self.consts += 1;
                 let name = self.name("a variable")?;
+                let op = if let Token::AssignWith(op) = self.peek() { Some(*op) } else { None };
                 self.advance();
-                Statement::ConstAssign(name, Box::new(self.block_or_expression()?))
+                let mut value = self.block_or_expression()?;
+                if let Some(op) = op {
+                    let old = Expr::QualifiedIdent(QualifiedType { path: vec![name.clone()], type_args: Vec::new() });
+                    value = combined((old, name.1.clone()), op, value, self.span_from(start));
+                }
+                Statement::ConstAssign(name, Box::new(value))
             }
             Token::Return => {
                 self.advance();
@@ -1367,7 +1418,7 @@ impl Parser {
     fn function_body(&mut self) -> Parse<AssignExpr> {
         let start = self.span().start;
         let body = self.block_or_expression()?;
-        if !matches!((&body, self.peek()), (AssignExpr::Expr(_), Token::Assign)) {
+        if !matches!((&body, self.peek()), (AssignExpr::Expr(_), Token::Assign | Token::AssignWith(_))) {
             return Ok(body);
         }
         let assign = self.assignment(body, start)?;
@@ -1378,7 +1429,7 @@ impl Parser {
     /// What was just parsed is the target if a `=` follows, and otherwise the whole statement.
     fn assignment(&mut self, expr: AssignExpr, start: usize) -> Parse<Spanned<Statement>> {
         let statement = match expr {
-            AssignExpr::Expr(target) if self.at(&Token::Assign) => {
+            AssignExpr::Expr(target) if matches!(self.peek(), Token::Assign | Token::AssignWith(_)) => {
                 if let Expr::Const(_) = &target.0 {
                     let message = "a `const let` can only get another value as a whole. Write `const name = ...`";
                     return Err(Diagnostic::new(message, target.1));
@@ -1386,9 +1437,10 @@ impl Parser {
                 if !is_place(&target.0) {
                     return Err(Diagnostic::new("only a variable, a field, or what a call gives as a `mut` can be assigned to", target.1));
                 }
+                let op = if let Token::AssignWith(op) = self.peek() { Some(*op) } else { None };
                 self.advance();
                 let value = Box::new(self.block_or_expression()?);
-                Statement::Assign(Box::new(Assign { target: *target, value }))
+                Statement::Assign(Box::new(Assign { target: *target, op, value }))
             }
             expr => Statement::Expr(Box::new(expr)),
         };
@@ -2035,6 +2087,15 @@ impl Parser {
         self.advance();
         Expr::Literal(literal)
     }
+}
+
+/// `old + value`, for `old += value`
+fn combined(old: Spanned<Expr>, op: BinaryOp, value: AssignExpr, span: Span) -> AssignExpr {
+    let value = match value {
+        AssignExpr::Expr(value) => value,
+        AssignExpr::BlockExpr(block, span) => Box::new((Expr::Control(block), span)),
+    };
+    AssignExpr::Expr(Box::new((Expr::Binary(Box::new(old), op, value), span)))
 }
 
 fn ends_value(token: &Token) -> bool {
@@ -2696,7 +2757,7 @@ def localHelper() -> i32 = 42
     #[test]
     fn a_function_can_be_one_assignment() {
         for start in ["def f(x: mut T) -> () =", "def test \"a\" ="] {
-            for assignment in ["x = 1", "x.n = x.n + 1", "x[0] = 1", "g(x.mut) = 1", "x.mut.at(1).n[0] = 1", "x = if a: 1 else: 2", "x =\n    let y = 1\n    y"] {
+            for assignment in ["x = 1", "x.n = x.n + 1", "x[0] = 1", "x += 1", "x.n[i] %= 2", "x *= if a: 1 else: 2", "g(x.mut) += 1", "g(x.mut) = 1", "x.mut.at(1).n[0] = 1", "x = if a: 1 else: 2", "x =\n    let y = 1\n    y"] {
                 let body = |source: &str| match parse_program(source).unwrap().defs.remove(0) {
                     Def::Func(def) => def.body,
                     other => panic!("{:?}", other),
@@ -2707,7 +2768,33 @@ def localHelper() -> i32 = 42
         }
         assert!(error("def f() -> () = a + b = 1").contains("only a variable, a field, or what a call gives as a `mut` can be assigned to"));
         assert!(error("def f() -> () = a = b = 1").contains("expected end of line"));
+        assert!(error("def f() -> () = a + b += 1").contains("only a variable, a field, or what a call gives as a `mut` can be assigned to"));
+        assert!(error("def f() -> () = a = b += 1").contains("In a value, write `a + b`"));
+        assert!(error("def f() -> () = g(a -= 1)").contains("In a value, write `a - b`"));
+        assert!(error("def f() -> () =\n    let a += 1").contains("so write `=`"));
+        assert!(error("def a: i32 += 1").contains("so write `=`"));
+        assert!(error("def f() -> () = a + = 1").contains("Write `+=` without a space"));
+        assert!(error("def f() -> () =\n    a++").contains("Write `a += 1`"));
         assert!(error("def a: i32 = b = 1").contains("To compare, write `==`"));
+    }
+
+    #[test]
+    fn type_parameters_with_defaults() {
+        let defaults = |source: &str| match &parse_program(source).unwrap().defs[0] {
+            Def::Type(DefType { generics: Some(generics), .. }) | Def::Trait(Trait { generics, .. }) => {
+                generics.args.iter().map(|param| param.default_type.as_ref().map_or("-".to_string(), |ty| ty.0.to_string())).collect::<Vec<_>>().join(" ")
+            }
+            other => panic!("{:?}", other),
+        };
+        assert_eq!(defaults("def trait A for T: type, U: type = T, N: size = 3 = {a: (T) -> U}"), "- T 3");
+        assert_eq!(defaults("def type A for T: type = {a: i32, b: (T)}, U: type = Vec[T] without copy = {a: T, b: U}"), "{a: i32, b: T} Vec[T]");
+        assert_eq!(defaults("def type A for T: type = i32 =\n    | B(T)"), "i32");
+        // The whole definition
+        for source in ["def type A for T: type = (T, i32)", "def type A for T: type = {a: T, b: i32 = 3}", "def type A for T: type =\n    | B(T, T)", "def type A for T: type = | B(T, T) | C"] {
+            assert_eq!(defaults(source), "-", "{}", source);
+        }
+        assert!(error("def type A for T: type = i32, U: type = {a: T, b: U}").starts_with("`U` comes after `T`, which has a default"));
+        assert!(error("def trait A for T: type = i32 = {a: (T) -> T}").contains("so it has no default"));
     }
 
     #[test]

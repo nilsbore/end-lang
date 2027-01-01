@@ -8,7 +8,7 @@ def count_words(text: String) -> Map[String, i32] =
         for word in line.split(" "):
             if not word.isEmpty():
                 let times = counts.mut.at(word, 0)
-                times = times + 1
+                times += 1
     counts
 
 # Files go into one channel, and counts come out of another. Each worker takes the next file when it is done
@@ -29,7 +29,7 @@ def main() -> () =
     # Ends when all workers are done, because nobody can send anything after that
     let total = 0
     for (path, counts) in results:
-        total = total + counts.values().fold(0, fn(a, b) => a + b)
+        total += counts.values().fold(0, fn(a, b) => a + b)
     print(f"{total} words")
 
     # The simpler way, when there is nothing to do in between

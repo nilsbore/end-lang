@@ -10,7 +10,7 @@ def copy_lines(word: String, source: Path, target: Path) -> Result[i32, FileErro
         for line in input:
             if line.contains(word):
                 output.write(line + "\n")
-                count = count + 1
+                count += 1
         count)?
     # Lines that are no text end the loop, which only this tells
     input.give.close()?

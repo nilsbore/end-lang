@@ -126,6 +126,7 @@ This is **end-lang**, an experimental programming language that combines structu
 - **Sum types**: `def type Option for T: type = | None | Some(T)`
 - **Traits**: `def trait Print for T: type = { print: (T) -> String }`
 - **Traits with arguments**: `def trait Iterate for T: type, Item: type = ...`, implemented as `Iterate[i32] & Countdown`
+- **Defaults of type parameters**: `def trait Add for T: type, Other: type = T, Sum: type = T = {add: (T, Other) -> Sum}`, and then `Add & Vec2` and `for T: Add`, or `Add[Duration] & Instant`. Also for types, as in `def type Pair for A: type, B: type = A = ...`. They only count where a type is written, and not where the values say what it is
 - **Trait implementation**: Open/close blocks for retroactive implementation, or one method at a time as `def (Show & Box).show(self: Box) -> String`, with parentheses around an intersection
 - **Intersection types**: `i32 & Add` creates a subtype of both i32 and Add. `A | B & C` is an `A`, or both a `B` and a `C`
 - **One of several types**: `NotFound | BadNumber`, taken apart with `match`
@@ -182,6 +183,19 @@ def describe(n: i32, unit: String) -> String = match (n, unit):
 - Inside of brackets, there are no blocks, but an arm or `else` still belongs to the `match` or `if` above it whose column fits
 - `if` and `match` are values inside of brackets, such as arguments, elements and `(...)`. Elsewhere in an expression, they
   need parentheses
+
+### Changing Variables
+
+```python
+count += 1
+people[find(name)].age += 1        # calls `find` once
+ages["Ada"] += 1                   # stops the program if there is no such key, like `ages["Ada"]`
+text += "!"
+```
+
+- `a += b` is `a = a + b`, and there are `-=`, `*=`, `/=` and `%=` too. So it works for every type with a method `add` and so on. Everything after it counts as one value: `a -= b - c` is `a = a - (b - c)`
+- It is a line of its own, and gives no value. There is no `++`
+- If something else has the old value too, such as a `.share`, that stays as it is
 
 ### Patterns as Conditions
 
@@ -324,6 +338,30 @@ def MustUse & Change                               # there is nothing to write
 ```
 
 - `def Trait & Type` says that a type has a trait. If that has methods, the type takes those that the trait offers, see below. No type has a trait without being told
+
+### Operators
+
+```python
+def (Add & Vec2).add(self: Vec2, other: Vec2) -> Vec2 = {x = self.x + other.x, y = self.y + other.y}
+def (Multiply[f64] & Vec2).multiply(self: Vec2, by: f64) -> Vec2 = ...            # v * 2.0
+def (Multiply[Vec2, Vec2] & f64).multiply(self: f64, other: Vec2) -> Vec2 = ...   # 2.0 * v
+def (Subtract[Instant, Duration] & Instant).subtract(...) -> Duration = ...       # the other side, and then the result
+def sum(all: Vec[T], zero: T) -> T for T: Add = ...
+```
+
+- The traits are `Add`, `Subtract`, `Multiply`, `Divide` and `Remainder`, and `Equal` and `Order` for comparisons. Only these count: a method that is called `add` does not give a type a `+`
+- Numbers have all of them, and a `String` has `Add`. Two numbers still need the same type
+
+```python
+count += 1
+counts.mut.at(word, 0) += 1
+text += "!"                        # grows where it is, if nothing else has it
+def AddInPlace & Vec2              # takes `self = self + other`
+def (AddInPlace[String] & Log).addInPlace(self: mut Log, line: String) -> () = self.lines.mut.push(line)
+```
+
+- `a += b` changes `a` where it is. That is the trait `AddInPlace`, and the others are `SubtractInPlace`, `MultiplyInPlace`, `DivideInPlace` and `RemainderInPlace`. A type with only an `Add` has no `+=`, until it takes what the trait offers
+- `b` is computed first, and then added to what is in `a` at that time. Everything after the `+=` counts as one value. It is a line of its own, and gives no value. There is no `++`
 
 ### What a Trait Offers
 
@@ -1045,7 +1083,7 @@ before they appear. The output does not depend on the number of threads.
 ### Rules
 
 - A module sees its own names, its imports, then the prelude. Importing an enum also brings its variants
-- Trait implementations apply everywhere, exported or not. Each must be in the module of the trait or the type
+- Trait implementations apply everywhere, exported or not. Each must be in the module of the trait or the type, or of a type that is an argument of the trait, as in `Multiply[Vec2, Vec2] & f64`
 - Methods without a trait must be in the module of their type, and are private unless exported
 
 ### Important Implementation Details
@@ -1224,8 +1262,8 @@ Rules that are easy to miss:
 - Integer literals can become any number type, also `f64`. Undecided ones become `i32` and `f64`
 - `and`, `or` and `not` are words, and there are no `&&`, `||` and `!`. `not` takes a whole comparison, as in Python (`NOT` in `parser.rs`),
   so `a == not b` needs parentheses. After a dot, they are names, as in `option.or(0)` (`member_name`)
-- `a + b` on types that are not built in calls the method `add`. The others are `subtract`, `multiply`,
-  `divide` and `remainder`. `==` calls `equals`, and `<` calls `compare`
+- `a + b` on types that are not built in calls the method of the trait `Add` of the prelude (`operator_call`), and no other method with that name. Built-in types never get there, but have the traits for generic code, where `operator` in `build.rs`
+  makes the instruction of a call once the type is known. `n += 1` is an `Assign` with a `Binary` for numbers (`change_number`), and a call of `addInPlace` for everything else. A literal on the left becomes the type that has the operator, as in `2 * v`
 - The parser cannot tell `v[i]` from type arguments. A `QualifiedIdent` with one is an index if it names a variable
 - All elements of a `Vec` count as the same place for borrows, because an index is only known when the program runs
 - `mut (A) -> B` is `Ty::Held(Hold::Mut, Func)`. `Infer::solve` refuses it, so it is never a type argument
@@ -1259,6 +1297,7 @@ Rules that are easy to miss:
   For editors, all of these variables are the first one (`same_names`)
 - Only a loop with a `break` is an `ExprKind::Loop`, and only one with a `continue` has a `Round` around its body. All that leaves something early has to end the variables on
   the way: `Builder::end_since` in `borrows.rs`, and `Lowering::jump`, which also keeps a `Cleanup` until there
+- `a += b` is `a = a + b` in the typed tree, with every computed index in a variable before (`same_place`), so that the place is only found once. For a `Map`, it is the place of the value, so the new one cannot change the map (`assign_with`). `const n += 1` is already `const n = n + 1` after the parser
 - Calls of `bitAnd` and so on become a `BinaryOp` once a body is checked (`write_bits`), so they are single instructions. Their bodies in the prelude are never compiled into a call. How far a number is shifted stays an `i32` in the typed tree, and `Value::Count` converts it
 - `f"{a} b"` calls `shownText` of the prelude for each value, and puts the results together with `+`, or with `joined` if there are more than three parts, whichever is faster. A format calls the methods of the library, also if the type has one with the same name (`with_digits` and `formatted`). After `body.rs`, nothing knows about such texts
 - `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression
@@ -1321,6 +1360,7 @@ Rules that are easy to miss:
   a tuple costs something for texts
 - Only calls know about the `& MustUse` of a result (`FuncDef::must_use`). `without_must_use` takes it off the type
 - Arguments that are functions without a name are checked last, since the others can tell their parameter types
+- The default of a type parameter is added where a type is resolved (`Resolver::fill`), so nothing after that knows if it was written. `default_types` looks it up in the module of the definition, as each module is resolved on its own. In `Add & Vec2`, the type that implements the trait is only known after all parts, so `SELF` stands for it until `for_self`. `GenericParam::default` is for errors, which leave such arguments out (`show_trait_of`), and for types that are written in expressions
 - The first type parameter of a trait is the type that implements it. The others are its arguments, and a type can
   implement a trait several times with different ones. If only one implementation fits, it decides types that are not
   known yet. Otherwise the arguments of the call choose, then the expected type
@@ -1454,6 +1494,7 @@ Rules that are easy to miss:
 - Constants that are `lazy` are computed when first used. Each has a state of its own (`end_enter_constant`), so that a thread can compute one while others compute or wait for another
 - A C library can call `setlocale`, and then `snprintf` and `strtod` use a comma in many countries. `use_point` and `end_tryToFloat` in `runtime.c` make up for that, so everything else that
   writes or reads numbers with a point in C has to use them. `tests/run/decimal_point` only tests something where such a country is installed
+- A `String` has as much room as all with a similar length (`text_size`), so that `text += x` seldom moves it. Every text has to come from `allocate` in `runtime.c`, or has to have that much room
 - After the bytes of a `String` is a zero, for C. Functions of the runtime that make one shorter have to write it again
 - A `Foreign` in the runtime is a handle of C. Its lock is that of the whole that it is a part of. Several are always locked in the same order.
   The same thread can take it again, since C can call the program, which calls C. Waiting for one counts as waiting, so deadlocks are found

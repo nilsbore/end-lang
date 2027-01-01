@@ -1,0 +1,9 @@
+# Defaults that only this module knows
+
+def type Meters = {value: f64}
+def width: i32 = 2
+
+export def type Box for T: type, Unit: type = Meters, N: size = width = {items: Array[T, N], unit: Unit}
+export def meters(value: f64) -> Meters = {value}
+export def (ToString & Meters).toString(self: Meters) -> String = f"{self.value} m"
+export def trait Scale for T: type, By: type = f64, Result: type = T = {scale: (T, By) -> Result}

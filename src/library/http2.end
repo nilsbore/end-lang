@@ -153,11 +153,11 @@ export def Protocol.server(limit: i64) -> Protocol = Protocol.new(true, limit)
 
 def putNumber(to: mut Vec[u8], number: i64, bytes: i32) -> () =
     let factor = i64(1)
-    for _ in range(1, bytes): factor = factor * 256
+    for _ in range(1, bytes): factor *= 256
     let left = number
     for _ in range(0, bytes):
         to.mut.push(u8(left / factor))
-        left = left % factor
+        left %= factor
         factor = max(factor / 256, 1)
 
 def putSetting(to: mut Vec[u8], name: i32, value: i64) -> () =
@@ -261,7 +261,7 @@ export def Protocol.write(self: mut Protocol, id: i32, bytes: Vec[u8], ends: boo
     if not self.isWanted(id): return
     let count = i64(bytes.len())
     if count > self.roomFor(id): panic("there is no room for this")
-    self.room = self.room - count
+    self.room -= count
     self.streams[id].room = self.streams[id].room - count
     self.streams[id].is_done = ends
     # The other side answers this with frames that only say that there is room again.
@@ -381,7 +381,7 @@ def Protocol.onData(self: mut Protocol, flags: i32, id: i32, bytes: Vec[u8]) -> 
         return
     # Also if nobody wants it any more
     let count = i64(bytes.len())
-    self.credit = self.credit - count
+    self.credit -= count
     if self.credit < 0:
         self.mut.fail(flowError, "there is more data than allowed")
         return
@@ -389,7 +389,7 @@ def Protocol.onData(self: mut Protocol, flags: i32, id: i32, bytes: Vec[u8]) -> 
     | None => self.mut.fail(protocolError, "the padding is larger than the data")
     | Some(data) =>
         if data.isEmpty() and not has(flags, 1): self.mut.annoy(1)
-        elif self.nuisance > 0: self.nuisance = self.nuisance - 1
+        elif self.nuisance > 0: self.nuisance -= 1
         let is_known = match self.streams.get(id):
             | Some(stream) => stream.trouble.isNone()
             | None => false
@@ -400,8 +400,8 @@ def Protocol.onData(self: mut Protocol, flags: i32, id: i32, bytes: Vec[u8]) -> 
 def Protocol.keep(self: mut Protocol, id: i32, data: given Vec[u8], count: i64, ends: bool) -> () =
     let size = i64(data.len())
     let stream = self.streams[id].mut
-    stream.credit = stream.credit - count
-    stream.total = stream.total + size
+    stream.credit -= count
+    stream.total += size
     let is_misplaced = stream.is_ended or stream.head.isNone()
     let is_too_much = stream.credit < 0
     let left = stream.expected.map(fn(expected) => expected - stream.total).or(0)
@@ -411,7 +411,7 @@ def Protocol.keep(self: mut Protocol, id: i32, data: given Vec[u8], count: i64, 
     if ends: stream.is_ended = true
     if not is_dropped and size > 0:
         stream.body.mut.push(data.give)
-        stream.kept = stream.kept + size
+        stream.kept += size
     # A server needs all of it before it can answer, so this does not wait until somebody takes it.
     let freed = if is_dropped: count elif self.is_server: count else: count - size
     if self.is_server: stream.kept = 0
@@ -424,10 +424,10 @@ def Protocol.keep(self: mut Protocol, id: i32, data: given Vec[u8], count: i64, 
 
 # So many bytes take no space here any more. The other side hears of it now and then.
 def Protocol.free(self: mut Protocol, count: i64) -> () =
-    self.freed = self.freed + count
+    self.freed += count
     if self.freed * 2 >= totalCredit and self.trouble.isNone():
         self.mut.allow(0, self.freed)
-        self.credit = self.credit + self.freed
+        self.credit += self.freed
         self.freed = 0
 
 def Protocol.freeStream(self: mut Protocol, id: i32, count: i64) -> () =
@@ -586,7 +586,7 @@ def Protocol.onSettings(self: mut Protocol, flags: i32, id: i32, bytes: Vec[u8])
             if value > largestWindow: self.mut.fail(flowError, "the settings are wrong")
             else:
                 # Also for those that are there already, which can have less than nothing then.
-                for stream in self.streams.mut.valuesMut(): stream.room = stream.room + value - self.initial
+                for stream in self.streams.mut.valuesMut(): stream.room += value - self.initial
                 self.initial = value
         elif name == 5:
             if value < 16384 or value > 16777215: self.mut.fail(protocolError, "the settings are wrong")
@@ -612,7 +612,7 @@ def Protocol.onRoom(self: mut Protocol, id: i32, bytes: Vec[u8]) -> () =
         return
     let count = numberIn(bytes, 0, 4) % 2147483648
     if id == 0:
-        self.room = self.room + count
+        self.room += count
         if count == 0 or self.room > largestWindow: self.mut.fail(flowError, "a window is wrong")
         else: self.mut.passRoom()
     elif self.isNew(id): self.mut.fail(protocolError, "a window is for a stream that does not exist")

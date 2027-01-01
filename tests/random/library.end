@@ -1,6 +1,9 @@
 # What the programs of `tests/random.rs` start with. For each kind of value `X`, `sumX` reads all of it, `growX` changes it, and
 # `keepX` takes it.
 def type Tree without copy = {n: i32, v: Vec[i32], kids: Vec[Tree]}
+def (AddInPlace & Tree).addInPlace(self: mut Tree, other: Tree) -> () =
+    self.n = cap(self.n + other.n)
+    self.v.mut.push(cap(sumT(other)))
 def type Two without copy = {a: Vec[i32], b: Tree}
 def cap(n: i32) -> i32 = n % 10007
 def sumV(v: Vec[i32]) -> i32 = v.fold(1, fn(a, b) => cap(a * 3 + b))

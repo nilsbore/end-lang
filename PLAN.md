@@ -353,7 +353,7 @@ other. Existing modules keep working unchanged.
   even though layout information crosses the boundary.
 - **Trait implementations are always global**, whether or not the `open` is exported. Otherwise a type's
   traits would depend on who is asking. The orphan rule keeps this manageable: an implementation must
-  live in the module of the trait or of the type, so those are the only places to look.
+  live in the module of the trait, of the type, or of an argument of the trait, so those are the only places to look.
 - **Methods without a trait** (`def Person.greet`) must be in the type's own module.
 - **Constants are compile-time expressions** at first, so there is no initialization order between modules.
 
@@ -406,7 +406,7 @@ not handle the new syntax: it rejects `return`, unary operators and permissions.
 
 Choices made on the way, all open to change:
 
-- `a + b` calls the method `add` for types that are not built in, whichever trait it comes from.
+- `a + b` calls the method `add` for types that are not built in, whichever trait it comes from. Since 2027-01-01, it has to be the trait `Add`, see Operators as traits.
 - A free function is never called as a method: `x.f()` needs `f` in an `open` block or `def Type.f`.
 - Capitalized names in patterns must be variants, so that a typo does not match everything.
 - Traits have one type parameter. Traits like `Into[U]` need a design for selecting implementations.
@@ -1512,6 +1512,45 @@ grow(better(a.mut, b.mut).scores[0].mut)
 - What a call lends is looked up after all other arguments. The borrow checker always assumed that, but programs did it first, so that `lists.mut.at(1, []).mut.push(lists.len())` crashed the compiler
 - [x] `=` and `.mut`
 - [ ] `lent(map.mut)[key].n = 1`. Looking for a key needs the map twice, so it has to be in a variable. `lent(map.mut)[key] = value` works
+
+#### Operators as traits
+
+Decided on 2027-01-01. Until then, `a + b` calls whatever method is called `add`.
+
+```python
+def trait Add for T: type, Other: type = T, Sum: type = T = {add: (T, Other) -> Sum}
+def trait AddInPlace for T: type, Other: type = T = {addInPlace: (mut T, Other) -> ()}
+```
+
+- **`Add`, `Subtract`, `Multiply`, `Divide` and `Remainder`** say that a type has the operator, and only these do. A method with that name is not enough any more, as with `Set.add`. The same goes for `Equal` and `==`, and `Order` and `<`
+- **Numbers and texts have them too,** so that generic code can use them. What is known stays a single instruction
+- **`a += b` calls `addInPlace(a.mut, b)`** of a trait of its own. A first version made `a = a + b` of it, which is not what it looks like: `text += x` would copy the whole text each time
+- **A type with only a `+` has no `+=`,** or nobody would see that it copies. `def AddInPlace & Vec2` takes what the trait offers to types with `Add`, which is `self = self + other`
+- **Defaults for type parameters** keep the usual case short: `Add & Vec2`, and `for T: Add`. With a single type parameter, there would be no `instant + duration`, whose result and other side are of other types
+
+Steps:
+
+- [x] 1. Defaults for type parameters of types and traits
+- [x] 2. The five traits, and `==` and `<` only through theirs. `Multiply[Vec2, Vec2] & f64` is for `2.0 * v`, so an implementation can now also be in the module of a type that is an argument of the trait. In generic code, an operator of a
+  number was a call at first, which made a sum of products four times slower. Now `build.rs` makes the instruction of it
+- [x] 3. `+=`, `-=`, `*=`, `/=` and `%=`, also for what a call lends, as in `counts.mut.at(word, 0) += 1`. The library and the examples use them. It is a statement and gives no value, and there is no `++`
+
+About `+=`:
+
+- **The other side is computed first,** then the place, and then it is added to what is there at that time. So `self.sum += self.mut.next()` also has what `next` adds to `self.sum`. That is how every call with a `mut` argument works. `a = a + b` reads the old `a` first
+- **A text grows where it is,** if nothing else has it. Putting 200,000 parts together took 0.5 s with `text = text + x`, and now 4 ms. All texts have up to a quarter more room than they need, by sizes that follow from their length (`text_size` in
+  `runtime.c`), so nothing has to remember the capacity
+- There is none for a `Vec`, as it could mean an element or a list. `push` and `extend` say which one
+- `text = text + x` still makes a new text. It could be done in place too, if nothing else has it
+- [ ] The prelude gets larger: 51 implementations for numbers and texts, which add 2 to 3 ms to the 18 ms of checking any program. Its interface could be kept in the cache
+
+About the defaults:
+
+- They can only use the type parameters before them, as for values of parameters, and those after one with a default need one too
+- They only count where a type is written. `Pair(a = 1, b = "x")` is a `Pair[i32, String]`, since the values say it
+- The one that implements a trait has none, and neither have functions, since their arguments say what the type parameters are
+- The name of a type in a default means what it does in the module with the definition, also if that is private there
+- Errors leave out what is the default: "`V` does not implement `Add`", and not `Add[V, V]`
 
 #### Functions that change what they capture
 

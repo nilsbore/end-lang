@@ -994,14 +994,14 @@ impl<'a> Infer<'a> {
                 if trait_.args.is_empty() {
                     return format!("`{}`", self.env.show(target));
                 }
-                format!("`{} & {}`", self.env.show_trait(&trait_.subst(args)), self.env.show(target))
+                format!("`{} & {}`", self.env.show_trait_of(target, &trait_.subst(args)), self.env.show(target))
             }
         }
     }
 
     /// The error for a type with competing implementations.
     pub fn several_ways(&self, ty: &Ty, trait_: &TraitRef, ways: &[Implementation]) -> String {
-        let name = self.env.show_trait(&self.resolve_trait(trait_));
+        let name = self.env.show_trait_of(&self.resolve(ty), &self.resolve_trait(trait_));
         let ways: Vec<_> = ways.iter().map(|way| self.describe(way, trait_.id)).collect();
         let for_ = if trait_.args.is_empty() { "for " } else { "" };
         let ty = self.env.show(&self.resolve(ty));
@@ -1135,7 +1135,7 @@ impl<'a> Infer<'a> {
         for trait_ in &bound.traits {
             let def = self.env.trait_(trait_.id);
             let found = self.implementation(ty, trait_);
-            let name = self.env.show_trait(&self.resolve_trait(trait_));
+            let name = self.env.show_trait_of(&self.resolve(ty), &self.resolve_trait(trait_));
             match found {
                 Ok(Implementation::Each) => {}
                 Ok(Implementation::Bound(_)) if def.inheritable => {}
@@ -1273,17 +1273,24 @@ impl<'a> Infer<'a> {
                 let all = known.chain([trait_.to_string()]).collect::<Vec<_>>().join(" & ");
                 if all.contains('&') { format!("{}: {} ({})", name, kind, all) } else { format!("{}: {} {}", name, kind, all) }
             }
-            _ => format!("{}: {}", param.name, trait_),
+            _ => {
+                let bound = self.generics.get(param.index).map(|param| &param.bound);
+                let traits = bound.iter().flat_map(|bound| &bound.traits).map(|trait_| self.env.show_trait_of(&Ty::Param(param.clone()), trait_));
+                let known = bound.iter().flat_map(|bound| &bound.ty).map(|ty| self.env.show(ty)).chain(traits);
+                format!("{}: {}", param.name, known.chain([trait_.to_string()]).collect::<Vec<_>>().join(" & "))
+            }
         }
     }
 
-    /// What to write for a trait without arguments.
+    /// What to write so that a type has a trait.
     pub fn how_to_implement(&self, ty: &Ty, trait_: &TraitRef) -> String {
         let def = self.env.trait_(trait_.id);
         let ty = self.resolve(ty).unheld().clone();
+        let wanted = self.resolve_trait(trait_);
+        let shown = self.env.show_trait_of(&ty, &wanted);
         let name = match &ty {
-            _ if !trait_.args.is_empty() => return String::new(),
-            Ty::Param(param) => return format!(". Write `for {}`", self.with_bound(param, &def.name)),
+            _ if wanted.args.iter().any(|arg| arg.any(&mut |ty| matches!(ty, Ty::Meta(_) | Ty::Error))) => return String::new(),
+            Ty::Param(param) => return format!(". Write `for {}`", self.with_bound(param, &shown)),
             Ty::Named(id, args) if id.module != PRELUDE && args.is_empty() => self.env.show(&ty),
             _ => return String::new(),
         };
@@ -1292,22 +1299,24 @@ impl<'a> Infer<'a> {
             _ if Some(trait_.id) == self.env.prelude_trait("Equal") => {
                 return format!(". Write `def Equal & {}` to compare all parts", name);
             }
-            [member, ..] if offers::could_take(self.env, &self.generics, trait_, &ty) => {
+            // `AddInPlace` offers something too, but only to types with `Add`.
+            [member, ..] if !def.name.ends_with("InPlace") && offers::could_take(self.env, &self.generics, trait_, &ty) => {
                 let parts = if self.as_enum(&ty).is_some() { "variants" } else { "fields" };
                 return format!(". Write `def {} & {}` to go through all {}, or `{}` yourself", def.name, name, parts, member.name);
             }
             [member] => member,
             _ => return String::new(),
         };
-        let own = std::slice::from_ref(&ty);
+        let own = &wanted.with(&ty)[..];
         let param = |(index, param): (usize, &ParamDef)| {
             let letter = ["a", "b", "c", "d"].get(index).unwrap_or(&"x");
             let written = param.name.as_deref().unwrap_or(if member.params.len() == 1 { "self" } else { letter });
-            format!("{}: {}", written, self.env.show(&param.ty.subst(own)))
+            let is_mut = matches!(param.permission, Some(crate::ast::Permission { kind: crate::ast::PermissionKind::Mut, .. }));
+            format!("{}: {}{}", written, if is_mut { "mut " } else { "" }, self.env.show(&param.ty.subst(own)))
         };
         let params: Vec<_> = member.params.iter().enumerate().map(param).collect();
         let result = self.env.show(&member.result.subst(own));
-        format!(". Write `def ({} & {}).{}({}) -> {} = ...`", def.name, name, member.name, params.join(", "), result)
+        format!(". Write `def ({} & {}).{}({}) -> {} = ...`", shown, name, member.name, params.join(", "), result)
     }
 
     /// Why a tuple does not implement a trait that others do: because of one of its values.

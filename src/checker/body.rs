@@ -9,7 +9,7 @@ use super::constants;
 use super::foreign;
 use super::index::{self, Index, Kind as Suggested, Suggestion, Target, Use, MARKER};
 use super::infer::{Implementation, Infer, Kind, IGNORED_RESULT};
-use super::interface::{count, was, Resolver, TypeParam};
+use super::interface::{count, how_many, was, Resolver, TypeParam};
 use super::names::Names;
 use super::offers;
 use super::patterns;
@@ -747,11 +747,12 @@ impl<'a> BodyChecker<'a> {
         if self.has_hidden_error || self.errors.iter().any(is_known) {
             self.errors.retain(is_known);
         }
+        if let Some(index) = &mut self.index {
+            // In each round, and for both meanings of `n` in `const n += 1`
+            let mut known = HashSet::new();
+            index.uses.retain(|found| known.insert((found.span.start, found.span.end, found.target.clone())));
+        }
         if !rounds.is_empty() {
-            if let Some(index) = &mut self.index {
-                let mut known = HashSet::new();
-                index.uses.retain(|found| known.insert((found.span.start, found.span.end, found.target.clone())));
-            }
             // The same mistake is there in each round.
             let mut reported: Vec<Span> = Vec::new();
             self.errors.retain(|error| {
@@ -1217,11 +1218,12 @@ impl<'a> BodyChecker<'a> {
         span: &Span,
     ) -> Vec<Ty> {
         let explicit = generics.iter().filter(|param| !param.is_implicit).count();
-        if !written.is_empty() && written.len() != explicit {
+        let needed = generics.iter().take(explicit).take_while(|param| param.default.is_none()).count();
+        if !written.is_empty() && !(needed..=explicit).contains(&written.len()) {
             let message = format!(
                 "`{}` takes {}, but {} given",
                 name,
-                count(explicit, "type argument"),
+                how_many(needed, explicit),
                 was(written.len())
             );
             self.error(message, span);
@@ -1231,6 +1233,12 @@ impl<'a> BodyChecker<'a> {
         let mut args = Vec::new();
         for (ty, param) in written.iter().zip(generics) {
             args.push(if param.is_size { self.resolved(ty, true).0 } else { self.annotation(ty) });
+        }
+        if !written.is_empty() {
+            for param in &generics[args.len()..explicit] {
+                let default = param.default.as_ref().map_or(Ty::Error, |ty| ty.subst(&args));
+                args.push(default);
+            }
         }
         args.resize_with(generics.len(), || self.infer.fresh_any());
         self.require(name, generics, &args, span);
@@ -3139,34 +3147,32 @@ impl<'a> BodyChecker<'a> {
             let right = Box::new(self.check(right, &bool_));
             return Expr { kind: ExprKind::Binary(left, op, right), ty: bool_, span: span.clone() };
         }
-        let (symbol, method) = match op {
-            BinaryOp::Add => ("+", Some("add")),
-            BinaryOp::Sub => ("-", Some("subtract")),
-            BinaryOp::Mul => ("*", Some("multiply")),
-            BinaryOp::Div => ("/", Some("divide")),
-            BinaryOp::Rem => ("%", Some("remainder")),
-            BinaryOp::Eq => ("==", Some("equals")),
-            BinaryOp::NotEq => ("!=", Some("equals")),
-            BinaryOp::Less => ("<", Some("compare")),
-            BinaryOp::LessEq => ("<=", Some("compare")),
-            BinaryOp::Greater => (">", Some("compare")),
-            BinaryOp::GreaterEq => (">=", Some("compare")),
+        // For everything that is not built in, `a + b` is `a.add(b)` of the trait `Add`.
+        let (symbol, trait_name, method) = match op {
+            BinaryOp::Add => ("+", "Add", "add"),
+            BinaryOp::Sub => ("-", "Subtract", "subtract"),
+            BinaryOp::Mul => ("*", "Multiply", "multiply"),
+            BinaryOp::Div => ("/", "Divide", "divide"),
+            BinaryOp::Rem => ("%", "Remainder", "remainder"),
+            BinaryOp::Eq => ("==", "Equal", "equals"),
+            BinaryOp::NotEq => ("!=", "Equal", "equals"),
+            BinaryOp::Less => ("<", "Order", "compare"),
+            BinaryOp::LessEq => ("<=", "Order", "compare"),
+            BinaryOp::Greater => (">", "Order", "compare"),
+            BinaryOp::GreaterEq => (">=", "Order", "compare"),
             BinaryOp::And | BinaryOp::Or => unreachable!("handled above"),
             BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::ShiftLeft | BinaryOp::ShiftRight => unreachable!("they are methods"),
         };
+        let trait_ = self.env.prelude_trait(trait_name).expect("the prelude has it");
         let left = self.expr(left, None);
         if left.ty.has_error() {
             self.expr(right, None);
             return error_expr(span);
         }
         let left_type = self.operand_type(&left.ty);
-        if let (None, Some(method)) = (&left_type, method) {
-            // `a + b` is `a.add(b)` for everything that is not built in.
-            if self.infer.open_kind(&left.ty).is_none() && self.has_method(&left.ty, method) {
-                let name = (method.to_string(), span.clone());
-                let value = self.method_call(left, &name, &[(None, right.clone())], span, None);
-                return self.compared(value, op, span);
-            }
+        if left_type.is_none() && self.infer.open_kind(&left.ty).is_none() && self.has_trait(&left.ty, trait_, method) {
+            let value = self.operator_call(left, trait_, method, &[(None, right.clone())], span);
+            return self.compared(value, op, span);
         }
         let is_arithmetic = matches!(
             op,
@@ -3174,16 +3180,14 @@ impl<'a> BodyChecker<'a> {
         );
         let right_type = self.type_of(right);
         // `2.0 * v`, when it is implemented for `f64`.
-        if let (Some(method), None, None) =
-            (method, self.operand_type(&right_type), self.infer.open_kind(&right_type))
-        {
-            if !right_type.has_error() && self.has_method(&left.ty, method) {
-                let name = (method.to_string(), span.clone());
+        if let (None, None) = (self.operand_type(&right_type), self.infer.open_kind(&right_type)) {
+            let is_possible = left_type.is_some() && self.has_trait_for(&left.ty, trait_, &right_type);
+            if !right_type.has_error() && is_possible {
                 let args = [(None, right.clone())];
                 if let Some(value) = self.checked.remove(&(right as *const _)) {
                     self.checked.insert(&args[0].1, value);
                 }
-                let value = self.method_call(left, &name, &args, span, None);
+                let value = self.operator_call(left, trait_, method, &args, span);
                 return self.compared(value, op, span);
             }
         }
@@ -3220,13 +3224,17 @@ impl<'a> BodyChecker<'a> {
             }
             let is_explained = message.contains(". ");
             let is_known = self.infer.open_kind(&left.ty) != Some(Kind::Any);
-            if let (Some(method), None, false, true) = (method, self.operand_type(&left.ty), is_explained, is_known) {
-                message += &format!(". It calls a method `{}`, which `{}` does not have", method, a);
-                let trait_ = if method == "equals" { "Equal" } else { "Order" };
-                if let (Some(id), false) = (self.env.prelude_trait(trait_), is_arithmetic) {
-                    let trait_ = TraitRef { id, args: Vec::new() };
-                    message += &self.infer.missing_in_tuple(&left.ty, &trait_);
-                    message += &self.infer.how_to_implement(&left.ty, &trait_);
+            if let (None, false, true) = (self.operand_type(&left.ty), is_explained, is_known) {
+                message += &format!(". It needs the trait `{}`, which `{}` does not implement", trait_name, a);
+                self.infer.default_literals(&right.ty);
+                let sides = [&right.ty, &left.ty];
+                let args = self.env.trait_(trait_).generics[1..].iter().zip(sides).map(|(_, ty)| self.infer.resolve(ty).unheld().clone()).collect();
+                let trait_ = TraitRef { id: trait_, args };
+                message += &self.infer.missing_in_tuple(&left.ty, &trait_);
+                message += &self.infer.how_to_implement(&left.ty, &trait_);
+                let own = self.env.lookup(self.module, trait_name);
+                if own.is_some() && own != Some(Symbol::Trait(trait_.id)) {
+                    message += &format!(". Only the `{0}` of the library counts for that, and this module has another `{0}`", trait_name);
                 }
             }
             if !message.contains(". ") {
@@ -3537,7 +3545,7 @@ impl<'a> BodyChecker<'a> {
         let name: std::sync::Arc<str> = offers::part_name(&self.frame.locals[field].name).into();
         let part = Param { index: self.infer.generics.len(), name: name.clone() };
         let written = self.infer.generics[whole].written.clone();
-        self.infer.generics.to_mut().push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: false, written });
+        self.infer.generics.to_mut().push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: false, written, default: None });
         self.frame.locals[field].part = Some(part.clone());
         part
     }
@@ -4730,11 +4738,24 @@ impl<'a> BodyChecker<'a> {
             }
         }
         let traits = self.env.traits_with.get(name).cloned().unwrap_or_default();
+        self.find_trait_method(&ty, traits, name, args, skipped, hint)
+    }
+
+    /// The method with this name in one of these traits
+    fn find_trait_method(
+        &mut self,
+        ty: &Ty,
+        traits: Vec<TraitId>,
+        name: &str,
+        args: &Args,
+        skipped: usize,
+        hint: Option<&Ty>,
+    ) -> Result<Option<Method>, String> {
         let mut found = Vec::new();
         for id in traits {
             let extra = self.env.trait_(id).generics.len().saturating_sub(1);
             let trait_ = TraitRef { id, args: (0..extra).map(|_| self.infer.fresh_any()).collect() };
-            let ways = self.infer.implementations(&ty, &trait_, 0);
+            let ways = self.infer.implementations(ty, &trait_, 0);
             if !ways.is_empty() {
                 found.push((trait_, ways));
             }
@@ -4748,7 +4769,7 @@ impl<'a> BodyChecker<'a> {
                 found.iter().map(|(trait_, _)| format!("`{}`", self.env.trait_(trait_.id).name)).collect();
             return Err(format!(
                 "`{}` has several methods `{}`, from the traits {}",
-                self.show(&ty),
+                self.show(ty),
                 name,
                 names.join(" and ")
             ));
@@ -4760,19 +4781,19 @@ impl<'a> BodyChecker<'a> {
             // have when nothing else decides.
             for (step, (hint, defaults)) in [(None, false), (hint, false), (hint, true)].into_iter().enumerate() {
                 let fits = |way: &&Implementation| {
-                    self.accepts(&ty, &trait_, way, name, &types, skipped, hint, defaults)
+                    self.accepts(ty, &trait_, way, name, &types, skipped, hint, defaults)
                 };
                 let fitting: Vec<_> = ways.iter().filter(fits).cloned().collect();
                 if !fitting.is_empty() {
                     ways = fitting;
                 } else if step == 0 {
-                    let message = self.infer.several_ways(&ty, &trait_, &ways);
+                    let message = self.infer.several_ways(ty, &trait_, &ways);
                     return Err(message + ". None of them takes these arguments");
                 }
             }
         }
         if ways.len() > 1 {
-            let mut message = self.infer.several_ways(&ty, &trait_, &ways);
+            let mut message = self.infer.several_ways(ty, &trait_, &ways);
             if !trait_.args.is_empty() {
                 message += ". Nothing here tells which one is meant";
             }
@@ -4825,6 +4846,50 @@ impl<'a> BodyChecker<'a> {
                 && args.iter().all(|arg| params.next().map_or(false, |param| infer.coerce(arg, &param.ty.subst(&all))))
                 && hint.map_or(true, |hint| infer.coerce(&result.subst(&all), hint))
         })
+    }
+
+    fn has_trait(&mut self, ty: &Ty, trait_: TraitId, method: &str) -> bool {
+        self.infer.default_literals(ty);
+        let ty = self.infer.resolve(ty);
+        !matches!(self.find_trait_method(&ty, vec![trait_], method, &[], 0, None), Ok(None))
+    }
+
+    /// Whether a built-in type has an operator with this on the other side, as in `2.0 * v`.
+    fn has_trait_for(&mut self, ty: &Ty, trait_: TraitId, other: &Ty) -> bool {
+        let others = self.env.trait_(trait_).generics.len().saturating_sub(2);
+        let args = std::iter::once(other.clone()).chain((0..others).map(|_| self.infer.fresh_any())).collect();
+        let (ty, trait_) = (self.infer.resolve(ty), TraitRef { id: trait_, args });
+        if self.env.trait_(trait_.id).generics.len() == 1 {
+            return false;
+        }
+        let Some(kind) = self.infer.open_kind(&ty) else { return !self.infer.implementations(&ty, &trait_, 0).is_empty() };
+        // A literal becomes the type that it usually has, or else the only one that works, as in `2 * v`.
+        let ints = [32, 64, 8, 16].into_iter().flat_map(|bits| [Prim::Int(bits, true), Prim::Int(bits, false)]);
+        let usual = if kind == Kind::Int { Prim::Int(32, true) } else { Prim::Float(64) };
+        let all = [Prim::Float(64), Prim::Float(32)].into_iter().chain(ints.filter(|_| kind == Kind::Int));
+        let fitting: Vec<Ty> = all.map(Ty::Prim).filter(|ty| !self.infer.implementations(ty, &trait_, 0).is_empty()).collect();
+        let usual = Ty::Prim(usual);
+        match &fitting[..] {
+            _ if fitting.contains(&usual) => self.infer.unify(&ty, &usual),
+            [only] => self.infer.unify(&ty, only),
+            _ => false,
+        }
+    }
+
+    /// `a + b`, where `a` has the trait `Add`
+    fn operator_call(&mut self, left: Expr, trait_: TraitId, method: &str, args: &Args, span: &Span) -> Expr {
+        let ty = left.ty.clone();
+        self.infer.default_literals(&ty);
+        let resolved = self.infer.resolve(&ty);
+        let name = (method.to_string(), span.clone());
+        match self.find_trait_method(&resolved, vec![trait_], method, args, 1, None) {
+            Ok(Some(method)) => self.call_method(method, &ty, Some(left), &name, args, span, None),
+            Ok(None) => unreachable!("it was found before"),
+            Err(message) => {
+                self.infer_args(args);
+                self.failed(message, span)
+            }
+        }
     }
 
     fn has_method(&mut self, ty: &Ty, name: &str) -> bool {
@@ -5305,7 +5370,7 @@ impl<'a> BodyChecker<'a> {
             Statement::ConstLet(let_) => self.const_let(let_, span),
             Statement::ConstAssign(name, value) if self.is_in_const() => {
                 let target = ast::Expr::QualifiedIdent(ast::QualifiedType { path: vec![name.clone()], type_args: Vec::new() });
-                self.assign(&ast::Assign { target: (target, name.1.clone()), value: value.clone() }, span)
+                self.assign(&ast::Assign { target: (target, name.1.clone()), op: None, value: value.clone() }, span)
             }
             Statement::ConstAssign(name, value) => self.const_assign(name, value, span),
             Statement::Break(value) => return self.break_(value.as_deref(), span),
@@ -5583,6 +5648,9 @@ impl<'a> BodyChecker<'a> {
                 return self.failed(message, &assign.target.1);
             }
         }
+        if let Some(op) = assign.op {
+            return self.assign_with(assign, op, span);
+        }
         if let Some(value) = self.map_assign(assign, span) {
             return value;
         }
@@ -5595,15 +5663,165 @@ impl<'a> BodyChecker<'a> {
             self.assigned(&assign.value, Want::Value);
             return self.failed(message, &assign.target.1);
         }
+        self.assign_to(target, &assign.value, span)
+    }
+
+    fn assign_to(&mut self, target: Expr, new: &AssignExpr, span: &Span) -> Expr {
         let before = self.errors.len();
-        let value = self.assigned(&assign.value, Want::Type(target.ty.clone()));
+        let value = self.assigned(new, Want::Type(target.ty.clone()));
         if let ExprKind::Local(id) = target.kind {
             if let Some(origin) = self.frame.locals[id].origin.clone() {
                 let note = format!("`{}` got its type here", self.frame.locals[id].name);
-                self.explain_since(before, &results(&assign.value), None, Some(Note::new(note, origin)));
+                self.explain_since(before, &results(new), None, Some(Note::new(note, origin)));
             }
         }
         unit_expr(ExprKind::Assign(Box::new(target), Box::new(value)), span)
+    }
+
+    /// `target += value`. For numbers that is an instruction, and for everything else a method that changes the target.
+    fn assign_with(&mut self, assign: &ast::Assign, op: BinaryOp, span: &Span) -> Expr {
+        let mut target = self.expr(&assign.target, None);
+        if target.ty.has_error() {
+            self.assigned(&assign.value, Want::Value);
+            return error_expr(span);
+        }
+        // A map that comes from a call is in a variable first.
+        let mut items = Vec::new();
+        if let ExprKind::Block(mut all) = target.kind {
+            target = all.pop().expect("a block with a value has one");
+            items = all;
+        }
+        if let Some(message) = self.not_lent(&target) {
+            self.assigned(&assign.value, Want::Value);
+            return self.failed(message, &assign.target.1);
+        }
+        let value = match &*assign.value {
+            AssignExpr::Expr(value) => (**value).clone(),
+            AssignExpr::BlockExpr(block, place) => (ast::Expr::Control(block.clone()), place.clone()),
+        };
+        let is_built_in = match self.infer.shallow(&target.ty) {
+            Ty::Prim(Prim::String) => false,
+            _ => self.operand_type(&target.ty).is_some(),
+        };
+        if is_built_in {
+            return self.change_number(target, op, value, items, span);
+        }
+        let (trait_name, method) = match op {
+            BinaryOp::Add => ("AddInPlace", "addInPlace"),
+            BinaryOp::Sub => ("SubtractInPlace", "subtractInPlace"),
+            BinaryOp::Mul => ("MultiplyInPlace", "multiplyInPlace"),
+            BinaryOp::Div => ("DivideInPlace", "divideInPlace"),
+            _ => ("RemainderInPlace", "remainderInPlace"),
+        };
+        let trait_ = self.env.prelude_trait(trait_name).expect("the prelude has it");
+        let args = [(None, value)];
+        if !self.has_trait(&target.ty, trait_, method) {
+            return self.no_operator(&target, op, trait_, &args[0].1, span);
+        }
+        if let (ExprKind::Local(id), Ty::Prim(_)) = (&target.kind, self.infer.shallow(&target.ty)) {
+            let local = &self.frame.locals[*id];
+            if local.is_param && local.permission.is_none() {
+                // A parameter that is always copied gets a value of its own when something is assigned to it, as with `n += 1`.
+                // Nobody wrote this, so it has no place for errors.
+                let own = Expr { span: target.span.start..target.span.start, ..target.clone() };
+                items.push(unit_expr(ExprKind::Assign(Box::new(own.clone()), Box::new(own.clone())), &own.span));
+            }
+        }
+        let receiver = match self.gives_mut(&target) {
+            true => target,
+            false => Expr { ty: target.ty.clone(), span: target.span.clone(), kind: ExprKind::Access(ast::AccessOp::Mut, Box::new(target)) },
+        };
+        items.push(self.operator_call(receiver, trait_, method, &args, span));
+        unit_expr(ExprKind::Block(items), span)
+    }
+
+    /// The error for `a += b`, if the type of `a` has no such trait.
+    fn no_operator(&mut self, target: &Expr, op: BinaryOp, trait_: TraitId, value: &Spanned<ast::Expr>, span: &Span) -> Expr {
+        let right = self.expr(value, None);
+        if right.ty.has_error() {
+            return error_expr(span);
+        }
+        self.infer.default_literals(&right.ty);
+        let (ty, other) = (self.infer.resolve(&target.ty).unheld().clone(), self.infer.resolve(&right.ty).unheld().clone());
+        let name = self.env.trait_(trait_).name.clone();
+        let (left, right) = (self.described(&ty), self.described(&other));
+        // The trait for the operator without the `=`, and its sign
+        let plain = self.env.prelude_trait(name.trim_end_matches("InPlace")).expect("the prelude has it");
+        let sign = match op {
+            BinaryOp::Add => "+",
+            BinaryOp::Sub => "-",
+            BinaryOp::Mul => "*",
+            BinaryOp::Div => "/",
+            _ => "%",
+        };
+        let mut message = format!("`{}=` cannot be applied to {} and {}", sign, left, right);
+        message += &self.infer.advice_for_wrapped(&ty, &other);
+        if !message.contains(". ") {
+            message += &format!(". It needs the trait `{}`, which `{}` does not implement", name, self.show(&ty));
+            let wanted = TraitRef { id: trait_, args: vec![other.clone()] };
+            let has_plain = self.infer.implementation(&ty, &TraitRef { id: plain, args: vec![other, ty.clone()] }).is_ok();
+            message += &match &ty {
+                Ty::Named(id, _) if Some(*id) == self.env.prelude_type("Vec") && op == BinaryOp::Add => ". A list has `.mut.push(x)` and `.mut.extend(others)`".to_string(),
+                Ty::Named(id, args) if has_plain && id.module != PRELUDE && args.is_empty() => {
+                    let shown = self.env.show_trait_of(&ty, &wanted);
+let method = &self.env.trait_(trait_).members[0].name;
+                    format!(". Write `def {} & {}`, which makes it `self = self {} other`, or the method `{}` yourself", shown, self.show(&ty), sign, method)
+                }
+                _ => self.infer.how_to_implement(&ty, &wanted),
+            };
+        }
+        self.failed(message, span)
+    }
+
+    /// `n += 1`, where the new value is computed first, as for every other assignment, and then added to what is there.
+    fn change_number(&mut self, target: Expr, op: BinaryOp, value: Spanned<ast::Expr>, mut items: Vec<Expr>, span: &Span) -> Expr {
+        // Stands for the number, which was checked already.
+        let old = (ast::Expr::Tuple(Vec::new()), target.span.clone());
+        self.checked.insert(&old, target.clone());
+        let sum = self.binary(&old, op, &value, span);
+        if sum.ty.has_error() {
+            return error_expr(span);
+        }
+        let before = self.errors.len();
+        let sum = match self.infer.coerce(&sum.ty, &target.ty) {
+            // It is the same type, also if that is not known yet.
+            true => Expr { ty: target.ty.clone(), ..sum },
+            false => self.fit(sum, &target.ty),
+        };
+        if let (ExprKind::Local(id), true) = (&target.kind, self.errors.len() > before) {
+            if let Some(origin) = self.frame.locals[*id].origin.clone() {
+                let note = format!("`{}` got its type here", self.frame.locals[*id].name);
+                self.add_note(Some(Note::new(note, origin)));
+            }
+        }
+        let ExprKind::Binary(left, op, right) = sum.kind else {
+            // Something was wrong, or it is not the built-in operator.
+            return if sum.ty.has_error() { error_expr(span) } else { self.failed("this operator gives another type", span) };
+        };
+        // What is computed comes before the place, as it could change what is there.
+        let right = match permissions::unconverted(&right).kind {
+            ExprKind::Literal(_) | ExprKind::Const(_) => right,
+            _ => Box::new(self.kept(*right, &mut items)),
+        };
+        let (target, left) = match permissions::Path::of(&target) {
+            Some(_) => {
+                let place = self.same_place(target, &mut items);
+                (place.clone(), Box::new(Expr { kind: place.kind, ..*left }))
+            }
+            // What a call gives is only asked for once.
+            None => {
+                let (ty, place) = (target.ty.clone(), target.span.clone());
+                let lent = match self.gives_mut(&target) {
+                    true => target,
+                    false => Expr { kind: ExprKind::Access(ast::AccessOp::Mut, Box::new(target)), ty: ty.clone(), span: place },
+                };
+                let place = self.kept(lent, &mut items);
+                (place.clone(), Box::new(Expr { kind: place.kind, ..*left }))
+            }
+        };
+        let sum = Expr { kind: ExprKind::Binary(left, op, right), ..sum };
+        items.push(unit_expr(ExprKind::Assign(Box::new(target), Box::new(sum)), span));
+        unit_expr(ExprKind::Block(items), span)
     }
 
     /// Why nothing can be assigned to this, if it starts with a call or another value instead of a variable.
@@ -8376,7 +8594,7 @@ fn const_lines(body: &ControlExpr) -> Vec<Spanned<Statement>> {
             Statement::ConstLet(let_) => Statement::Let(let_.clone()),
             Statement::ConstAssign(name, value) => {
                 let target = ast::Expr::QualifiedIdent(ast::QualifiedType { path: vec![name.clone()], type_args: Vec::new() });
-                Statement::Assign(Box::new(ast::Assign { target: (target, name.1.clone()), value: value.clone() }))
+                Statement::Assign(Box::new(ast::Assign { target: (target, name.1.clone()), op: None, value: value.clone() }))
             }
             Statement::Expr(value) => {
                 let AssignExpr::BlockExpr(block, place) = &**value else { continue };

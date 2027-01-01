@@ -1,0 +1,189 @@
+# `a += b` and the others, which change something where it is
+
+def type Point = {x: f64, y: f64}
+def (Add & Point).add(self: Point, other: Point) -> Point = {x = self.x + other.x, y = self.y + other.y}
+# Takes what the trait offers: `self = self + other`
+def AddInPlace & Point
+# Without a `*`
+def (MultiplyInPlace[f64] & Point).multiplyInPlace(self: mut Point, by: f64) -> () =
+    self.x *= by
+    self.y *= by
+def ToString & Point
+
+def type Counter without copy = {count: i64, names: Vec[String], inner: {at: Point}}
+
+def greeting: String = "hi"
+
+# Says when it is called
+def at(calls: mut Vec[i32], i: i32) -> i32 =
+    calls.mut.push(i)
+    i
+
+def Counter.next(self: mut Counter) -> i64 =
+    self.count += 1
+    self.count
+
+def grow(n: mut i32) -> () = n *= 2
+
+def twice(f: mut () -> ()) -> () =
+    f()
+    f()
+
+def sum(values: Vec[T]) -> i64 for T: {n: i64} =
+    let total = i64(0)
+    for x in values: total += x.n
+    total
+
+# Only what has to change is touched
+def type Bag without copy = {items: Vec[String], sum: i32}
+def (AddInPlace[String] & Bag).addInPlace(self: mut Bag, other: String) -> () =
+    self.items.mut.push(other)
+    self.sum += other.len()
+def (AddInPlace & Bag).addInPlace(self: mut Bag, other: Bag) -> () =
+    self.items.mut.extend(other.items)
+    self.sum += other.sum
+
+def collected(all: Vec[T], start: T) -> T for T: AddInPlace =
+    let result = start.share
+    for x in all: result += x
+    result
+def reduce(x: mut T, by: T) -> () for T: SubtractInPlace & MultiplyInPlace & DivideInPlace & RemainderInPlace =
+    x *= by
+    x -= by
+    x /= by
+    x %= by
+
+def lent(m: mut Map[String, i32]) -> mut[m] Map[String, i32] = m.mut
+def larger(a: mut i32, b: mut i32) -> mut[a, b] i32 =
+    print("larger")
+    if a > b: a.mut else: b.mut
+def said(text: String, n: i32) -> i32 =
+    print(text)
+    n
+
+def main() -> () =
+    let n = 7
+    n += 3
+    n -= 1
+    n *= 4
+    n /= 5
+    n %= 4
+    print(n)
+    let text = "a"
+    text += "b" + "c"
+    text += if n > 2: "!" else: "?"
+    text +=
+        let more = "d"
+        more + more
+    print(text)
+    let half = 1.0
+    half /= 4
+    print(half)
+
+    let calls: Vec[i32] = []
+    let list = [[1, 2], [3, 4]]
+    list[at(calls.mut, 1)][at(calls.mut, 0)] += at(calls.mut, 10)
+    print(list, calls)
+    # The place is the one from before
+    let i = 0
+    let row = [1, 2, 3]
+    row[i] += match i:
+        | _ =>
+            i = 2
+            100
+    print(row, i)
+    for x in row.mut: x -= 1
+    print(row)
+    row[0] += row.mut.pop().or(0)
+    print(row)
+
+    let ages = toMap([("Ada", 36), ("Bob", 5)])
+    ages["Ada"] += 1
+    ages["B" + "ob"] *= 2
+    print(ages["Ada"], ages["Bob"])
+    let lists = toMap([(1, [1, 2])])
+    lists[1][0] += 41
+    print(lists[1])
+    let others = ages.share
+    ages["Ada"] += 1
+    print(others["Ada"], ages["Ada"])
+
+    let counter = Counter(count = 0, names = ["x"], inner = {at = {x = 1.0, y = 2.0}})
+    counter.count += counter.mut.next() + counter.mut.next()
+    counter.names[0] += "y"
+    counter.inner.at += {x = 1.0, y = 1.0}
+    counter.inner.at *= 2.0
+    counter.inner.at.x -= 0.5
+    print(counter.count, counter.names, counter.inner.at)
+    let same = counter.names.share
+    counter.names[0] += "z"
+    print(same, counter.names)
+
+    grow(n.mut)
+    twice(fn() => n += 5)
+    print(n, sum([{n = i64(1)}, {n = 2}]))
+    const let m = 1
+    const m += 2
+    const for k in [1, 2]: const m *= k + 1
+    let computed = const:
+        let k = 1
+        for j in range(0, 5): k += j
+        k
+    print(const m, computed)
+
+    # In a call, and what it gives
+    let (a, b) = (3, 4)
+    larger(a.mut, b.mut) += 10
+    larger(a.mut, b.mut) -= said("first", a)
+    print(a, b)
+    let counts: Map[String, i32] = Map.new()
+    for word in "a b a c a b".split(" "): counts.mut.at(word, 0) += 1
+    lent(counts.mut)["c"] *= 5
+    print(counts["a"], counts["b"], counts["c"])
+    # The value is computed first, and added to what is there then
+    let m = 1
+    m += match m:
+        | _ =>
+            m = 10
+            5
+    counts["a"] += counts.mut.remove("b").or(0)
+    row[said("index", 0)] += said("value", 1)
+    print(m, counts["a"], counts.len(), row)
+
+    let bag = Bag(items = [], sum = 0)
+    bag += "one"
+    let before = bag.share
+    bag += before
+    bag += "three"
+    print(bag.items, bag.sum, before.items)
+    print(collected([1, 2], 3), collected(["a", "b"], "-"), collected([1.5], 0.5), collected([before.share], {items = ["x"], sum = 1}).items)
+    let (x, y) = (7, 2.5)
+    reduce(x.mut, 4)
+    reduce(y.mut, 2.0)
+    print(x, y)
+
+    # Texts grow where they are, unless something else has them
+    let long = ""
+    for i in range(0, 300): long += i.toString()
+    let other = long
+    long += "!"
+    other += "?"
+    print(long.len(), long.endsWith("299!"), other.endsWith("299?"), long.slice(0, 15))
+    let twice = "ab"
+    for _ in range(0, 6): twice += twice
+    let texts = ["a", "b"]
+    texts[1] += texts[0] + texts[1]
+    for text in texts.mut: text += "."
+    let constant = greeting
+    constant += "!"
+    print(twice.len(), twice.slice(124, 128), texts, constant, greeting)
+    let time = seconds(1)
+    time += seconds(2)
+    time *= 2.0
+    let place = path("a")
+    place /= "b"
+    let computed = const:
+        let text = "x"
+        for i in range(0, 3): text += i.toString()
+        text
+    print(time, place, computed)

@@ -122,9 +122,9 @@ export def WebSocket.sendBytes(self: WebSocket, message: Vec[u8]) -> Result[(), 
 
 # The next message, or `None` once the other side has ended it.
 export def WebSocket.receive(self: WebSocket) -> Result[Option[Message], SocketError] =
-    self.receiving.change(fn(count) => count = count + 1)
+    self.receiving.change(fn(count) => count += 1)
     let found = self.incoming.change(fn(incoming) => self.next(incoming.mut))
-    self.receiving.change(fn(count) => count = count - 1)
+    self.receiving.change(fn(count) => count -= 1)
     found
 
 # All messages until the end, or until something goes wrong. If that matters, call `receive` in a loop.

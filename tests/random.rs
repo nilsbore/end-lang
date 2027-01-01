@@ -450,7 +450,7 @@ impl Maker {
 
     /// `None` if there is nothing that this kind of statement could use.
     fn what(&mut self, depth: usize) -> Option<What> {
-        Some(match self.random.below(83) {
+        Some(match self.random.below(87) {
             0..=4 => {
                 let kind = match self.random.chance(70) {
                     true => self.random.pick(&self.names.values).1,
@@ -861,6 +861,17 @@ impl Maker {
                         3 => tree.parts[1].parts.push(value),
                         _ => tree.parts[0].parts.push(Value::number(value.sum())),
                     }
+                })
+            }
+            // Changes the tree where it is
+            83..=86 => {
+                let place = self.place(&[T])?;
+                let (code, value) = self.value(T);
+                plain(format!("{} += {}", place.text, code), move |world| {
+                    let value = value(world);
+                    let tree = world.change(&place);
+                    tree.n = cap(tree.n + value.n);
+                    tree.parts[0].parts.push(Value::number(cap(value.sum())));
                 })
             }
             // Each value in a text is finished before the next one changes something.
@@ -1487,7 +1498,8 @@ impl Known {
                 }
                 22..=41 if !changing.is_empty() => {
                     let (name, value) = (self.random.pick(&changing), self.value(&names, 0));
-                    self.line(depth, format!("@{} = {}", name, value));
+                    let operator = self.random.pick(&["=", "=", "+=", "-="]);
+                    self.line(depth, format!("@{} {} {}", name, operator, value));
                 }
                 60..=79 if more > 0 => {
                     for word in ["@if", "elif", "else"] {

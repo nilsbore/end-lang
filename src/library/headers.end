@@ -105,13 +105,13 @@ def Source.line(self: mut Source, left: mut i32, status: i32) -> Result[String, 
     while true:
         if not self.mut.fill()?: return Err(bad("the message ends too early"))
         let start = self.at
-        while self.at < self.bytes.len() and self.bytes[self.at] != 10: self.at = self.at + 1
+        while self.at < self.bytes.len() and self.bytes[self.at] != 10: self.at += 1
         found.mut.extend(self.bytes.slice(start, self.at))
         let is_done = self.at < self.bytes.len()
         left = left - (self.at - start) - (if is_done: 1 else: 0)
         if left < 0: return Err({status, message = if status == 431: "the headers are too long" else: "a part does not end where it should"})
         if is_done:
-            self.at = self.at + 1
+            self.at += 1
             if not found.isEmpty() and found[found.len() - 1] == 13: found.mut.pop()
             if found.contains(13) or found.contains(0): return Err(bad("a header has a line break inside"))
             return Ok(fromUtf8Lossy(found))
@@ -148,7 +148,7 @@ export def Source.body(self: mut Source, framing: Framing, most: i64, take: mut 
         while self.mut.fill()?:
             let bytes = self.bytes.slice(self.at, self.bytes.len())
             self.at = self.bytes.len()
-            left = left - i64(bytes.len())
+            left -= i64(bytes.len())
             if left < 0: return Err(too_much())
             take(bytes)?
         Ok(())
@@ -163,7 +163,7 @@ export def Source.body(self: mut Source, framing: Framing, most: i64, take: mut 
                 let room = 65536
                 while not self.mut.line(room.mut, 400)?.isEmpty(): ()
                 return Ok(())
-            left = left - size
+            left -= size
             if left < 0: return Err(too_much())
             self.mut.part(size, take)?
             let room = 2
@@ -176,7 +176,7 @@ def Source.part(self: mut Source, count: i64, take: mut (Vec[u8]) -> Result[(), 
         let end = i32(min(i64(self.bytes.len()), i64(self.at) + left))
         let bytes = self.bytes.slice(self.at, end)
         self.at = end
-        left = left - i64(bytes.len())
+        left -= i64(bytes.len())
         take(bytes)?
     Ok(())
 

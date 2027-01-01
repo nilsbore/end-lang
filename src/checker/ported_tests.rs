@@ -580,7 +580,7 @@ fn generic_function() {
         r#"
 def times(a: T, b: T) -> T for T: type = a * b
 "#,
-        "`T` does not have",
+        "needs the trait `Multiply`, which `T` does not implement",
     );
 }
 
