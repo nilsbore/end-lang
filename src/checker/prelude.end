@@ -696,7 +696,7 @@ def (Iterate[(T, U)] & Zipped[I, J]).next(self: mut Zipped[I, J]) -> Option[(T, 
         | None => None
 
 # Everything that an iterator still gives, as a `Vec`.
-export def collect(values: given I) -> Vec[T] for I: Iterate[T], T: type =
+export def collect(values: given Iterate[T]) -> Vec[T] for T: type =
     let result: Vec[T] = []
     for value in values.give: result.mut.push(value.give)
     result

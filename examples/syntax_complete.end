@@ -73,6 +73,9 @@ close Printable & Person
 # - {name: String, age: i32, address: String} (structural)
 # - Printable (trait)
 
+# A trait as the type of a parameter is for every type that has it
+def describe(thing: Printable) -> String = "This is " + thing.toString()
+
 # Functions can require intersection types
 def printAndReturn(x: given T) -> T for T: Printable =
     print(x.toString())

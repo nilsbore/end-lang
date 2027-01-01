@@ -1,0 +1,42 @@
+# A trait as the type of a parameter: any type that has it
+def trait Show for T: type = {show: (T) -> String}
+def trait Grow for T: type = {grow: (mut T) -> ()}
+def type Circle = {size: i32}
+def type Group without copy = {name: String, parts: Vec[Circle]}
+def (Show & Circle).show(self: Circle) -> String = f"({self.size})"
+def (Show & Group).show(self: Group) -> String = self.name + self.parts.items().map(fn(part) => part.show()).join("")
+def (Grow & Circle).grow(self: mut Circle) -> () = self.size += 1
+def (Grow & Group).grow(self: mut Group) -> () =
+    for part in self.parts.mut: part.mut.grow()
+
+def draw(shape: Show) -> String = shape.show()
+# These can be two types.
+def both(a: Show, b: Show, between: String = " and ") -> String = draw(a) + between + draw(b)
+def grown(x: mut Grow & Show) -> String =
+    x.mut.grow()
+    x.show()
+def sized(x: {size: i32} & Show) -> String = f"{x.size} {x.show()}"
+def total(numbers: given Iterate[i32]) -> i32 =
+    let sum = 0
+    for n in numbers.give: sum += n
+    sum
+def largest(items: given Iterate[T]) -> Option[T] for T: Order = items.give.max()
+def count(all: Collection[T, P], wanted: T) -> i32 for T: Equal, P: type =
+    let found = 0
+    for x in all:
+        if x == wanted: found += 1
+    found
+def paired(a: T, b: Show) -> (T, String) for T: type = (a.share, b.show())
+def kept(shape: given Show) -> () -> String = fn() => shape.show()
+def Circle.next(self: Circle, other: Show) -> String = self.show() + other.show()
+# A type parameter with the name of a trait is still one.
+def same(x: Show) -> Show for Show: type = x.share
+
+def main() -> () =
+    let circle = Circle(size = 1)
+    let group = Group(name = "g", parts = [Circle(size = 2), Circle(size = 3)])
+    print(draw(circle), draw(group), both(circle, group), both(group, group, between = "+"))
+    print(grown(circle.mut), grown(group.mut), circle.size, group.parts[0].size)
+    print(sized(circle), total(range(0, 5)), total([1, 2].items().map(fn(x) => x * 10)), largest(["b", "c", "a"].items()))
+    print(count([1, 2, 1], 1), count(toSet(["a"]), "a"), paired(1, circle), paired[i32](2, group))
+    print(kept(circle)(), circle.next(group), group.parts.map(draw), same(3))

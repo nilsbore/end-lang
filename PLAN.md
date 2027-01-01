@@ -1592,12 +1592,12 @@ About the third step:
 
 #### Traits as types
 
-Proposed on 2027-01-01. Decided by the user: a trait can be written as the type of a parameter or result, which is on the stack and has its real type in the program. Only `dyn` puts something on the heap.
+Decided on 2027-01-01, with the user: a trait can be written as the type of a parameter or result, which is on the stack and has its real type in the program. Only `dyn` puts something on the heap.
 
 ```python
 def draw(shape: Show) -> String = shape.show()                                # any type with `Show`
 def evens(n: i32) -> Iterate[i32] = range(0, n).filter(fn(x) => x % 2 == 0)   # one type, which only the function knows
-let shapes: Vec[dyn Show] = [Circle(2), Square(3)]                            # different types, each on the heap
+let shapes: Vec[dyn Show] = [dyn Circle(2), dyn Square(3)]                    # different types, each on the heap
 ```
 
 In all three, whoever gets the value only knows what is written there.
@@ -1615,14 +1615,14 @@ In all three, whoever gets the value only knows what is written there.
 - **Only code generation replaces it** by the real type, as it does with type parameters. For that, it needs the body, like that of every generic function that a module uses. So such a function counts as generic in `changes.rs` (`Hidden::generic`): after a change of its body, modules are compiled again.
   That is the price of having it on the stack, and only such functions pay it
 - All values that the body gives need the same type. Otherwise, the error suggests `dyn Show`, or `A | B`
-- A result always moves, as nobody knows if it could be copied. A `Cleanup` in it is not seen by the checker of the caller, as in generic code. To find out: if it then has to be kept until the end of the block
+- A result always moves, also if its type could be copied. Otherwise, a change of the body could break callers. A `Cleanup` in it is not seen by the checker of the caller, as in generic code. To find out: if it then has to be kept until the end of the block
 - What it borrows has to be written, as in `-> ref[self] Iterate[i32]`, or the caller could not know
 - Errors: a function whose hidden type would contain itself, traits that have a member with such a result, and fields or constants with a trait as their type
 
 **3. `dyn`**
 
 - `dyn Show` is a type like all others, for fields, lists, results and parameters. It has `Show` itself, so it can be passed to `draw`
-- A value becomes one where a `dyn Show` is expected, as an `A` becomes an `A | B`. The word is in the type, so everybody sees where the heap is used
+- `dyn x` makes one, where a `dyn Show` is expected. Without the word, it is an error that says to write it. So everybody sees each value that goes on the heap. An `A` becomes an `A | B` by itself, but that costs nothing
 - It has one address, like a `Vec`. There, the value comes after its count of owners and a table with the methods, and how to copy and release it
 - It moves, and `.share` is another owner. A method that changes the value copies it first if there are others, like everything else
 - Possible for a trait if each member takes the type as its first parameter, and mentions it nowhere else. So for `Iterate`, `ToString` and `ToJson`, and not for `Add`, `Equal`, `Order` and `FromJson`. The error names the member
@@ -1632,7 +1632,7 @@ In all three, whoever gets the value only knows what is written there.
 
 **Order**
 
-- [ ] 1. Parameters. Small, since most of it is there
+- [x] 1. Parameters. In errors, the type of the second `x: Show` is called `Show of x`, as it is another one
 - [ ] 2. `dyn`, in this order: a test that `Shape::Handle` is enough, methods that read, methods that change, then `Cleanup` and values that borrow
 - [ ] 3. Results. `Ty::Hidden` has to be known in `infer.rs`, `permissions.rs`, `borrows.rs`, `build.rs` and `changes.rs`. Then shorter signatures in the library and the examples
 - Each step has tests of what is accepted and rejected, programs that valgrind and the interpreter run, random programs for 2 and 3, and for 3 also a case in `tests/changes`, where the hidden type changes

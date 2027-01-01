@@ -124,7 +124,7 @@ This is **end-lang**, an experimental programming language that combines structu
 - **Type definitions**: `def type Person = { name: String, age: u8 }`
 - **Generic types**: `def type Vec3 for T: type = { x: T, y: T, z: T }`
 - **Sum types**: `def type Option for T: type = | None | Some(T)`
-- **Traits**: `def trait Print for T: type = { print: (T) -> String }`
+- **Traits**: `def trait Print for T: type = { print: (T) -> String }`, and then `def f(x: Print) -> ()` for any type that has it, or `for T: Print`
 - **Traits with arguments**: `def trait Iterate for T: type, Item: type = ...`, implemented as `Iterate[i32] & Countdown`
 - **Defaults of type parameters**: `def trait Add for T: type, Other: type = T, Sum: type = T = {add: (T, Other) -> Sum}`, and then `Add & Vec2` and `for T: Add`, or `Add[Duration] & Instant`. Also for types, as in `def type Pair for A: type, B: type = A = ...`. They only count where a type is written, and not where the values say what it is
 - **Trait implementation**: Open/close blocks for retroactive implementation, or one method at a time as `def (Show & Box).show(self: Box) -> String`, with parentheses around an intersection
@@ -764,7 +764,7 @@ def main() -> () =
   but `text.chars().map(...)` is an iterator
 - `Iterate[T]` is for what can only be read once, such as a file. Its `next()` gives a value or `None`. A loop without a `break`
   always uses up an iterator. So it needs `for x in it.give`, or `it.share` to go through the same items again. `it.mut` is for one that
-  belongs to the caller, who can go on with it if the function returns early, and for a loop with a `break`. Functions take `for I: Iterate[T], T: type`, and every collection has `items()` for them.
+  belongs to the caller, who can go on with it if the function returns early, and for a loop with a `break`. Functions take an `it: given Iterate[T]` with `for T: type`, and every collection has `items()` for them.
   `collect(it)` makes a `Vec`
 - `Vec`, `Array`, `Map` and `Set` implement these traits like any other type. Loops over them are built in all the same, but not
   those with `.give`. Nobody can see that, except for `for (key, value) in map.mut`, which can change values. In generic code, a pair with a
@@ -1463,7 +1463,8 @@ Rules that are easy to miss:
 - A `mut` argument is written `x.mut`, and must be a variable or field of exactly the parameter's type.
   Only `mut` and `given` parameters can be changed.
   `x: mut {name: String}` accepts every type with that field
-- A trait is not a type: write `x: T` with `for T: Show`
+- `x: Show` is short for `x: T` with `for T: Show`, also as `x: mut Show`, `x: given Iterate[T]` and `x: {id: i32} & Show`. Two of them can have different types, so `a: T, b: T` is for the same one. Everywhere else, a trait is not a type. In the
+  compiler, it is a type parameter at the end that `any_type_with` in `interface.rs` adds (`is_implicit`), which nobody can write in `f[...]`
 
 ### How Compiled Programs Work
 

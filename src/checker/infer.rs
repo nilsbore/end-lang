@@ -1279,13 +1279,21 @@ impl<'a> Infer<'a> {
             Some((name, (kind, bound))) if offers::is_part_name(&param.name) || offers::is_values_name(&param.name) => {
                 let known = bound.traits.iter().map(|trait_| self.env.show_trait(trait_)).chain(bound.ty.iter().map(|ty| self.env.show(ty)));
                 let all = known.chain([trait_.to_string()]).collect::<Vec<_>>().join(" & ");
-                if all.contains('&') { format!("{}: {} ({})", name, kind, all) } else { format!("{}: {} {}", name, kind, all) }
+                if all.contains('&') { format!("write `for {}: {} ({})`", name, kind, all) } else { format!("write `for {}: {} {}`", name, kind, all) }
             }
             _ => {
                 let bound = self.generics.get(param.index).map(|param| &param.bound);
                 let traits = bound.iter().flat_map(|bound| &bound.traits).map(|trait_| self.env.show_trait_of(&Ty::Param(param.clone()), trait_));
                 let known = bound.iter().flat_map(|bound| &bound.ty).map(|ty| self.env.show(ty)).chain(traits);
-                format!("{}: {}", param.name, known.chain([trait_.to_string()]).collect::<Vec<_>>().join(" & "))
+                let all = known.chain([trait_.to_string()]).collect::<Vec<_>>().join(" & ");
+                let is_implicit = |param: &Param| self.generics.get(param.index).map_or(false, |param| param.is_implicit);
+                // Such as `a + b` for an `a: Add` and a `b: Add`
+                let mentions = self.generics.iter().enumerate().any(|(index, other)| index != param.index && other.is_implicit && trait_.contains(&format!("[{}]", other.name)));
+                match is_implicit(param) {
+                    true if mentions => "each of these parameters can have another type. For the same one, write `a: T, b: T` with a bound such as `for T: Add`".to_string(),
+                    true => format!("write `{}` as the type of the parameter", all),
+                    false => format!("write `for {}: {}`", param.name, all),
+                }
             }
         }
     }
@@ -1298,7 +1306,10 @@ impl<'a> Infer<'a> {
         let shown = self.env.show_trait_of(&ty, &wanted);
         let name = match &ty {
             _ if wanted.args.iter().any(|arg| arg.any(&mut |ty| matches!(ty, Ty::Meta(_) | Ty::Error))) => return String::new(),
-            Ty::Param(param) => return format!(". Write `for {}`", self.with_bound(param, &shown)),
+            Ty::Param(param) => {
+                let advice = self.with_bound(param, &shown);
+                return format!(". {}{}", advice[..1].to_uppercase(), &advice[1..]);
+            }
             Ty::Named(id, args) if id.module != PRELUDE && args.is_empty() => self.env.show(&ty),
             _ => return String::new(),
         };
@@ -1381,6 +1392,12 @@ impl<'a> Infer<'a> {
         let (from, to) = (self.resolve(from).unheld().clone(), self.resolve(to).unheld().clone());
         if from.has_error() || to.has_error() || self.open_kind(&to) == Some(Kind::Any) {
             return String::new();
+        }
+        if let (Ty::Param(a), Ty::Param(b)) = (&from, &to) {
+            let is_implicit = |param: &Param| self.generics.get(param.index).map_or(false, |param| param.is_implicit);
+            if a != b && is_implicit(a) && is_implicit(b) {
+                return ". Each of these parameters can have another type. For the same one, write `a: T, b: T` with a bound such as `for T: Show`".to_string();
+            }
         }
         if self.as_slice(&from).is_some() && self.as_vec(&to).is_some() {
             return ". Write `.toVec()` after it to make a list of its own, or let the function take a `Slice`".to_string();

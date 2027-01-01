@@ -156,7 +156,7 @@ impl<'a> Resolver<'a> {
             None => {
                 self.error(
                     format!(
-                        "`{0}` is a trait, not a type. Use a type parameter: `x: T` with `for T: {0}`",
+                        "`{0}` is a trait, and only the type of a parameter can be one. Use a type parameter here: `T` with `for T: {0}`",
                         ty.0
                     ),
                     &ty.1,
@@ -668,6 +668,36 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// For the type of a parameter that only says what a type has to have, and contains a trait: that, and the permission in front of it. `Person & Show` is a
+    /// `Person`, and so it is none.
+    fn any_type_with<'t>(&self, ty: &'t Spanned<Type>) -> Option<(&'t Spanned<Type>, Option<Permission>)> {
+        let (ty, permission) = match &ty.0 {
+            Type::Permission(permission, inner) => (&**inner, Some(permission.clone())),
+            _ => (ty, None),
+        };
+        // If there is a trait, and if all others are only fields.
+        fn all<'t>(ty: &'t Type, found: &mut Vec<&'t Type>) {
+            match ty {
+                Type::Intersection(left, right) => {
+                    all(&left.0, found);
+                    all(&right.0, found);
+                }
+                _ => found.push(ty),
+            }
+        }
+        let mut parts = Vec::new();
+        all(&ty.0, &mut parts);
+        let is_trait = |ty: &&Type| match ty {
+            Type::Ident(name) if name.path.len() == 1 => {
+                let name = &name.path[0].0;
+                !self.params.iter().any(|param| *param.name == **name) && matches!(self.lookup(name), Some(Symbol::Trait(_)))
+            }
+            _ => false,
+        };
+        let is_fine = parts.iter().any(is_trait) && parts.iter().all(|ty| is_trait(ty) || matches!(ty, Type::Struct(_)));
+        is_fine.then_some((ty, permission))
+    }
+
     fn permitted_result(&mut self, ty: &Spanned<Type>) -> (Ty, Option<Permission>) {
         match self.permitted(ty) {
             (ty_, _) if ty_.is_changing() => {
@@ -696,6 +726,10 @@ impl<'a> Resolver<'a> {
 
     /// The bound of the type parameter at this position.
     fn bound(&mut self, index: usize, ty: &Spanned<Type>) -> Bound {
+        self.bound_of(Ty::Param(Param { index, name: self.params[index].name.clone() }), ty)
+    }
+
+    fn bound_of(&mut self, param: Ty, ty: &Spanned<Type>) -> Bound {
         if let Type::AnySize = ty.0 {
             return Bound::default();
         }
@@ -707,7 +741,6 @@ impl<'a> Resolver<'a> {
             return Bound { ty: Some(Ty::Error), traits: Vec::new() };
         }
         self.of_parts = parts.of_parts.take();
-        let param = Ty::Param(Param { index, name: self.params[index].name.clone() });
         let mut traits = Vec::new();
         for (trait_, span) in std::mem::take(&mut parts.traits) {
             let trait_ = for_self(trait_, &param);
@@ -1024,11 +1057,25 @@ impl<'a> Resolver<'a> {
         self.params = generics.iter().map(TypeParam::of).collect();
         generics.extend(self.generics(&func.generics));
         let mut params: Vec<ParamDef> = Vec::new();
+        // For `x: Show`. The function can be for any type with that, as with `x: T` and `for T: Show`.
+        let mut unnamed: Vec<(Arc<str>, &Spanned<Type>)> = Vec::new();
         for item in &func.args {
             if params.iter().any(|param| param.name.as_ref() == Some(&item.name)) {
                 self.error(format!("parameter `{}` is repeated", item.name), &item.name_span);
             }
-            let (ty, permission) = self.permitted(&item.ty);
+            let (ty, permission) = match self.any_type_with(&item.ty) {
+                Some((written, permission)) => {
+                    let same = |(other, _): &&(Arc<str>, _)| **other == *written.0.to_string();
+                    let name: Arc<str> = match unnamed.iter().find(same) {
+                        Some(_) => format!("{} of {}", written.0, item.name).into(),
+                        None => written.0.to_string().into(),
+                    };
+                    let ty = Ty::Param(Param { index: self.params.len() + unnamed.len(), name: name.clone() });
+                    unnamed.push((name, written));
+                    (ty, permission)
+                }
+                None => self.permitted(&item.ty),
+            };
             self.origins(&permission, &func.args);
             params.push(ParamDef { name: Some(item.name.clone()), span: item.name_span.start..item.ty.1.end, ty, permission });
         }
@@ -1037,6 +1084,12 @@ impl<'a> Resolver<'a> {
         let (result, result_permission, origins) = self.result(&rtn, &names);
         if must_use && result.is_unit() {
             self.error(format!("`{}` has no result that could be used", func.ident), &func.rtn.1);
+        }
+        // They are never in the scope, where these names mean the traits.
+        for (name, ty) in unnamed {
+            let bound = self.bound_of(Ty::Param(Param { index: generics.len(), name: name.clone() }), ty);
+            let written = Written { module: self.module, span: ty.1.clone() };
+            generics.push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: true, written, default: None });
         }
         FuncDef {
             name: func.ident.clone(),

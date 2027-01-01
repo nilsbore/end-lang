@@ -4010,7 +4010,7 @@ impl<'a> BodyChecker<'a> {
             return message + advice;
         } else if let Some(trait_) = self.trait_with(name) {
             message += &match self.infer.shallow(ty).unheld() {
-                Ty::Param(param) => format!(". `{}` has it, so write `for {}`", trait_, self.infer.with_bound(param, &trait_)),
+                Ty::Param(param) => format!(". `{}` has it, so {}", trait_, self.infer.with_bound(param, &trait_)),
                 _ if trait_ == "HasShared" => ". That is only for iterators whose items are borrowed".to_string(),
                 own => {
                     let found = self.env.lookup(self.module, &trait_).and_then(|symbol| match symbol {
