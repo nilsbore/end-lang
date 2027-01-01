@@ -1382,6 +1382,8 @@ Rules that are easy to miss:
 - A `let` has no `given`. It owns what is new, moved or shared, and borrows everything else. Only what comes from a constant is `Mode::Shared`,
   which can be passed on without a word, but not changed
 - `x.ref` borrows where a value is needed, as in `Some(x.ref)`, which is an `Option[ref Tree]`
+- What a call gives as a `mut` can be assigned to, and so can its fields and elements: `people.mut.at(id).name = "Ada"`. The same goes for `.mut`, as in `grow(people.mut.at(id).age.mut)`. The new value is made before the call, as for `list[f()] = g()`.
+  As an argument, it is looked up after all others (`Expr::is_lent`), in `permissions.rs`, `borrows.rs` and `lower.rs`. Such a place has no `Path`, so `Builder::lent` in `borrows.rs` borrows all that the call can lend. A value of its own, as in `made().n = 1`, is an error, and so is a value of a map that comes from a call, as in `lent(m.mut)[key].n = 1`
 - A result that borrows says so: `-> ref[a] T`, or `-> mut[a] T` for one that can be changed. Without names, it
   can borrow from every parameter
 - `match x.mut` binds variables that change parts of `x`

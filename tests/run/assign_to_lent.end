@@ -1,0 +1,76 @@
+# What a call gives as a `mut` can get another value, and so can its fields and elements
+
+def type Person without copy = {name: String, scores: Vec[i32], home: {city: String}}
+def type Pair without copy = {left: Person, right: Person}
+
+def person(name: String) -> Person = {name, scores = [1, 2], home = {city = "Lund"}}
+def better(a: mut Person, b: mut Person) -> mut[a, b] Person = if a.scores[0] >= b.scores[0]: a.mut else: b.mut
+def scoresOf(pair: mut Pair) -> mut[pair] Vec[i32] = better(pair.left.mut, pair.right.mut).scores.mut
+def grow(n: mut i32) -> () = n = n * 10
+def lent(m: mut Map[String, i32]) -> mut[m] Map[String, i32] = m.mut
+
+def type Shelf for T: type without copy = {items: Vec[T]}
+def trait Lend for S: type, T: type = {at: (s: mut S, i: i32) -> mut[s] T}
+def (Lend[T] & Shelf[T]).at(s: mut Shelf[T], i: i32) -> mut[s] T for T: type = s.items[i].mut
+def setAll(s: mut S, count: i32, x: T) -> () for S: Lend[T], T: type =
+    for i in range(0, count): s.mut.at(i) = x.share
+
+def said(text: String, n: i32) -> i32 =
+    print(text)
+    n
+
+def place(v: mut Vec[i32], i: i32) -> mut[v] i32 =
+    print("place")
+    v[i].mut
+
+def main() -> () =
+    let counts: Map[String, i32] = Map.new()
+    for word in ["a", "b", "a"]: counts.mut.at(word, 0) = counts.get(word).or(0) + 1
+    print(counts["a"], counts["b"])
+    lent(counts.mut)["c"] = 7
+    lent(counts.mut) = lent(counts.mut).share
+    print(counts["c"])
+
+    let pair = Pair(left = person("Ada"), right = person("Bob"))
+    let before = pair.share
+    better(pair.left.mut, pair.right.mut).name = "Eve"
+    better(pair.left.mut, pair.right.mut).home.city = "Malmö"
+    better(pair.left.mut, pair.right.mut).scores[1] = 5
+    grow(better(pair.left.mut, pair.right.mut).scores[1].mut)
+    scoresOf(pair.mut)[0] = -1
+    better(pair.left.mut, pair.right.mut).scores = [9]
+    better(pair.left.mut, pair.right.mut).scores.mut.push(8)
+    print(pair.left.name, pair.left.home.city, pair.left.scores, pair.right.name, pair.right.scores)
+    print(before.left.name, before.left.scores)
+    better(pair.left.mut, pair.right.mut) = person("New")
+    print(pair.left.name, pair.right.name)
+
+    let people: Map[i32, Person] = Map.new()
+    people.mut.at(1, person("Cleo")).name = "Cleopatra"
+    people.mut.at(1, person("")).name = people[1].name + "!"
+    for score in people.mut.at(1, person("")).scores.mut: score = score + 1
+    let scores = people.mut.at(1, person("")).scores.mut
+    scores[0] = 100
+    match people.mut.at(1, person("")).home.mut:
+        | {city} => city = city + "?"
+    print(people[1].name, people[1].scores[0], people[1].scores[1], people[1].home.city)
+
+    let shelf = Shelf(items = ["x", "y"])
+    setAll(shelf.mut, 2, "z")
+    print(shelf.items)
+
+    # The new value is made first
+    let list = [1, 2]
+    place(list.mut, said("index", 1)) = said("value", list.len() + 40)
+    print(list)
+    let f = fn(x: i32) => place(list.mut, 0) = x
+    f(3)
+    print(list)
+
+    # What a call lends is looked up after the other arguments
+    let lists = toMap([(1, [1, 2])])
+    lists.mut.at(1, []).mut.push(lists.len())
+    place(list.mut, 0) = list[1]
+    counts.mut.at("a", 0) = counts.len()
+    scoresOf(pair.mut).mut.push(pair.left.scores.len() + pair.right.scores.len())
+    print(lists[1], list, counts["a"], pair.left.scores)
