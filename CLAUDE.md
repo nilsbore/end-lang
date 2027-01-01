@@ -66,6 +66,7 @@ This is **end-lang**, an experimental programming language that combines structu
 5. **Code generation**: Takes the typed tree, returns LLVM IR as text, one file per module
    - `src/lower.rs` turns bodies into the control-flow graphs of `src/ir.rs`. These are still generic
    - `src/release.rs` decides where variables release what they hold, and turns last uses into moves
+   - `src/generator.rs` splits a function with a `yield` into one that makes its state, and a `next`
    - `src/codegen/build.rs` makes the last form of each function, once for all types that it is used with. Everything that happens to memory is a statement there
    - `src/mir` has that form. `check.rs` makes sure that it cannot use memory wrongly, and nothing else becomes a program. `MIR.md` explains it, with the rules and what is proven
    - `src/codegen/emit.rs` writes the LLVM code of a module, with every version of a generic function it uses. It decides nothing about memory
@@ -274,6 +275,21 @@ let line = while true:
   `if c: for x in v: ...`, it belongs to the `if`
 - They cannot leave a function without a name. So they do not work in `v.each(fn(x) => ...)`
 - Variables of the loop end at a `break`, and what has a `Cleanup` is released. They move out by themselves, as in `break line` or `break Some(line)`
+
+### Generators
+
+```python
+def evens(v: Vec[i32]) -> Iterate[i32] =
+    for x in v: if x % 2 == 0: yield x
+
+for x in evens([1, 2, 3, 4]): print(x)
+```
+
+- A function with a `yield` gives an `Iterate[T]`, with `map`, `filter` and so on. It starts at the first `next()`, and is done at its end or a `return`. All of it is on the stack
+- `x?` gives the error as the last value if those are a `Result`, and ends it without a value in an `Option`
+- No `mut` parameters, and no `mut` of anything that is still used after a `yield`. Its values can borrow from its parameters, but not from its own variables
+- One that calls itself needs `let inner: dyn Iterate[i32] = walk(kid).dyn`. That allocates for each, so for large trees, keep a list of what comes next
+- Whoever calls a function with `-> Iterate[T]` has to do something with the result
 
 ### Errors
 
@@ -1199,7 +1215,7 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
 - `dacapo test --interpret --copies` also says where a `Vec` or box was copied, because it had other owners when it was changed, and which of these copies nobody needed. `run` can do that too
 - A `tests/build_fail` program passes the type checker, but cannot be compiled
 - `# known-failure: reason` marks a program the compiler gets wrong today. Remove it when the bug is fixed
-- `tests/random.rs` makes programs at random that borrow, move, share and change values, and compares what they print with a simple model.
+- `tests/random.rs` makes programs at random that borrow, move, share and change values, and compares what they print with a simple model. Every other function is a generator that gives with `yield` what it would have printed.
   The sanitizers of `clang` look for races and wrong use of memory in them, and for races in the programs of `tests/run` with threads.
   They need `libclang-rt-18-dev`, or whatever fits the version of `clang`. Without it, they are left out, which only `--nocapture` shows. It always makes the same 3 programs, so after a change to ownership,
   run more: `RANDOM_SEED=1000 RANDOM_PROGRAMS=50 cargo test --test random -- --nocapture`. A new way to borrow, move or change something
@@ -1340,6 +1356,10 @@ Rules that are easy to miss:
 - `a += b` is in `assign_with`. For numbers, the other side goes into a variable first, and then every computed index (`same_place`), so that the place is only found once. All others call a method with a `mut`, which is looked up after the other side too. `const n += 1` is already `const n = n + 1` after the parser
 - Calls of `bitAnd` and so on become a `BinaryOp` once a body is checked (`write_bits`), so they are single instructions. Their bodies in the prelude are never compiled into a call. How far a number is shifted stays an `i32` in the typed tree, and `Value::Count` converts it
 - `f"{a} b"` calls `shownText` of the prelude for each value, and puts the results together with `+`, or with `joined` if there are more than three parts, whichever is faster. A format calls the methods of the library, also if the type has one with the same name (`with_digits` and `formatted`). After `body.rs`, nothing knows about such texts
+- A function with a `yield` (`Func::has_yield`) is a generator. Its `typed::Body` has the type of its values in `yields`, and no `hidden`, and the body itself gives nothing. `BodyChecker::yielded` says if a `yield` or `?` belongs to it. In `borrows.rs`, a value leaves
+  like a result, and at the `Event::Pause` after that, nobody may still need a `mut`.
+- `src/generator.rs` makes two graphs from one with a `yield`, after `lower.rs`: the function itself, which makes a state, and in `Function::generator` the `next` that goes on with it (`Instance::Next`). The state is a tuple with a number for where to go on, and a slot for each variable
+  that is still needed after some `yield`. `next` uses these where they are. So nothing after that knows about generators, and the checker of the last form finds mistakes in there. What was only borrowed becomes another owner if it is in a slot. The type stays a `Ty::Hidden` in code generation, and only `Program::slots` knows what is in it
 - `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression
 - While a body is checked, functions without a name capture whole variables. `captures.rs` then splits them into fields
 - `Infer::seen_from` is for the code of a module: `facts` leaves out private fields of types of other modules. Every
@@ -1594,7 +1614,7 @@ M3 (first binaries), M4 (ownership and the heap), M5 (borrowing) and M6 (library
 
 - **Nothing may depend on a function body** other than the checking of that body. That is what allows
   modules to be compiled in parallel. Only values of constants do: those that are sizes are in the keys of all modules (`Hidden::sizes`), and all others in `-constants`
-- **Changes to `permissions.rs`, `borrows.rs`, `release.rs` or `lower.rs`** can break memory safety. Add programs
+- **Changes to `permissions.rs`, `borrows.rs`, `release.rs`, `generator.rs` or `lower.rs`** can break memory safety. Add programs
   to `tests/run`, which valgrind checks, and rejected ones to the tests of the checker. Then run many random programs, as above
 - **"could use memory wrongly"** from the compiler is a mistake in the compiler, and never in the program. It shows the function. First find out if the statement is really wrong,
   before thinking about the rules in `src/mir/check.rs`. Those are written a second time in `proof/Mir/Check.lean`, and both have to stay the same. After

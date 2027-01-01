@@ -1,0 +1,53 @@
+# What a generator releases, and when. Also on other threads
+def count(n: i32) -> Iterate[i32] = for i in range(0, n): yield i
+def sums(all: Vec[i32]) -> Iterate[i32] =
+    let seen = [0]
+    for x in all:
+        seen[0] += x
+        yield seen[0]
+def total(all: given Iterate[i32]) -> i32 = all.give.fold(0, fn(a, b) => a + b)
+def loud(name: String) -> Cleanup = onRelease(fn() => print("released " + name))
+def files(n: i32) -> Iterate[i32] =
+    let a = loud("a")
+    yield 0
+    let b = loud("b")
+    for i in range(1, n):
+        let c = loud("c" + i.toString())
+        yield i
+    print("last")
+def type File without copy = {name: String, cleanup: Cleanup}
+def given_one(file: given File, early: bool) -> Iterate[String] =
+    if early: return
+    yield file.name
+    eat(file.give)
+    yield "eaten"
+def eat(file: given File) -> () = print("eats " + file.name)
+def lent_one(file: File) -> Iterate[String] =
+    yield file.name
+    yield file.name + "!"
+def open_(name: String) -> File = {name, cleanup = loud(name)}
+
+def main() -> () =
+    for x in files(3): print(x)
+    print("all")
+    for x in files(9):
+        print(x)
+        if x == 2: break
+    print("stopped")
+    let it = files(2)
+    print(it.mut.next())
+    let other = it.share
+    print(it.mut.next(), it.mut.next(), it.mut.next(), other.mut.next())
+    let sums_ = [3, 4].parallelMap(fn(n) => total(count(n)))
+    print(sums_, spawnWith(sums([5, 6]), fn(own) => total(own.share)).wait())
+    # Nobody has asked for anything yet.
+    let _ = files(3)
+    let _ = given_one(open_("f"), false)
+    print("f is gone")
+    for x in given_one(open_("g"), true): print(x)
+    for x in given_one(open_("h"), false): print(x)
+    let kept = open_("i")
+    for x in lent_one(kept):
+        print(x)
+        break
+    print("end")

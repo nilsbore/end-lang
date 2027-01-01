@@ -1,0 +1,137 @@
+# Functions with a `yield`
+def type Tree without copy = {name: String, kids: Vec[Tree]}
+def node(name: String, kids: given Vec[Tree]) -> Tree = {name, kids.give}
+
+def count(n: i32) -> Iterate[i32] =
+    let i = 0
+    while i < n:
+        yield i
+        i += 1
+def one(x: String) -> Iterate[String] = yield x
+def nothing(b: bool) -> Iterate[i32] = if b: yield 1
+
+# A list that stays and changes, next to one that is only borrowed
+def sums(all: Vec[i32]) -> Iterate[i32] =
+    let seen = [0]
+    for x in all:
+        seen[0] += x
+        seen.mut.push(x)
+        yield seen[0] + seen.len()
+
+# The values can borrow from what was lent
+def nodes(tree: Tree) -> Iterate[ref Tree] =
+    let next = [tree.ref]
+    while let Some(node) = next.mut.pop():
+        for i in range(0, node.kids.len()): next.mut.push(node.kids[node.kids.len() - 1 - i].ref)
+        yield node
+def Tree.names(self: Tree, depth: i32) -> Iterate[String] =
+    yield "-".repeat(depth) + self.name
+    for kid in self.kids:
+        let inner: dyn Iterate[String] = kid.names(depth + 1).dyn
+        for name in inner.give: yield name
+
+# Variables that only some ways have
+def branches(n: i32) -> Iterate[String] =
+    for i in range(0, n):
+        if i % 2 == 0:
+            let text = "even " + i.toString()
+            yield text
+            yield text + "!"
+        else:
+            let list = [i, i + 1]
+            match list.first():
+                | Some(x) if x > 2 => yield f"large {x}"
+                | Some(x) =>
+                    list.mut.push(x)
+                    yield f"small {x} {list}"
+                | None => ()
+        if i == 4: return
+    yield "end"
+def given_away(words: given Vec[Vec[String]]) -> Iterate[Vec[String]] =
+    let kept: Vec[String] = []
+    for word in words.give:
+        kept.mut.push(word[0])
+        yield word.give
+    yield kept.share
+    yield kept.give
+
+# A `?`
+def type Wrong = {message: String}
+def numbers(lines: given Iterate[String]) -> Iterate[Result[i64, Wrong]] =
+    for line in lines.give:
+        let n = line.toInt().okOr(Wrong(message = "`" + line + "` is no number"))?
+        yield Ok(n)
+def until(words: Vec[String]) -> Iterate[i64] = for w in words: yield w.toInt()?
+
+# With types that others choose
+def twice(all: given Iterate[T]) -> Iterate[T] for T: type =
+    for x in all.give:
+        yield x.share
+        yield x.give
+def pairs(a: Vec[T], b: Vec[U]) -> Iterate[(T, U)] for T: type, U: type =
+    for x in a:
+        for y in b: yield (x.share, y.share)
+def first(a: Array[T, N]) -> Iterate[(i32, T)] for T: type, N: size =
+    for i in range(0, N): yield (i, a[i].share)
+
+# Functions and constants in there
+def scaled(all: Vec[i32], by: i32) -> Iterate[i32] =
+    let scale = fn(x: i32) -> i32 => x * by
+    let total = 0
+    for x in all:
+        all.each(fn(y) => total += y * x)
+        yield scale(x) + const count(4).count()
+    yield total
+def parts() -> Iterate[String] =
+    const for x in (1, "a", 2.5): yield x.toString()
+    const for x in ["b", "c"]: yield x + const x.toUpper()
+def words(m: Map[String, i32]) -> Iterate[String] = for (key, value) in m: yield key + value.toString()
+def mixed(b: bool) -> Iterate[i32 | String] =
+    let x: i32 | String = if b: 1 else: "x"
+    yield x
+    x = "y"
+    yield x
+    yield 2
+def skipping(n: i32) -> Iterate[i32] =
+    let i = 0
+    let last = while true:
+        i += 1
+        if i % 3 == 0: continue
+        if i > n: break i * 10
+        yield i
+    yield last
+def nested(n: i32) -> Iterate[i32] =
+    for x in count(n):
+        for y in count(x).map(fn(y) => x * 10 + y).filter(fn(y) => y % 2 == 0): yield y
+    let rest = count(n)
+    rest.mut.next()
+    for x in rest.give: yield x
+def either(n: i32) -> Iterate[i32] =
+    let it = count(n).skip(1)
+    while let Some(x) = it.mut.next() and x < 4:
+        let Some(y) = it.mut.next() else: return
+        yield x * y
+def squares: Vec[i32] = collect(count(5).map(fn(x) => x * x))
+def size: i32 = count(3).count()
+def zeros: Array[i32, size] = Array.filled(0)
+def total(all: given Iterate[i32]) -> i32 = all.give.fold(0, fn(a, b) => a + b)
+
+def main() -> () =
+    for x in count(3): print(x)
+    print(collect(one("a")), nothing(true).count(), nothing(false).count(), total(count(5)))
+    print(collect(sums([1, 2, 3])), squares, zeros.len())
+    let tree = node("a", [node("b", [node("c", [])]), node("d", [])])
+    print(nodes(tree).map(fn(x) => x.name).join(" "), collect(tree.names(0)))
+    let found = nodes(tree).filter(fn(x) => x.kids.isEmpty()).first()
+    print(found.map(fn(x) => x.name))
+    print(collect(branches(4)), branches(9).count())
+    print(collect(given_away([["a", "b"], ["c"]])))
+    print(collect(numbers(["1", "x", "2"].items())).map(fn(r) => r.mapErr(fn(e) => e.message)), collect(until(["1", "2", "x"])))
+    print(collect(twice(["a", "b"].items().shared())), collect(twice(count(2))), collect(pairs([1, 2], ["a", "b"])))
+    let array: Array[String, 2] = ["x", "y"]
+    print(collect(first(array)))
+    print(collect(scaled([1, 2], 3)), collect(parts()), collect(words(toMap([("k", 1), ("l", 2)]))))
+    print(mixed(true).map(fn(x) => x.toString()).join(" "), mixed(false).map(fn(x) => x.toString()).join(" "))
+    print(collect(skipping(7)), collect(nested(4)), collect(either(9)))
+    let boxed: Vec[dyn Iterate[i32]] = [count(2).dyn, range(5, 7).dyn]
+    for x in boxed.give: print(collect(x.give))

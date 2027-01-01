@@ -80,6 +80,8 @@ pub struct Body {
     pub value: Expr,
     /// The type that others only know as `FuncDef::hides`, with the type parameters of the function.
     pub hidden: Option<Ty>,
+    /// The type of the values that a generator gives. Then `value` has none, and nobody knows `hidden` yet.
+    pub yields: Option<Ty>,
     /// Each `const` in it, like a function without parameters that is only called once, by the compiler. Of what is around it, it only captures variables for
     /// variants, in the order of `ExprKind::Fixed`. It can use those before it.
     pub fixed: Vec<Closure>,
@@ -262,6 +264,8 @@ pub enum ExprKind {
     Break(Option<Box<Expr>>),
     /// Go to the end of the `Round` around this.
     Continue,
+    /// The next value of a generator, which goes on from here when somebody asks for another one.
+    Yield(Box<Expr>),
     /// The body of a prelude function that the compiler supplies.
     Builtin,
     /// An error was reported here.
@@ -425,6 +429,7 @@ impl Expr {
             | ExprKind::Default(inner)
             | ExprKind::Let(_, inner)
             | ExprKind::Round(inner)
+            | ExprKind::Yield(inner)
             | ExprKind::PerField { body: inner, .. }
             | ExprKind::Build { value: inner, .. }
             | ExprKind::Break(Some(inner))
@@ -498,6 +503,7 @@ impl Expr {
             | ExprKind::Default(inner)
             | ExprKind::Let(_, inner)
             | ExprKind::Round(inner)
+            | ExprKind::Yield(inner)
             | ExprKind::PerField { body: inner, .. }
             | ExprKind::Build { value: inner, .. }
             | ExprKind::Break(Some(inner))

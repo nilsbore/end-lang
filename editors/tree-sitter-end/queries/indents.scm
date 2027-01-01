@@ -10,6 +10,7 @@
 (assignment value: (block)) @indent @extend
 (return_statement (block)) @indent @extend
 (break_statement (block)) @indent @extend
+(yield_statement (block)) @indent @extend
 
 (if body: (block)) @indent @extend
 (if (elif body: (block))) @indent @extend

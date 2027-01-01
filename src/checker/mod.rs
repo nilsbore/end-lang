@@ -270,14 +270,21 @@ fn endless_results(env: &Env, checked: &[CheckedModule]) -> Vec<ModuleError> {
     let mut edges = HashMap::new();
     for (module, checked) in checked.iter().enumerate() {
         for (index, body) in checked.funcs.iter().enumerate() {
-            let Some(ty) = &body.hidden else { continue };
+            // A generator keeps its variables until it goes on.
+            let kept = body.yields.iter().flat_map(|_| body.locals.iter().map(|local| &local.ty));
+            let types: Vec<&Ty> = body.hidden.iter().chain(kept).collect();
+            if types.is_empty() {
+                continue;
+            }
             let mut needed = Vec::new();
-            ty.any(&mut |ty| {
-                if let Ty::Hidden(id, _) = ty {
-                    needed.push(*id);
-                }
-                false
-            });
+            for ty in types {
+                ty.any(&mut |ty| {
+                    if let Ty::Hidden(id, _) = ty {
+                        needed.push(*id);
+                    }
+                    false
+                });
+            }
             edges.insert(FuncId { module, index }, needed);
         }
     }

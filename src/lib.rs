@@ -12,6 +12,7 @@ mod codegen;
 mod diagnostics;
 mod doc;
 mod format;
+mod generator;
 mod graph;
 mod hints;
 mod ir;

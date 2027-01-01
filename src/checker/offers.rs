@@ -415,7 +415,7 @@ pub fn write_out(env: &Env, generics: &[GenericParam], whole: usize, body: &Body
     writer.expr(&mut value, &scope);
     let locals = writer.locals;
     let fixed = constants.written.into_inner().found;
-    let mut body = Body { locals, value, fixed, gives: Gives::new(), spreads: body.spreads.clone(), hidden: body.hidden.clone(), index: None };
+    let mut body = Body { locals, value, fixed, gives: Gives::new(), spreads: body.spreads.clone(), hidden: body.hidden.clone(), yields: body.yields.clone(), index: None };
     if !generics.is_empty() {
         body.fixed.iter_mut().for_each(|closure| without_params(env, closure, generics.len()));
     }

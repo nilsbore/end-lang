@@ -10,13 +10,18 @@ use crate::checker::types::{Prim, Ty};
 use crate::ir::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-type Live = BTreeSet<LocalId>;
+pub type Live = BTreeSet<LocalId>;
 
 pub fn release(function: &mut Function) {
     if function.blocks.is_empty() {
         return;
     }
     settle(function);
+    place_releases(function);
+}
+
+/// The same, once `settle` has decided about what is given away.
+pub fn place_releases(function: &mut Function) {
     let result = function.result();
     let tracked: Vec<bool> = function
         .locals
@@ -93,7 +98,7 @@ pub fn release(function: &mut Function) {
 ///
 /// Once one is given away, its new owner decides, so nothing keeps it any more. Where such a path meets one that still
 /// has the value, that is kept until there, and not longer.
-fn settle(function: &mut Function) {
+pub fn settle(function: &mut Function) {
     let marks = function.blocks.iter().flat_map(|block| &block.statements);
     let given: Live = marks.filter_map(|statement| match statement {
         Statement::Give(id) => Some(*id),
@@ -158,14 +163,14 @@ fn settle(function: &mut Function) {
 }
 
 /// The variables that release something.
-struct Tracked {
+pub struct Tracked {
     /// For each variable, the ones that it needs to still have their value. For most, that is
     /// the variable itself. For something borrowed, it is what that was borrowed from.
     owners: Vec<Vec<LocalId>>,
 }
 
 impl Tracked {
-    fn new(function: &Function, tracked: Vec<bool>) -> Self {
+    pub fn new(function: &Function, tracked: Vec<bool>) -> Self {
         let owners = |id: LocalId| {
             let mut all = vec![id];
             let mut index = 0;
@@ -189,7 +194,7 @@ impl Tracked {
 }
 
 /// The variables that are live at the start of each block.
-fn liveness(function: &Function, tracked: &Tracked) -> Vec<Live> {
+pub fn liveness(function: &Function, tracked: &Tracked) -> Vec<Live> {
     let mut before: Vec<Vec<BlockId>> = vec![Vec::new(); function.blocks.len()];
     for (index, block) in function.blocks.iter().enumerate() {
         for target in block.end.targets() {

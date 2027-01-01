@@ -273,6 +273,8 @@ pub struct BodyChecker<'a> {
     open_spreads: Vec<(Span, String, String)>,
     /// The type of the result, if others only know its traits.
     hidden: Option<Ty>,
+    /// The type of the values that this function gives with `yield`.
+    yields: Option<Ty>,
     /// This is the default of a field or parameter.
     in_default: bool,
     /// Each `const` so far.
@@ -317,7 +319,7 @@ impl Places {
 
 /// Stands for a body that nobody looks at.
 pub fn nothing() -> typed::Body {
-    typed::Body { locals: Vec::new(), value: error_expr(&(0..0)), gives: Default::default(), hidden: None, fixed: Vec::new(), spreads: Vec::new(), index: None }
+    typed::Body { locals: Vec::new(), value: error_expr(&(0..0)), gives: Default::default(), hidden: None, yields: None, fixed: Vec::new(), spreads: Vec::new(), index: None }
 }
 
 pub fn check_func(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<Diagnostic>) {
@@ -397,12 +399,14 @@ fn check_written(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<Di
         });
         let value =
             Expr { kind: ExprKind::Builtin, ty: def.result.clone(), span: func.ident_span.clone() };
-        return (typed::Body { locals: locals.collect(), value, gives: Default::default(), hidden: None, fixed: Vec::new(), spreads: Vec::new(), index: None }, if is_foreign { foreign::check(env, id) } else { Vec::new() }, 0);
+        return (typed::Body { locals: locals.collect(), value, gives: Default::default(), hidden: None, yields: None, fixed: Vec::new(), spreads: Vec::new(), index: None }, if is_foreign { foreign::check(env, id) } else { Vec::new() }, 0);
     }
     let body = &func.body;
     let mut checker = BodyChecker::new(env, names, id.module, &def.generics, def.given());
-    // The first value decides, and all others have to be the same.
-    if def.hides.is_some() {
+    if func.has_yield {
+        checker.generator(def, &func.rtn);
+    } else if def.hides.is_some() {
+        // The first value decides, and all others have to be the same.
         checker.frame.result = checker.infer.fresh_any();
         checker.hidden = Some(checker.frame.result.clone());
     }
@@ -419,8 +423,10 @@ fn check_written(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<Di
     }
     let want = Want::Type(checker.frame.result.clone());
     checker.result_span = Some(func.rtn.1.clone());
+    let before = checker.errors.len();
     let value = checker.assigned(body, want);
-    checker.explain_since(0, &results(body), None, Some(Note::new(BECAUSE, func.rtn.1.clone())));
+    let because = if func.has_yield { "a `yield` gives the values of this, so there is none at the end" } else { BECAUSE };
+    checker.explain_since(before, &results(body), None, Some(Note::new(because, func.rtn.1.clone())));
     if let (Some(ty), Some(bound)) = (checker.hidden.clone(), &def.hides) {
         checker.hides(ty, bound, &func.rtn, &value, &results(body));
     }
@@ -546,6 +552,7 @@ impl<'a> BodyChecker<'a> {
     ) -> Self {
         BodyChecker {
             hidden: None,
+            yields: None,
             env,
             names,
             module,
@@ -666,7 +673,7 @@ impl<'a> BodyChecker<'a> {
                     "a `{}` has to be used, but nothing is done with this one. `let _ = ...` says that it does not matter",
                     self.env.type_(id).name
                 ),
-                (None, Some(id)) if self.env.func(id).must_use => format!(
+                (None, Some(id)) if self.env.func(id).must_use || self.env.gives_iterator(id) => format!(
                     "`{}` only gives a result, and nothing is done with that. `let _ = ...` says that it does not matter",
                     self.env.func(id).name
                 ),
@@ -773,7 +780,8 @@ impl<'a> BodyChecker<'a> {
             });
         }
         let hidden = self.hidden.as_ref().map(|ty| self.infer.resolve(ty));
-        (typed::Body { locals: self.frame.locals, value, hidden, fixed, gives: Default::default(), spreads: self.spreads, index: self.index }, self.errors)
+        let yields = self.yields.as_ref().map(|ty| self.infer.resolve(ty));
+        (typed::Body { locals: self.frame.locals, value, hidden, yields, fixed, gives: Default::default(), spreads: self.spreads, index: self.index }, self.errors)
     }
 
     fn error(&mut self, message: impl Into<String>, span: &Span) {
@@ -1828,6 +1836,40 @@ impl<'a> BodyChecker<'a> {
         self.obligations.push(Obligation { ty, bound: bound.clone(), span, asked_by, of_parts: None });
     }
 
+    /// A function with a `yield`. Its body has no value, and nobody can write the type of its result.
+    fn generator(&mut self, def: &FuncDef, written: &Spanned<ast::Type>) {
+        self.frame.result = Ty::unit();
+        let iterate = self.env.prelude_trait("Iterate");
+        let item = match &def.hides {
+            Some(Bound { ty: None, traits }) => match &traits[..] {
+                [trait_] if Some(trait_.id) == iterate => trait_.args.first().cloned(),
+                _ => None,
+            },
+            _ => None,
+        };
+        if item.is_none() && !def.result.has_error() {
+            let message = match &def.hides {
+                Some(bound) if bound.traits.iter().any(|trait_| Some(trait_.id) == iterate) => "a function with a `yield` gives an `Iterate`, and nothing else is known about that",
+                None if matches!(&def.result, Ty::Dyn(trait_) if Some(trait_.id) == iterate) => "a function with a `yield` makes an iterator of its own, which needs no `dyn`. Leave that out, and write it where the function is called, as in `f().dyn`",
+                _ => "a function with a `yield` gives one value after another, so its result has to be an iterator, such as `Iterate[i32]`",
+            };
+            self.error(message, &written.1);
+        }
+        self.yields = Some(item.unwrap_or(Ty::Error));
+        for param in &def.params {
+            let name = param.name.as_deref().unwrap_or_default();
+            if permissions::is_mut(&param.permission) || param.ty.is_changing() {
+                let message = format!("a function with a `yield` goes on after the call is over, so `{}` cannot be `mut`. Take it over with `given`, or write a type with a `next`", name);
+                self.error(message, &param.span);
+            }
+        }
+    }
+
+    /// What a `yield` or `?` in the function itself gives, if it is a generator.
+    fn yielded(&self) -> Option<Ty> {
+        self.yields.clone().filter(|_| self.outer.is_empty() && !self.frame.is_const)
+    }
+
     /// `x.dyn`, where something says which trait.
     fn dyn_(&mut self, value: &Spanned<ast::Expr>, span: &Span, hint: Option<&Ty>) -> Expr {
         let wanted = hint.map(|ty| self.infer.resolve(ty).unheld().clone());
@@ -2406,7 +2448,7 @@ impl<'a> BodyChecker<'a> {
             captures: frame.captures.into_iter().filter(is_there).map(capture).collect(),
             params: closure.params.len(),
             result,
-            body: typed::Body { locals: frame.locals, value, gives: Default::default(), hidden: None, fixed: Vec::new(), spreads: Vec::new(), index: None },
+            body: typed::Body { locals: frame.locals, value, gives: Default::default(), hidden: None, yields: None, fixed: Vec::new(), spreads: Vec::new(), index: None },
         };
         closure.find_changes();
         let changes = closure.captures.iter().any(|capture| capture.changes);
@@ -2567,7 +2609,7 @@ impl<'a> BodyChecker<'a> {
         }
         // One that always stops has no value, which is fine if that is what somebody wants to say.
         let ty = if value.ty == Ty::Never { Ty::unit() } else { value.ty.clone() };
-        let body = typed::Body { locals: frame.locals, value, gives: Default::default(), hidden: None, fixed: Vec::new(), spreads: Vec::new(), index: None };
+        let body = typed::Body { locals: frame.locals, value, gives: Default::default(), hidden: None, yields: None, fixed: Vec::new(), spreads: Vec::new(), index: None };
         Some((typed::Closure { captures: Vec::new(), params: 0, result: ty, body }, known))
     }
 
@@ -5729,6 +5771,34 @@ impl<'a> BodyChecker<'a> {
                 loop_.has_continue = true;
                 return Expr { kind: ExprKind::Continue, ty: Ty::Never, span: span.clone() };
             }
+            Statement::Yield(value) => {
+                let problem = if self.frame.is_const || self.is_constant {
+                    Some("a `yield` is for functions, and not for what the compiler computes")
+                } else if !self.outer.is_empty() {
+                    Some("a function without a name cannot give a value of the one around it, so `yield` is not possible here. Use a `for`")
+                } else {
+                    None
+                };
+                if let Some(problem) = problem {
+                    return self.failed(problem, span);
+                }
+                // Without one, somebody has said that already.
+                let Some(item) = self.yielded() else { return error_expr(span) };
+                let before = self.errors.len();
+                let found = self.assigned(value, Want::Type(item));
+                if let Some(place) = self.result_span.clone() {
+                    self.explain_since(before, &results(value), None, Some(Note::new(BECAUSE, place)));
+                }
+                if found.ty == Ty::Never {
+                    return found;
+                }
+                unit_expr(ExprKind::Yield(Box::new(found)), span)
+            }
+            Statement::Return(Some(value)) if self.yielded().is_some() => {
+                let message = "a function with a `yield` gives all of its values like that. Write `yield` for the last one too, and then `return`";
+                self.assigned(value, Want::Nothing);
+                return self.failed(message, span);
+            }
             Statement::Return(_) if self.frame.is_const => {
                 return self.failed("a `return` cannot leave a `const`, which the compiler computes before the function runs", span);
             }
@@ -5804,7 +5874,8 @@ impl<'a> BodyChecker<'a> {
     /// The error becomes the type that the function fails with, which can have fewer fields.
     fn try_(&mut self, value: &Spanned<ast::Expr>, span: &Span, hint: Option<&Ty>) -> Expr {
         // What is tried usually has the same enum as the result of the function.
-        let returned = self.frame.result.clone();
+        let generator = self.yielded();
+        let returned = generator.clone().unwrap_or_else(|| self.frame.result.clone());
         let hint = match (hint, self.infer.as_enum(&returned)) {
             (Some(hint), Some((id, _))) if Some(id) == self.env.prelude_type("Option") => {
                 Some(Ty::Named(id, vec![hint.clone()]))
@@ -5838,10 +5909,21 @@ impl<'a> BodyChecker<'a> {
             let unknown = args.iter().map(|_| self.infer.fresh_any()).collect();
             self.infer.unify(&returned, &Ty::Named(id, unknown));
         }
-        let target = self.infer.as_enum(&returned).filter(|(other, _)| *other == id);
+        let target = match generator {
+            // Without a value, it is done, whatever it gives.
+            Some(_) if !is_result => Some((id, Vec::new())),
+            _ => self.infer.as_enum(&returned).filter(|(other, _)| *other == id),
+        };
         let Some((_, target)) = target else {
             if returned.has_error() {
                 return error_expr(span);
+            }
+            if generator.is_some() {
+                let message = format!(
+                    "`?` gives the error as the last value of this iterator, but its values are {}. Use `.ok()?` to end without the error, or give a `Result`",
+                    self.described(&returned)
+                );
+                return self.failed(message, span);
             }
             let other = self.infer.as_enum(&returned).map(|(other, _)| other);
             let mut message = match is_result {
@@ -5867,6 +5949,7 @@ impl<'a> BodyChecker<'a> {
 
         self.take_apart(value, id, &args, args[0].clone(), &mut |checker, value| match value {
             Ok(value) => value,
+            Err(None) if generator.is_some() => Expr { kind: ExprKind::Return(None), ty: Ty::Never, span: span.clone() },
             Err(error) => {
                 let (name, values) = match error {
                     Some(error) => ("Err", vec![checker.fit(error, &target[1])]),
@@ -5875,6 +5958,11 @@ impl<'a> BodyChecker<'a> {
                 let failure = checker.variant(id, name, values, &target, span);
                 let failure = checker.name_literal(failure, Some(&returned));
                 let failure = checker.fit(failure, &returned);
+                if generator.is_some() {
+                    let last = unit_expr(ExprKind::Yield(Box::new(failure)), span);
+                    let done = Expr { kind: ExprKind::Return(None), ty: Ty::Never, span: span.clone() };
+                    return Expr { kind: ExprKind::Block(vec![last, done]), ty: Ty::Never, span: span.clone() };
+                }
                 Expr { kind: ExprKind::Return(Some(Box::new(failure))), ty: Ty::Never, span: span.clone() }
             }
         })
@@ -6410,7 +6498,7 @@ let method = &self.env.trait_(trait_).members[0].name;
             return self.failed("the type must be known before a loop. Add a type annotation", &place);
         };
         let ty = value.ty.clone();
-        let body = typed::Body { locals: frame.locals, value, gives: Default::default(), hidden: None, fixed: Vec::new(), spreads: Vec::new(), index: None };
+        let body = typed::Body { locals: frame.locals, value, gives: Default::default(), hidden: None, yields: None, fixed: Vec::new(), spreads: Vec::new(), index: None };
         let list = typed::Closure { captures: Vec::new(), params: 0, result: ty, body };
         let mut needed = Items::new();
         known.iter().for_each(|(_, known)| needed_items(known, &mut needed));

@@ -4583,6 +4583,71 @@ fn a_dyn_is_any_type_with_a_trait() {
 }
 
 #[test]
+fn generators() {
+    let with = |code: &str| format!("def type Tree without copy = {{n: i32, kids: Vec[Tree]}}\n{}", code);
+    for source in [
+        "def f(n: i32) -> Iterate[i32] =\n    let i = 0\n    while i < n:\n        yield i\n        i += 1\ndef g() -> Vec[i32] =\n    for x in f(3): print(x)\n    collect(f(3).map(fn(x) => x + 1))",
+        "def f(b: bool) -> Iterate[f64] =\n    if b: return\n    yield 1\n    yield if b: 2.5 else: 3",
+        "def f(t: Tree) -> Iterate[i32] = match t.n:\n    | 0 => ()\n    | n => yield n",
+        // The values can borrow from what was lent to the function.
+        "def f(t: Tree) -> Iterate[ref Tree] =\n    let next = [t.ref]\n    while let Some(t) = next.mut.pop():\n        for kid in t.kids: next.mut.push(kid)\n        yield t",
+        "def Tree.each(self: Tree) -> Iterate[ref Tree] = for x in self.kids: yield x",
+        "def f(v: given Vec[Tree]) -> Iterate[Tree] = for x in v.give: yield x.give",
+        "def f(v: Vec[T]) -> Iterate[T] for T: type = for x in v: yield x.share",
+        "def f(it: given Iterate[String]) -> Iterate[String] = for x in it.give: yield x + \"!\"",
+        // Its own variables can be borrowed while it waits.
+        "def f() -> Iterate[i32] =\n    let v = [1]\n    for x in v: yield x\n    let it = v.items()\n    while let Some(x) = it.mut.next(): yield x",
+        // Changes are fine, if nothing needs them after the `yield`.
+        "def f() -> Iterate[i32] =\n    let v = [[1]]\n    let w = v[0].mut\n    w.mut.push(1)\n    yield 1\n    for x in v.mut: x.mut.push(2)\n    yield v[0][0]",
+        "def f() -> Iterate[i32] =\n    let n = 0\n    [1].each(fn(x) => n += x)\n    yield n",
+        "def f(a: Option[i32], r: Result[i32, String]) -> Iterate[Result[i32, String]] =\n    yield Ok(a? + r?)\n    yield r.share",
+        "def f(a: Option[i32]) -> Iterate[i32] =\n    let x = a?\n    yield x\n    const for x in (1, 2): yield x",
+        // A `?` in there leaves the other function.
+        "def f(v: Vec[Option[i32]]) -> Iterate[Option[i32]] =\n    for x in v.map(fn(x) => Some(x? + 1)): yield x",
+        "def f(t: Tree) -> Iterate[i32] =\n    yield t.n\n    for kid in t.kids:\n        let inner: dyn Iterate[i32] = f(kid).dyn\n        for x in inner.give: yield x",
+        "def f() -> Iterate[i32] = yield 1\ndef g() -> () =\n    let _ = f()",
+    ] {
+        accepts(&with(source));
+    }
+    for (source, message) in [
+        ("def f() -> i32 = yield 1", "its result has to be an iterator"),
+        ("def f() -> dyn Iterate[i32] = yield 1", "Leave that out, and write it where the function is called"),
+        ("def f() -> Iterate[i32] & {n: i32} = yield 1", "nothing else is known about that"),
+        ("def test \"a\" = yield 1", "its result has to be an iterator"),
+        ("def f() -> Iterate[i32] = yield \"a\"", "expected `i32`, found `String`"),
+        ("def f() -> Iterate[i32] =\n    yield 1\n    2", "expected no value, found an integer"),
+        ("def f() -> Iterate[i32] =\n    yield 1\n    return 2", "Write `yield` for the last one too"),
+        ("def f(v: Vec[i32]) -> Iterate[i32] =\n    v.each(fn(x) => yield x)\n    yield 1", "a function without a name cannot give a value of the one around it"),
+        ("def x: i32 = const: yield 1", "not for what the compiler computes"),
+        ("def f() -> Iterate[i32] =\n    yield const:\n        yield 1\n        2", "not for what the compiler computes"),
+        // It goes on when the caller has its variables back, and can be somewhere else then.
+        ("def f(v: mut Vec[i32]) -> Iterate[i32] = yield 1", "`v` cannot be `mut`"),
+        ("def f(g: mut () -> ()) -> Iterate[i32] = yield 1", "`g` cannot be `mut`"),
+        ("def f() -> Iterate[i32] =\n    let v = [1]\n    for x in v.mut:\n        yield x\n        x += 1", "cannot keep a way to change `v`"),
+        ("def f() -> Iterate[i32] =\n    let v = [[1]]\n    let w = v[0].mut\n    yield 1\n    w.mut.push(1)", "cannot keep a way to change `v[...]`"),
+        ("def f() -> Iterate[i32] =\n    let o = Some([1])\n    match o.mut:\n        | Some(v) =>\n            yield 1\n            v.mut.push(1)\n        | None => ()", "cannot keep a way to change `o`"),
+        ("def f() -> Iterate[i32] =\n    let n = 0\n    let g = fn() => n += 1\n    yield 1\n    g()", "cannot keep a way to change `n`"),
+        ("def f() -> Iterate[i32] =\n    let v = [1]\n    let w = v.ref\n    yield 1\n    v.mut.push(2)\n    print(w)", "`v` cannot be changed while it is borrowed"),
+        // What it gives is used when its own variables may be gone.
+        ("def f() -> Iterate[ref Vec[i32]] =\n    let v = [[1]]\n    for x in v: yield x", "this borrows from `v`"),
+        ("def f(v: given Vec[Tree]) -> Iterate[ref Tree] = for x in v: yield x", "this borrows from `v`"),
+        ("def f(v: Vec[Tree]) -> Iterate[Tree] = for x in v: yield x", "`x` is only borrowed here"),
+        ("def f() -> Iterate[Vec[i32]] =\n    let v = [1]\n    yield v", "`v` gets a new owner here"),
+        ("def f() -> Iterate[Vec[i32]] =\n    let v = [1]\n    while true: yield v.give", "`v` is used after it was moved"),
+        ("def f(v: Vec[i32]) -> Iterate[i32] = for x in v: yield x\ndef g() -> () =\n    let v = [1]\n    let it = f(v)\n    v.mut.push(1)\n    print(it.give.count())", "`v` cannot be changed while it is borrowed"),
+        ("def f(r: Result[i32, String]) -> Iterate[i32] = yield r?", "gives the error as the last value of this iterator, but its values are `i32`"),
+        ("def f(r: Result[i32, String]) -> Iterate[Result[i32, i32]] = yield Ok(r?)", "this fails with `String`"),
+        ("def f(n: i32) -> Iterate[i32] = for x in f(n - 1): yield x", "would contain itself"),
+        ("def f() -> Iterate[i32] = for x in g(): yield x\ndef g() -> Iterate[i32] = f().map(fn(x) => x)", "the type that `f` gives would contain itself"),
+        ("def f() -> Iterate[i32] = yield 1\ndef g() -> () = f()", "`f` only gives a result, and nothing is done with that"),
+        // The same for every function that gives an iterator.
+        ("def f() -> Iterate[i32] = range(0, 1)\ndef g() -> () = f()", "`f` only gives a result, and nothing is done with that"),
+    ] {
+        rejects(&with(source), message);
+    }
+}
+
+#[test]
 fn a_result_can_hide_its_type() {
     let with = |code: &str| format!("def trait Show for T: type = {{show: (T) -> String}}\ndef trait Grow for T: Show = {{grow: (mut T) -> ()}}\ndef type A = {{n: i32}}\ndef type B without copy = {{v: Vec[i32]}}\ndef (Show & A).show(self: A) -> String = \"\"\ndef (Show & B).show(self: B) -> String = \"\"\ndef (Grow & A).grow(self: mut A) -> () = self.n += 1\n{}", code);
     for source in [

@@ -583,6 +583,11 @@ impl<'a> Checker<'a> {
                 self.state.unreachable = true;
                 Mode::Owned
             }
+            // The function goes on, so nothing moves by itself.
+            ExprKind::Yield(value) => {
+                self.own(value);
+                Mode::Owned
+            }
             ExprKind::If(condition, then, otherwise) => {
                 self.expr(condition, Need::Read);
                 let need = if expr.ty.is_unit() { Need::Read } else { need };

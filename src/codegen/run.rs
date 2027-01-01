@@ -1222,7 +1222,7 @@ impl<'w, 'a> Machine<'w, 'a> {
         let program = self.writer.program;
         let is_known = match instance {
             Instance::Const(id) => program.known_const(*id).is_some(),
-            Instance::Func(id, _) => program.known_func(*id).is_some(),
+            Instance::Func(id, _) | Instance::Next(id, _) => program.known_func(*id).is_some(),
             _ => true,
         };
         if !is_known {
@@ -1236,13 +1236,13 @@ impl<'w, 'a> Machine<'w, 'a> {
             false => Failure::Stops(message, None),
         })?;
         let home = match instance {
-            Instance::Func(..) | Instance::Const(_) | Instance::Closure(..) => Some(self.writer.home(instance)),
+            Instance::Func(..) | Instance::Next(..) | Instance::Const(_) | Instance::Closure(..) => Some(self.writer.home(instance)),
             _ => None,
         };
         self.read.extend(home);
         // Like in `checker::hidden`. The functions inside of a constant belong to it, and everybody sees that.
         let is_hidden = match instance {
-            Instance::Func(_, args) => args.is_empty(),
+            Instance::Func(_, args) | Instance::Next(_, args) => args.is_empty(),
             Instance::Closure(id, args) => args.is_empty() && matches!(id.definition, Definition::Func(_)),
             _ => false,
         };

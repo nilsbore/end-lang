@@ -21,11 +21,19 @@ pub fn verify(checked: &Checked) {
             let params = body.locals.iter().zip(&def.params);
             assert!(body.locals.len() >= def.params.len());
             params.for_each(|(local, param)| assert_eq!(local.ty, param.ty));
-            Verifier::run(env, &def.generics, &body.hidden.clone().unwrap_or_else(|| def.given()), body);
+            Verifier::run(env, &def.generics, &end_of(def, body), body);
         }
         for (def, body) in env.modules[module].consts.iter().zip(&bodies.consts) {
             Verifier::run(env, &[], &def.ty, body);
         }
+    }
+}
+
+/// What the body of a function gives at its end.
+fn end_of(def: &FuncDef, body: &Body) -> Ty {
+    match &body.yields {
+        Some(_) => Ty::unit(),
+        None => body.hidden.clone().unwrap_or_else(|| def.given()),
     }
 }
 
@@ -34,6 +42,7 @@ struct Verifier<'a> {
     infer: Infer<'a>,
     locals: &'a [Local],
     result: &'a Ty,
+    yields: Option<&'a Ty>,
     /// The types of the loops around this that a `break` can leave.
     loops: Vec<Ty>,
 }
@@ -41,7 +50,7 @@ struct Verifier<'a> {
 impl<'a> Verifier<'a> {
     fn run(env: &'a Env, generics: &'a [GenericParam], result: &'a Ty, body: &'a Body) {
         let infer = Infer::new(env, generics);
-        let mut verifier = Verifier { env, infer, locals: &body.locals, result, loops: Vec::new() };
+        let mut verifier = Verifier { env, infer, locals: &body.locals, result, yields: body.yields.as_ref(), loops: Vec::new() };
         body.locals.iter().for_each(|local| verifier.known(&local.ty));
         verifier.expr(&body.value);
         verifier.gives(&body.value, result);
@@ -273,6 +282,12 @@ impl<'a> Verifier<'a> {
                     }
                     None => self.equal(&Ty::unit(), result),
                 }
+            }
+            ExprKind::Yield(value) => {
+                let item = self.yields.expect("only generators have a `yield`");
+                self.expr(value);
+                self.gives(value, item);
+                assert!(ty.is_unit());
             }
             ExprKind::If(condition, then, otherwise) => {
                 self.expr(condition);

@@ -82,6 +82,8 @@ enum Event {
     Assigned(LocalId, Span),
     /// The same for a part of a `match`, which a call without a result changes. It can still have done something else.
     Changed(LocalId, Span),
+    /// A generator stops here, and can be moved until it goes on. So it cannot remember where something is that it changes.
+    Pause(Span),
     /// The variable's loans leave the function.
     Escape(LocalId, Leaving, Span),
 }
@@ -662,6 +664,16 @@ impl<'a> Builder<'a> {
                     self.leave(sources, &last(&value).span);
                 }
                 self.ends.clear();
+                Vec::new()
+            }
+            ExprKind::Yield(value) => {
+                let sources = self.value(value);
+                if self.env.is_borrowing(&value.ty) {
+                    if let Some(id) = self.hold(sources) {
+                        self.add(Event::Escape(id, Leaving::Result(None, None), last(value).span.clone()));
+                    }
+                }
+                self.add_if_reached(Event::Pause(span.clone()));
                 Vec::new()
             }
             ExprKind::If(condition, then, otherwise) => {
@@ -1363,6 +1375,13 @@ impl<'a> Solver<'a> {
                     let outside = loans.clone().find(|loan| !self.may_leave(loan, leaving));
                     outside.map(|loan| self.explain_leaving(loan, leaving, span))
                 }
+                Event::Pause(span) => {
+                    let loans = &self.loans;
+                    let used = held.iter().filter(|(holder, _)| live[id].contains(holder));
+                    let mut used = used.flat_map(|(holder, held)| held.iter().map(move |held| (*holder, &loans[held.loan])));
+                    let found = used.find(|(_, loan)| loan.is_mut);
+                    found.map(|(holder, loan)| self.explain_pause(id, holder, loan, span))
+                }
                 // Something is stored in what belongs to the caller, through another variable or a call. Without one, there is an `Escape`.
                 Event::Extend(holder, sources, span) => {
                     let belongs_to_caller = |id: &LocalId| self.locals.get(*id).map_or(false, |local| local.is_param && local.holding == Holding::Pointer);
@@ -1580,7 +1599,7 @@ impl<'a> Solver<'a> {
             sources.iter().filter_map(held).collect()
         };
         let mut found = match event {
-            Event::Join | Event::Access(..) | Event::Assigned(..) | Event::Changed(..) => Vec::new(),
+            Event::Join | Event::Pause(_) | Event::Access(..) | Event::Assigned(..) | Event::Changed(..) => Vec::new(),
             Event::Use(id, _) | Event::Escape(id, ..) | Event::Capture(id) => vec![(*id, false)],
             Event::Define(id, from) => [vec![(*id, true)], sources(from)].concat(),
             Event::Extend(id, from, _) | Event::Keep(id, from) => [vec![(*id, false)], sources(from)].concat(),
@@ -1737,6 +1756,16 @@ impl<'a> Solver<'a> {
             error = error.with_note("and used later here", later);
         }
         error
+    }
+
+    fn explain_pause(&self, node: NodeId, holder: LocalId, loan: &Loan, span: &Span) -> Diagnostic {
+        let path = self.show(&loan.path);
+        let message = format!("the function goes on later from this `yield`, and until then, it cannot keep a way to change `{}`. Get it again after the `yield`, such as with `v[i]`", path);
+        let error = Diagnostic::new(message, span.clone()).with_note("the `mut` is from here", loan.span.clone());
+        match self.next_use(node, holder).filter(|later| *later != loan.span) {
+            Some(later) => error.with_note("and used later here", later),
+            None => error,
+        }
     }
 
     fn next_use(&self, node: NodeId, holder: LocalId) -> Option<Span> {

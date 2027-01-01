@@ -631,7 +631,7 @@ Not chosen:
   would run in another one. `tree.each(fn(x) => ...)` does the same, and shows it
 - `mut` inside of types, as in Rust, where an iterator can give an `Option[mut T]`. It needs trusted code to know that elements are
   different ones, and does not fit with `.share` for every type: sharing a `mut i32` would give two ways to change the same number
-- Generators with `yield`. The nicest to write, and the most work
+- Generators with `yield`, at that time. They are for other things than places, see Generators below
 - Turning a collection into an iterator without a word, where a function asks for one
 
 Gaps:
@@ -1647,6 +1647,69 @@ In all three, whoever gets the value only knows what is written there.
 - A value is made first, and then moved into its box, like all others on the heap. With `--release`, LLVM writes the fields of a small one right into the box. One with a large `Array` is copied, which could be avoided if functions could write their result there
 - Later, if somebody needs it: results of methods of a trait, which would be a type that each implementation has, hidden types inside of others, as in `Option[Show]`, and functions with any number of arguments
 - Each step has tests of what is accepted and rejected, programs that valgrind and the interpreter run, random programs for 2 and 3, and for 3 also a case in `tests/changes`, where the hidden type changes
+
+#### Generators
+
+Designed on 2027-01-01, with the user. Results such as `-> Iterate[T]` have solved the hardest part: the type of a generator is the variables that it still needs at each `yield`, and nobody can write that down. Now nobody has to.
+
+```python
+def sums(v: Vec[i32]) -> Iterate[i32] =
+    let sum = 0
+    for x in v:
+        sum += x
+        yield sum
+
+for s in sums([1, 2, 3]): print(s)
+sums(list).filter(fn(x) => x > 2).take(3)
+```
+
+**What it means**
+
+- A function with a `yield` gives an `Iterate[T]`, and nothing else. A call only stores the arguments. The body starts when somebody asks for the first value, stops after each `yield`, and is done at its end or a `return`. After that, there is only `None`
+- So it is an iterator like all others: it moves, has `map` and so on, and a loop over one in a variable says `.give`. A `.share` goes on independently from the same place
+- **`yield` is enough,** without a word in front of the function or a block like `gen: ...`. The signature says all that a caller has to know. What is different is that mistakes in the arguments are only found at the first value. A function that wants to fail before that gives a `Result`, and has to name the type in it
+- **`x?` gives the error as the last value,** if the values are a `Result`, and is an error of the compiler otherwise. Without a value in an `Option`, the generator is done. What goes on after an error, like `walk` of `std.files`, says `yield Err(e)`
+- `yield` is a statement and gives nothing back. It is a reserved word
+- Whoever calls a function that gives an `Iterate` has to do something with it, also if it is no generator. Nothing would happen otherwise
+
+**What is refused**
+
+- `mut` parameters, since the call is over when the body runs
+- A way to change something, such as `let w = v[0].mut`, a loop over `v.mut`, or a function that changes a variable, if it is still used after a `yield`. The generator can be moved until it goes on, and everything in it is somewhere else then. To change elements, go through positions
+- Borrowing over a `yield` is fine. In a compiled program, a `ref` that is stored is an owner, and no address of a variable. So nothing like `Pin` of Rust is needed
+- Values that borrow from the generator's own variables, or a `given` parameter. That is the rule for results, and what `next` of `Iterate` promises
+- A generator that contains itself. The one inside goes on the heap: `let inner: dyn Iterate[i32] = walk(kid).dyn`
+
+**How it is compiled**
+
+- A pass over the graph of `ir.rs` cuts the function at each `yield` into an ordinary `next(self: mut State)`. So the last form, its checker, the proof, the interpreter and `emit.rs` stay as they are
+- The state is a value on the stack, a tuple: a number for where to go on, and a slot for each variable that is still needed after some `yield`. A slot is an `Option`, as the caller can release the state at any time. Only numbers, `bool` and `char` always have some value
+- The checker of the last form forgets the case of an `Option` when somebody changes it, or the function returns. So `next` looks at it again after that, which LLVM leaves out where it is clear. In return, there is no new rule, and nothing to prove again
+- What is only borrowed becomes another owner if it has to stay until after a `yield`. Nothing changes it in the meantime, so nobody can tell
+- Nothing can be moved out of a slot without leaving a hole. So a value that is given away has two owners for a moment
+- **Variables stay in the state while `next` runs,** and are not moved out and back. Measured with states written by hand, with `--release`:
+
+| | State machine | For comparison |
+|---|---|---|
+| only numbers, moved out and back | 295 ms | loop 285 ms, `filter` and `map` 1040 ms |
+| a `Vec` and a `ref` to another one, moved out and back | 400 ms | loop 43 ms |
+| the same, where they are, with an `Option` for each | 108 ms | |
+| the same, without an `Option` | 81 ms | |
+
+What the compiler makes is as fast: 306 ms for the numbers, and 85 ms for the lists
+
+- A `.share` of a record or `Array` in the state copies its bytes, as everywhere. So does borrowing one as a parameter
+- If a generator is released early, it releases what is in its slots, the last variable first, because of a `Cleanup`
+- Later: variables that are never needed at the same time could have the same place
+
+**They do not replace `Collection`.** That can go back to an element and change it. A tree with 350,000 nodes, in ms: a function that calls itself 2, an iterator with a stack of its own 4, `Collection` with paths 20, and a generator that calls itself through `dyn` 30, as it has one
+allocation for each node, and each value goes up through all levels. With a list in a variable, a generator is as fast as the iterator, and needs no type.
+
+- [x] 1. Syntax, types, borrowing, and everything that is refused
+- [x] 2. Compile them. `tests/run/generators.end` and `generator_owners.end` have most of what there is, and every other function of the random programs is one now. The checker in Lean accepts them too
+- [ ] `endless_results` looks at all variables of a generator, and not only at those that are kept. So `let inner = walk(kid)` is an error, also if only `inner.give.dyn` is there after the next `yield`
+- Left out for now (2027-01-01, decided with the user): writing some of the library with them, such as `walk` of `std.files`. Most of these give a `Result` around the iterator, so that would need hidden types inside of others first, as in `-> Result[Iterate[T], E]`
+- Later, if somebody needs it: methods of a trait that give an `Iterate`, such as `taken` of `CollectionGive`, where each implementation has a type of its own. Then a loop over a tree could be a generator too. Also all values of another generator without going through each level, as C++ has it
 
 #### Functions that change what they capture
 

@@ -171,12 +171,29 @@ impl<'a> Program<'a> {
                 return Some(Ty::Error);
             }
             let args: Vec<Ty> = args.iter().map(|ty| self.shown(ty, depth + 1)).collect();
+            // What a generator gives stays like that, and only `slots` knows what is in it.
+            let is_generator = |body: &crate::checker::typed::Body| body.yields.is_some();
             let found = self.modules[id.module].hidden[id.index].get_or_init(|| match self.bodies {
-                Bodies::Checked(checked) => checked.modules[id.module].funcs[id.index].hidden.clone(),
-                Bodies::Early(definitions) => definitions.early_body(self.env, *id)?.hidden,
+                Bodies::Checked(checked) => match &checked.modules[id.module].funcs[id.index] {
+                    body if is_generator(body) => Some(Ty::Hidden(*id, Vec::new())),
+                    body => body.hidden.clone(),
+                },
+                Bodies::Early(definitions) => match definitions.early_body(self.env, *id)? {
+                    body if is_generator(&body) => Some(Ty::Hidden(*id, Vec::new())),
+                    body => body.hidden,
+                },
             });
+            if matches!(found, Some(Ty::Hidden(other, _)) if other == id) {
+                return Some(Ty::Hidden(*id, args));
+            }
             Some(found.as_ref().map_or(Ty::Error, |found| self.shown(&found.subst(&args), depth + 1)))
         })
+    }
+
+    /// The types in the state of a generator, with these type arguments. Nothing if it cannot be checked yet.
+    fn slots(&self, id: FuncId, args: &[Ty]) -> Option<Vec<Ty>> {
+        let generator = self.known_func(id)?.generator.as_ref().expect("nothing else has a type like that");
+        Some(generator.slots.iter().map(|ty| self.known(ty, args)).collect())
     }
 
     /// For something that is written once for all tuples or records: the shape of the one in these arguments, and the arguments of the function for that shape.

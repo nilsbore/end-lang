@@ -661,6 +661,7 @@ impl Builder<'_, '_> {
                     End::IsCase(at, found.collect(), *yes, *no)
                 }
             }
+            ir::End::Yield(_) => unreachable!("`generator.rs` has split it"),
             ir::End::Return => End::Return,
             ir::End::Unreachable => End::Unreachable,
         };
@@ -808,7 +809,14 @@ impl Builder<'_, '_> {
                 let ty = self.known(ty);
                 let args = trait_.args.iter().map(|ty| self.known(ty)).collect();
                 let trait_ = TraitRef { id: trait_.id, args };
-                match Infer::erased(env).implementation(&ty, &trait_) {
+                let found = Infer::erased(env).implementation(&ty, &trait_);
+                if let (Ok(Implementation::Bound(_)), Ty::Hidden(id, args)) = (&found, &ty) {
+                    // All that is known about it is that it is an `Iterate`.
+                    let instance = Instance::Next(*id, args.clone());
+                    let signature = self.module.signature(&instance);
+                    return Ok((Callee::Func(self.reference(instance)?, false), signature));
+                }
+                match found {
                     Ok(Implementation::Bound(args)) => {
                         let Ty::Dyn(own) = &ty else { unreachable!("{:?} is known", ty) };
                         let wanted = (TraitRef { id: trait_.id, args }, *member);

@@ -53,6 +53,8 @@ pub enum Instance {
     Func(FuncId, Vec<Ty>),
     /// The function as a value. All parameters are borrowed, because the type does not tell.
     Borrowing(FuncId, Vec<Ty>),
+    /// The `next` of what a function with a `yield` gives.
+    Next(FuncId, Vec<Ty>),
     /// A function without a name.
     Closure(ClosureId, Vec<Ty>),
     Const(ConstId),
@@ -117,6 +119,8 @@ impl ClosureId {
     }
 
     fn inside<'a>(&self, whole: &'a ir::Function) -> &'a ir::Function {
+        // Those of a generator are in its `next`.
+        let whole = whole.generator.as_ref().map_or(whole, |generator| &generator.next);
         self.path.iter().fold(whole, |graph, index| &graph.closures[*index])
     }
 }
@@ -181,7 +185,11 @@ pub fn module<'a>(program: &'a Program<'a>, module: usize, start: Option<Start>)
     let interface = &program.env.modules[module];
     for (index, def) in interface.funcs.iter().enumerate() {
         if def.generics.is_empty() && (!def.is_test || program.has_tests) {
-            writer.request(Instance::Func(FuncId { module, index }, Vec::new()));
+            let id = FuncId { module, index };
+            writer.request(Instance::Func(id, Vec::new()));
+            if program.func(id).generator.is_some() {
+                writer.request(Instance::Next(id, Vec::new()));
+            }
         }
     }
     // First, because it can need another function.
@@ -205,7 +213,7 @@ impl ModuleWriter<'_> {
                         let id = writer.endless.take().expect("that was asked");
                         (id.module, env.type_(id).span.clone())
                     }
-                    Instance::Func(id, _) | Instance::Borrowing(id, _) => {
+                    Instance::Func(id, _) | Instance::Borrowing(id, _) | Instance::Next(id, _) => {
                         (id.module, env.func(*id).span.clone())
                     }
                     Instance::Const(id) => (id.module, env.const_(*id).span.clone()),
@@ -265,7 +273,7 @@ impl<'a> ModuleWriter<'a> {
         ModuleWriter {
             program,
             module,
-            layouts: Layouts::new(program.env),
+            layouts: Layouts::new(program),
             interned: Interned::default(),
             endless: None,
             shown: program.shows_functions.then(String::new),
@@ -307,6 +315,7 @@ impl<'a> ModuleWriter<'a> {
             Instance::Borrowing(id, args) => {
                 format!("borrowing {}", self.symbol(&Instance::Func(*id, args.clone())))
             }
+            Instance::Next(id, args) => format!("next {}", self.symbol(&Instance::Func(*id, args.clone()))),
             Instance::Closure(id, args) => {
                 let definition = match id.definition {
                     // With the tuple or record again, whose names belong to the symbol.
@@ -395,6 +404,13 @@ impl<'a> ModuleWriter<'a> {
                 signature.is_placed = false;
                 signature
             }
+            Instance::Next(id, args) => {
+                let graph = self.program.func(*id);
+                let next = &graph.generator.as_ref().expect("it is a generator").next;
+                let result = self.program.known(&next.locals[next.result()].ty, args);
+                let state = Ty::Hidden(*id, args.clone());
+                Signature { params: vec![(state, Passing::Mut)], lent: vec![false], result, gives_mut: false, is_value: false, is_placed: false }
+            }
             Instance::Closure(id, args) => {
                 let whole = id.whole(self.program);
                 let graph = id.inside(&whole);
@@ -471,7 +487,7 @@ impl<'a> ModuleWriter<'a> {
         let name = self.symbol(&instance);
         let symbol = quote(&name);
         let (types, home): (&[Ty], usize) = match &instance {
-            Instance::Func(id, args) | Instance::Borrowing(id, args) => (args, id.module),
+            Instance::Func(id, args) | Instance::Borrowing(id, args) | Instance::Next(id, args) => (args, id.module),
             Instance::Const(id) => (&[], if self.program.is_inlined(*id) { self.module } else { CONSTANTS }),
             Instance::Closure(id, args) => (args, if let Definition::Const(_) = id.definition { CONSTANTS } else { id.module() }),
             Instance::Dyn(_, types) => (types, self.module),
@@ -485,7 +501,7 @@ impl<'a> ModuleWriter<'a> {
         };
         if types.iter().map(size).sum::<usize>() > MAX_TYPE_SIZE {
             let what = match &instance {
-                Instance::Func(id, _) | Instance::Borrowing(id, _) => {
+                Instance::Func(id, _) | Instance::Borrowing(id, _) | Instance::Next(id, _) => {
                     format!("this needs versions of `{}` for infinitely many types", env.func(*id).name)
                 }
                 Instance::Closure(..) => "this needs versions of a function for infinitely many types".to_string(),
@@ -690,6 +706,11 @@ impl<'a> ModuleWriter<'a> {
                 self.define("internal ", &name, &symbol, &signature, code)?;
                 self.constant(&symbol, &signature.result, "")
             }
+            Instance::Next(_, args) => {
+                let signature = self.signature(instance);
+                let code = self.compile(instance, &symbol, &signature)?;
+                self.define(if args.is_empty() { "" } else { "linkonce_odr " }, &symbol, &symbol, &signature, code)
+            }
             Instance::Closure(_, args) => {
                 let signature = self.signature(instance);
                 let code = self.compile(instance, &symbol, &signature)?;
@@ -734,6 +755,10 @@ impl<'a> ModuleWriter<'a> {
                 own = flat.unwrap_or_else(|| args.clone());
                 found = program.graph(*id, shape.as_ref());
                 (&found, Some(whole(Definition::Func(*id), shape)), &own)
+            }
+            Instance::Next(id, args) => {
+                let graph = program.func(*id).generator.as_ref().expect("it is a generator");
+                (&graph.next, Some(whole(Definition::Func(*id), None)), args)
             }
             Instance::Const(id) => (program.const_(*id), Some(whole(Definition::Const(*id), None)), &[]),
             Instance::Closure(id, args) => {
@@ -820,7 +845,7 @@ impl<'a> ModuleWriter<'a> {
         let env = self.program.env;
         let constant = |id: &ConstId| env.const_(*id).nameless.unwrap_or(id.module);
         match instance {
-            Instance::Func(id, _) | Instance::Borrowing(id, _) => env.written(*id).module,
+            Instance::Func(id, _) | Instance::Borrowing(id, _) | Instance::Next(id, _) => env.written(*id).module,
             Instance::Const(id) => constant(id),
             Instance::Closure(id, _) => match id.definition {
                 Definition::Func(id) => env.written(id).module,

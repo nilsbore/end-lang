@@ -938,6 +938,12 @@ impl Env {
         self.finds_cleanup(ty, false, &mut BTreeSet::new())
     }
 
+    /// If all that is known about the result of a function is that it is an iterator. Nobody would call one for anything else.
+    pub fn gives_iterator(&self, id: FuncId) -> bool {
+        let iterate = self.prelude_trait("Iterate");
+        self.func(id).hides.iter().flat_map(|bound| &bound.traits).any(|trait_| Some(trait_.id) == iterate)
+    }
+
     /// Whether variables of this type keep their values until the end of their block. Besides those with a `Cleanup`, these are the ones
     /// with a `Mutex`, because a `Weak` tells when that is gone. Nothing is lost if such a value is released early, so there are no
     /// errors about it as for a `Cleanup`.
@@ -1195,7 +1201,11 @@ impl Env {
             Ty::Func(params, result) => format!("({})->{}", list(params), self.symbol(result)),
             Ty::Named(id, args) => named(id, args),
             Ty::Held(Hold::MutParam, ty) => format!("mut {}", self.symbol(ty)),
-            Ty::Hidden(..) => unreachable!("it was looked up: {:?}", ty),
+            // Only what a function with a `yield` gives has no other name.
+            Ty::Hidden(id, args) => {
+                let name = format!("{}.{}^state", self.modules[id.module].path, self.full_name(*id));
+                if args.is_empty() { name } else { format!("{}[{}]", name, list(args)) }
+            }
             Ty::Dyn(trait_) => {
                 let name = format!("dyn {}.{}", self.modules[trait_.id.module].path, self.trait_(trait_.id).name);
                 if trait_.args.is_empty() { name } else { format!("{}[{}]", name, list(&trait_.args)) }

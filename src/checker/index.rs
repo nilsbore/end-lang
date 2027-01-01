@@ -248,7 +248,7 @@ pub fn in_scope(env: &Env, module: usize, is_type: bool) -> Vec<Suggestion> {
                 found.push(Suggestion { name: name.clone(), kind: Kind::Variant, detail });
             }
         }
-        let keywords = ["let", "if", "elif", "else", "match", "for", "while", "return", "break", "continue", "fn", "const", "true", "false", "and", "or", "not"];
+        let keywords = ["let", "if", "elif", "else", "match", "for", "while", "return", "break", "continue", "yield", "fn", "const", "true", "false", "and", "or", "not"];
         found.extend(keywords.map(|name| Suggestion { name: name.to_string(), kind: Kind::Keyword, detail: String::new() }));
     }
     found

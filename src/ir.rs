@@ -20,6 +20,8 @@ pub struct Function {
     pub captures: Vec<LocalId>,
     /// The functions without a name inside this one.
     pub closures: Vec<Function>,
+    /// For a function with a `yield`. Then it has those of its body.
+    pub generator: Option<Box<crate::generator::Generator>>,
 }
 
 #[derive(Debug, Clone)]
@@ -194,6 +196,8 @@ pub enum End {
     /// Whether an `A | B` is of this type, which can be one itself.
     IsType(Place, Ty, BlockId, BlockId),
     Return,
+    /// A generator gives its result, and goes on in this block the next time. Only until `generator.rs` has split it.
+    Yield(BlockId),
     /// Control never gets here.
     #[default]
     Unreachable,
@@ -243,6 +247,35 @@ impl Value {
         }
     }
 
+    /// The same, to change them.
+    pub fn parts_mut(&mut self) -> (Vec<&mut Operand>, Vec<&mut Place>) {
+        fn add<'a>(operands: &mut Vec<&'a mut Operand>, changed: &mut Vec<&'a mut Place>, args: &'a mut [Argument]) {
+            for arg in args {
+                match arg {
+                    Argument::Value(operand) => operands.push(operand),
+                    Argument::Mut(place) => changed.push(place),
+                }
+            }
+        }
+        let (mut operands, mut changed) = (Vec::new(), Vec::new());
+        match self {
+            Value::Use(a) | Value::OneOf(_, a) | Value::Negate(a) | Value::Not(a) | Value::Convert(a) | Value::Count(a) | Value::Length(a) => operands.push(a),
+            Value::Binary(a, _, b) => operands.extend([a, b]),
+            Value::Tuple(items) | Value::List(items) | Value::Variant(_, items) => operands.extend(items),
+            Value::Record(fields) => operands.extend(fields.iter_mut().map(|(_, value)| value)),
+            Value::Func(..) | Value::Const(_) | Value::Size(_) => {}
+            Value::Address(place) => changed.push(place),
+            Value::Call(callee, args) => {
+                if let Callee::Value(function) = callee {
+                    operands.push(function);
+                }
+                add(&mut operands, &mut changed, args);
+            }
+            Value::Closure(_, captured) => add(&mut operands, &mut changed, captured),
+        }
+        (operands, changed)
+    }
+
     /// The operands that can be moved into the value.
     pub fn operands_mut(&mut self) -> Vec<&mut Operand> {
         match self {
@@ -268,7 +301,7 @@ impl Value {
 impl End {
     pub fn targets(&self) -> Vec<BlockId> {
         match self {
-            End::Goto(block) => vec![*block],
+            End::Goto(block) | End::Yield(block) => vec![*block],
             End::Branch(_, a, b) | End::IsVariant(_, _, a, b) | End::IsType(_, _, a, b) => vec![*a, *b],
             End::Return | End::Unreachable => Vec::new(),
         }
@@ -276,7 +309,7 @@ impl End {
 
     pub fn targets_mut(&mut self) -> Vec<&mut BlockId> {
         match self {
-            End::Goto(block) => vec![block],
+            End::Goto(block) | End::Yield(block) => vec![block],
             End::Branch(_, a, b) | End::IsVariant(_, _, a, b) | End::IsType(_, _, a, b) => vec![a, b],
             End::Return | End::Unreachable => Vec::new(),
         }

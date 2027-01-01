@@ -65,6 +65,7 @@ const LARGEST_ARRAY: u64 = 1 << 20;
 
 /// Remembers the layouts of types without type parameters.
 pub struct Layouts<'a> {
+    program: &'a super::Program<'a>,
     env: &'a Env,
     known: HashMap<Ty, Result<Rc<Layout>, String>>,
     /// What boxes hold.
@@ -102,8 +103,8 @@ impl Packer {
 }
 
 impl<'a> Layouts<'a> {
-    pub fn new(env: &'a Env) -> Self {
-        Layouts { env, known: HashMap::new(), contents: HashMap::new() }
+    pub fn new(program: &'a super::Program<'a>) -> Self {
+        Layouts { program, env: program.env, known: HashMap::new(), contents: HashMap::new() }
     }
 
     /// `Err` says why values of the type cannot be compiled.
@@ -182,6 +183,13 @@ impl<'a> Layouts<'a> {
                 }
                 Ok(largest.finish(Kind::Enum { tag: "i64", numbers, variants }))
             }
+            // The state of a generator: where it goes on, and its variables.
+            Ty::Hidden(id, args) => {
+                let slots = self.program.slots(*id, args).ok_or(NOT_KNOWN)?;
+                let items: Vec<Ty> = std::iter::once(Ty::Prim(Prim::Int(32, true))).chain(slots).collect();
+                let items = self.pack(&mut packer, &items)?;
+                Ok(packer.finish(Kind::Tuple(items)))
+            }
             Ty::Dyn(_) => Ok(Layout { size: 8, align: 8, kind: Kind::Handle, counted: true }),
             Ty::Named(..) | Ty::Meet(_) => {
                 let infer = Infer::new(self.env, &[]);
@@ -256,7 +264,7 @@ impl<'a> Layouts<'a> {
                 }
             }
             Ty::Error => Err(NOT_KNOWN.to_string()),
-            Ty::Held(..) | Ty::Size(_) | Ty::Sum(..) | Ty::Param(_) | Ty::Hidden(..) | Ty::Meta(_) | Ty::Never => {
+            Ty::Held(..) | Ty::Size(_) | Ty::Sum(..) | Ty::Param(_) | Ty::Meta(_) | Ty::Never => {
                 unreachable!("{:?} has no layout", ty)
             }
         }

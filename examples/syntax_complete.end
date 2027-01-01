@@ -83,6 +83,13 @@ def nameOf(host: Person) -> Printable = host.share
 def introduce(guests: Vec[dyn Printable]) -> Vec[String] = guests.map(fn(guest) => guest.toString())
 def guestsOf(host: Person) -> Vec[dyn Printable] = [host.dyn]
 
+# A function with a `yield` gives an iterator. It goes on from there when somebody asks for the next value
+def tickets(guests: Vec[String], first: i32) -> Iterate[(i32, String)] =
+    let number = first
+    for guest in guests:
+        yield (number, guest)
+        number += 1
+
 # Functions can require intersection types
 def printAndReturn(x: given T) -> T for T: Printable =
     print(x.toString())

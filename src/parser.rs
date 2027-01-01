@@ -33,6 +33,7 @@ pub fn parse_partly(source: &str) -> (Program, Vec<Diagnostic>) {
         loops: Vec::new(),
         maybe_sizes: BTreeSet::new(),
         consts: 0,
+        yields: 0,
         defaults: None,
         opened: Vec::new(),
     };
@@ -96,6 +97,8 @@ struct Parser {
     maybe_sizes: BTreeSet<String>,
     /// How many `const` there were so far.
     consts: usize,
+    /// The same for `yield`.
+    yields: usize,
     /// In the definition of a type: its name and type parameters, and the defaults of fields with the place of the `{` around each.
     defaults: Option<(String, Option<Generics>, Vec<(usize, Item, Default)>)>,
     /// What the `open` blocks around this are for, and their type parameters.
@@ -708,7 +711,7 @@ impl Parser {
             false => (Type::Tuple(Vec::new()), ident_span.clone()),
         };
         self.expect(Token::Assign)?;
-        let consts = self.consts;
+        let (consts, yields) = (self.consts, self.yields);
         let body = Box::new(self.function_body()?);
         Ok(Func {
             defaults: Vec::new(),
@@ -722,6 +725,7 @@ impl Parser {
             body,
             exported: false,
             has_const: self.consts > consts,
+            has_yield: self.yields > yields,
             is_test: true,
         })
     }
@@ -785,7 +789,7 @@ impl Parser {
         });
         let defaults = defaults.collect::<Parse<_>>()?;
         self.expect(Token::Assign)?;
-        let consts = self.consts;
+        let (consts, yields) = (self.consts, self.yields);
         let body = Box::new(self.function_body()?);
         Ok(Func {
             defaults,
@@ -799,6 +803,7 @@ impl Parser {
             body,
             exported: false,
             has_const: self.consts > consts,
+            has_yield: self.yields > yields,
             is_test: false,
         })
     }
@@ -951,6 +956,7 @@ fn default_value(
             body: Box::new(AssignExpr::Expr(Box::new(value))),
             exported: false,
             has_const,
+            has_yield: false,
             is_test: false,
         }),
     })
@@ -1308,7 +1314,7 @@ impl Parser {
     /// has one if its line starts with it, or gives it to something, as in `let x = for ...`.
     fn loop_body(&mut self, start: usize) -> Parse<(Box<ControlExpr>, Option<ControlExpr>)> {
         let line = self.line_start(start);
-        let is_given = start > line && matches!(self.tokens[start - 1].0, Token::Assign | Token::AssignWith(_) | Token::Return | Token::Break);
+        let is_given = start > line && matches!(self.tokens[start - 1].0, Token::Assign | Token::AssignWith(_) | Token::Return | Token::Break | Token::Yield);
         let first = if self.tokens[line].0 == Token::Const { line + 1 } else { line };
         let has_other = matches!(self.tokens[first].0, Token::If | Token::Elif | Token::Else | Token::Pipe | Token::For | Token::While);
         if start != line && (!is_given || has_other) {
@@ -1398,6 +1404,18 @@ impl Parser {
                 self.advance();
                 Statement::Continue
             }
+            Token::Yield => {
+                self.advance();
+                self.yields += 1;
+                match self.peek() {
+                    Token::From | Token::Star => return self.error("a `yield` gives one value. For all of another iterator, write `for x in ...: yield x`"),
+                    _ => {}
+                }
+                match self.optional_value()? {
+                    Some(value) => Statement::Yield(value),
+                    None => return self.error("a `yield` needs a value. To end a generator, write `return`"),
+                }
+            }
             Token::Def => return self.error("functions cannot be defined inside other functions"),
             Token::Indent => return self.error("this is indented, but belongs to nothing above it"),
             _ => {
@@ -1421,6 +1439,10 @@ impl Parser {
     /// The same for a function, which can also be a single assignment, as in `fn(x) => x = 1`.
     fn function_body(&mut self) -> Parse<AssignExpr> {
         let start = self.span().start;
+        if self.at(&Token::Yield) {
+            let (statement, span) = self.nested(Self::statement)?;
+            return Ok(AssignExpr::BlockExpr(Box::new(BlockExpr::Block(Block { body: vec![(statement, span.clone())] })), span));
+        }
         let body = self.block_or_expression()?;
         if !matches!((&body, self.peek()), (AssignExpr::Expr(_), Token::Assign | Token::AssignWith(_))) {
             return Ok(body);
@@ -2068,7 +2090,7 @@ impl Parser {
             Token::While | Token::For => {
                 return self.error(format!("{} cannot be used inside an expression. Give its value to a variable, as in `let x = for ...`", self.peek()));
             }
-            Token::Break | Token::Continue | Token::Return => {
+            Token::Break | Token::Continue | Token::Return | Token::Yield => {
                 return self.error(format!("{} is a statement, and cannot be used inside an expression", self.peek()));
             }
             Token::Fn => {
@@ -2085,17 +2107,22 @@ impl Parser {
                 };
                 let result = if self.eat(&Token::Arrow) { Some(self.type_()?) } else { None };
                 self.expect(Token::FatArrow)?;
+                let yields = self.yields;
                 let body = self.function_body()?;
+                self.yields = yields;
                 Expr::Closure(Box::new(Closure { params, result, body }))
             }
             Token::Const => {
                 self.advance();
                 self.consts += 1;
                 // It takes everything that comes after it, like a function without a name.
-                Expr::Const(Box::new(match self.at(&Token::Colon) {
+                let yields = self.yields;
+                let value = match self.at(&Token::Colon) {
                     true => self.body()?,
                     false => ControlExpr::Expr(Box::new(self.value()?)),
-                }))
+                };
+                self.yields = yields;
+                Expr::Const(Box::new(value))
             }
             token if binary_operator(&token).is_some() && self.is_line_start() => {
                 return self.error(format!("a line that starts with {} must be indented more than the one before", token));
@@ -3097,6 +3124,26 @@ def localHelper() -> i32 = 42
         assert_eq!(owners(&["for a in v:", "    if d: 1", "    else: 2"]), (0, 1));
         assert!(matches!(body(&["break", "break 1", "continue"])[..], [Statement::Break(None), Statement::Break(Some(_)), Statement::Continue]));
         assert!(error("def f() -> i32 = 1 + break").starts_with("`break` is a statement"));
+    }
+
+    #[test]
+    fn generators() {
+        assert!(matches!(body(&["yield 1", "yield if a: 1 else: 2", "if a: yield 1", "return"])[..], [Statement::Yield(_), Statement::Yield(_), Statement::Expr(_), Statement::Return(None)]));
+        let has_yield = |source: &str| match parse_program(source).expect(source).defs.remove(0) {
+            Def::Func(func) => func.has_yield,
+            other => panic!("{:?}", other),
+        };
+        assert!(has_yield("def f() -> A = yield 1"));
+        assert!(has_yield("def f() -> A = for x in v: yield x"));
+        assert!(!has_yield("def f() -> A = 1\ndef g() -> A = yield 1"));
+        // These belong to something else, where they are an error.
+        assert!(!has_yield("def f() -> A = v.each(fn(x) => yield x)"));
+        assert!(!has_yield("def f() -> A = const:\n    yield 1"));
+        assert_eq!(error("def f() -> A = yield"), "a `yield` needs a value. To end a generator, write `return` @ ");
+        assert!(error("def f() -> A = yield from g()").starts_with("a `yield` gives one value"));
+        assert!(error("def f() -> A = yield *g()").starts_with("a `yield` gives one value"));
+        assert!(error("def f() -> A = (yield 1)").starts_with("`yield` is a statement"));
+        assert!(error("def yield() -> A = 1").contains("`yield` is a reserved word"));
     }
 
     #[test]

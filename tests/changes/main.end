@@ -1,7 +1,7 @@
 # Modules that depend on each other in every way that there is. `src/changes.rs` changes each line, and looks which modules it takes from the cache.
 from shapes import Shape, Point, Bag, area, largest, hidden, several, around
 from store import Store, limit, start, highest, evens, adder, computed, slots, row, Full, Missing, NotStored
-from tools import twice, pick, Show, first, checked, padded, among, together, named
+from tools import twice, pick, Show, first, checked, padded, among, together, named, steps, again
 
 def label(shape: Shape) -> String = shape.show()
 
@@ -9,6 +9,9 @@ def fill(store: mut Store[Shape]) -> Result[i32, NotStored] =
     store.mut.put(Circle(2))?
     store.mut.put(Square(1, 3))?
     Ok(store.size())
+
+# Has the one of another module in it
+def more(n: i32) -> Iterate[i32] = for x in steps(n): yield x + 1
 
 def type Stroke = | Dot | Line(i32, i32)
 def Show & Stroke
@@ -30,6 +33,7 @@ def main() -> () =
     let doubled: Array[i32, slots * 2] = row() + row()
     print(doubled.toVec(), padded(1), among("a"))
     for x in several: print(x.show())
+    for x in steps(2): print(x, collect(again(x)).len(), collect(more(x)).len())
     let inside: dyn Show = Line(1, 2).dyn
     print(hidden(3).show() + inside.show())
     let found = [around(1), around(2)]

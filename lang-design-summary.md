@@ -485,6 +485,36 @@ def main() -> () =
 `Iterate` is defined `for T: type without copy`. With a copy, a function would move only that forward, and nobody would notice. That is checked
 where the trait is implemented. Iterators that never change themselves can still be copied, such as the receiver of a channel.
 
+### Generators
+
+```python
+def type Folder without copy = {name: String, folders: Vec[Folder]}
+
+# In the order in which somebody would read them
+def all(folder: Folder) -> Iterate[ref Folder] =
+    let next = [folder.ref]
+    while let Some(folder) = next.mut.pop():
+        for i in range(0, folder.folders.len()): next.mut.push(folder.folders[folder.folders.len() - 1 - i].ref)
+        yield folder
+
+def numbers(lines: given Iterate[String]) -> Iterate[Result[i64, String]] =
+    for line in lines.give:
+        if line.isEmpty(): return
+        yield Ok(line.toInt().okOr("`" + line + "` is no number")?)
+
+def main() -> () =
+    let folder = Folder(name = "a", folders = [Folder(name = "b", folders = []), Folder(name = "c", folders = [])])
+    for x in all(folder): print(x.name)
+    print(all(folder).map(fn(x) => x.name).join(" "))
+    print(gatherOk(numbers(["1", "2", "", "x"].items())).map(fn(all: Vec[i64]) => all.len()))
+```
+
+- A function with a `yield` gives an `Iterate[T]`, and is an iterator like all others. It starts when somebody asks for the first value, stops after each `yield`, and is done at its end or a `return`
+- Its variables are in the iterator, which is on the stack. `it.share` goes on by itself from the same place, and a `Cleanup` happens when the function gets to the end of its block, or nobody has the iterator any more
+- `x?` gives the error as the last value, if the values are a `Result`. Without a value in an `Option`, it is done
+- It can borrow from its parameters, and its values can too. But it goes on when the call is over. So it has no `mut` parameters, and no `x.mut` is kept until after a `yield`: `for x in v.mut` with a `yield` in it is an error
+- One that calls itself needs the heap, as in `let inner: dyn Iterate[i32] = walk(kid).dyn`. A list of what comes next is several times as fast, as above
+
 ### What a Trait Says About Borrowing
 
 ```python
