@@ -200,6 +200,63 @@ export def f64.toFixed(self: f64, digits: i32) -> String & MustUse =
 export def f32.toFixed(self: f32, digits: i32) -> String & MustUse = f64(self).toFixed(digits)
 def fixedText(value: f64, digits: i32) -> String = builtin
 
+# The bits of whole numbers. Each of these is a single instruction, which the compiler puts where it is called. So what is written here only says what they are.
+# There are no operators for them, since a `|` is between patterns, and a `&` between types.
+# The bits that both have, as in `flags.bitAnd(0x0f)`
+export def i8.bitAnd(self: i8, other: i8) -> i8 & MustUse = self.bitAnd(other)
+# The bits that one of them has
+export def i8.bitOr(self: i8, other: i8) -> i8 & MustUse = self.bitOr(other)
+# The bits that only one of them has
+export def i8.bitXor(self: i8, other: i8) -> i8 & MustUse = self.bitXor(other)
+# All other bits
+export def i8.bitNot(self: i8) -> i8 & MustUse = self.bitNot()
+# Moves all bits to the left. Those that have no place any more are gone, without an overflow. `count` has to be less than the number of bits.
+export def i8.shiftLeft(self: i8, count: i32) -> i8 & MustUse = self.shiftLeft(count)
+# Moves all bits to the right. A negative number stays negative: `(-5).shiftRight(1)` is -3.
+export def i8.shiftRight(self: i8, count: i32) -> i8 & MustUse = self.shiftRight(count)
+export def i16.bitAnd(self: i16, other: i16) -> i16 & MustUse = self.bitAnd(other)
+export def i16.bitOr(self: i16, other: i16) -> i16 & MustUse = self.bitOr(other)
+export def i16.bitXor(self: i16, other: i16) -> i16 & MustUse = self.bitXor(other)
+export def i16.bitNot(self: i16) -> i16 & MustUse = self.bitNot()
+export def i16.shiftLeft(self: i16, count: i32) -> i16 & MustUse = self.shiftLeft(count)
+export def i16.shiftRight(self: i16, count: i32) -> i16 & MustUse = self.shiftRight(count)
+export def i32.bitAnd(self: i32, other: i32) -> i32 & MustUse = self.bitAnd(other)
+export def i32.bitOr(self: i32, other: i32) -> i32 & MustUse = self.bitOr(other)
+export def i32.bitXor(self: i32, other: i32) -> i32 & MustUse = self.bitXor(other)
+export def i32.bitNot(self: i32) -> i32 & MustUse = self.bitNot()
+export def i32.shiftLeft(self: i32, count: i32) -> i32 & MustUse = self.shiftLeft(count)
+export def i32.shiftRight(self: i32, count: i32) -> i32 & MustUse = self.shiftRight(count)
+export def i64.bitAnd(self: i64, other: i64) -> i64 & MustUse = self.bitAnd(other)
+export def i64.bitOr(self: i64, other: i64) -> i64 & MustUse = self.bitOr(other)
+export def i64.bitXor(self: i64, other: i64) -> i64 & MustUse = self.bitXor(other)
+export def i64.bitNot(self: i64) -> i64 & MustUse = self.bitNot()
+export def i64.shiftLeft(self: i64, count: i32) -> i64 & MustUse = self.shiftLeft(count)
+export def i64.shiftRight(self: i64, count: i32) -> i64 & MustUse = self.shiftRight(count)
+export def u8.bitAnd(self: u8, other: u8) -> u8 & MustUse = self.bitAnd(other)
+export def u8.bitOr(self: u8, other: u8) -> u8 & MustUse = self.bitOr(other)
+export def u8.bitXor(self: u8, other: u8) -> u8 & MustUse = self.bitXor(other)
+export def u8.bitNot(self: u8) -> u8 & MustUse = self.bitNot()
+export def u8.shiftLeft(self: u8, count: i32) -> u8 & MustUse = self.shiftLeft(count)
+export def u8.shiftRight(self: u8, count: i32) -> u8 & MustUse = self.shiftRight(count)
+export def u16.bitAnd(self: u16, other: u16) -> u16 & MustUse = self.bitAnd(other)
+export def u16.bitOr(self: u16, other: u16) -> u16 & MustUse = self.bitOr(other)
+export def u16.bitXor(self: u16, other: u16) -> u16 & MustUse = self.bitXor(other)
+export def u16.bitNot(self: u16) -> u16 & MustUse = self.bitNot()
+export def u16.shiftLeft(self: u16, count: i32) -> u16 & MustUse = self.shiftLeft(count)
+export def u16.shiftRight(self: u16, count: i32) -> u16 & MustUse = self.shiftRight(count)
+export def u32.bitAnd(self: u32, other: u32) -> u32 & MustUse = self.bitAnd(other)
+export def u32.bitOr(self: u32, other: u32) -> u32 & MustUse = self.bitOr(other)
+export def u32.bitXor(self: u32, other: u32) -> u32 & MustUse = self.bitXor(other)
+export def u32.bitNot(self: u32) -> u32 & MustUse = self.bitNot()
+export def u32.shiftLeft(self: u32, count: i32) -> u32 & MustUse = self.shiftLeft(count)
+export def u32.shiftRight(self: u32, count: i32) -> u32 & MustUse = self.shiftRight(count)
+export def u64.bitAnd(self: u64, other: u64) -> u64 & MustUse = self.bitAnd(other)
+export def u64.bitOr(self: u64, other: u64) -> u64 & MustUse = self.bitOr(other)
+export def u64.bitXor(self: u64, other: u64) -> u64 & MustUse = self.bitXor(other)
+export def u64.bitNot(self: u64) -> u64 & MustUse = self.bitNot()
+export def u64.shiftLeft(self: u64, count: i32) -> u64 & MustUse = self.shiftLeft(count)
+export def u64.shiftRight(self: u64, count: i32) -> u64 & MustUse = self.shiftRight(count)
+
 # With zeros in front until there are this many digits, such as `07`. A `-` is no digit, so it comes in addition.
 export def i8.toDigits(self: i8, digits: i32) -> String & MustUse = withZeros(self.toString(), digits)
 export def i16.toDigits(self: i16, digits: i32) -> String & MustUse = withZeros(self.toString(), digits)

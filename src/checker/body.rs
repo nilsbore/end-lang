@@ -734,6 +734,7 @@ impl<'a> BodyChecker<'a> {
         let mut whole = typed::Body { value, fixed: std::mem::take(&mut self.fixed), ..nothing() };
         whole.visit(&mut on_type, &mut on_expr);
         offers::fill(infer, &mut whole);
+        write_bits(self.env, &mut whole);
         captures::split(&mut whole.value);
         whole.fixed.iter_mut().for_each(|closure| captures::split(&mut closure.body.value));
         let typed::Body { value, fixed, .. } = whole;
@@ -3151,6 +3152,7 @@ impl<'a> BodyChecker<'a> {
             BinaryOp::Greater => (">", Some("compare")),
             BinaryOp::GreaterEq => (">=", Some("compare")),
             BinaryOp::And | BinaryOp::Or => unreachable!("handled above"),
+            BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::ShiftLeft | BinaryOp::ShiftRight => unreachable!("they are methods"),
         };
         let left = self.expr(left, None);
         if left.ty.has_error() {
@@ -7896,6 +7898,38 @@ pub fn last(value: &Expr) -> &Expr {
         ExprKind::Coerce(inner) => last(inner),
         _ => value,
     }
+}
+
+/// Calls of methods such as `bitAnd` become operators, so that they are a single instruction.
+fn write_bits(env: &Env, body: &mut typed::Body) {
+    body.visit(&mut |_| {}, &mut |expr| {
+        let ExprKind::Call(Callee::Func(id, _), args) = &mut expr.kind else { return };
+        if id.module != PRELUDE {
+            return;
+        }
+        let def = env.func(*id);
+        let op = match &def.name[..] {
+            "bitAnd" => BinaryOp::BitAnd,
+            "bitOr" => BinaryOp::BitOr,
+            "bitXor" | "bitNot" => BinaryOp::BitXor,
+            "shiftLeft" => BinaryOp::ShiftLeft,
+            "shiftRight" => BinaryOp::ShiftRight,
+            _ => return,
+        };
+        let ty = def.params[0].ty.clone();
+        let Ty::Prim(Prim::Int(bits, signed)) = ty else { return };
+        let span = expr.span.clone();
+        let of_type = |kind| Expr { kind, ty: ty.clone(), span: span.clone() };
+        let mut args = std::mem::take(args).into_iter().map(|(_, arg)| arg);
+        let value = args.next().expect("it is a method");
+        let other = match args.next() {
+            Some(other) => other,
+            // All bits
+            None if signed => of_type(ExprKind::Unary(UnaryOp::Neg, Box::new(of_type(ExprKind::Literal(Literal::Nat(1)))))),
+            None => of_type(ExprKind::Literal(Literal::Nat(u64::MAX >> (64 - bits)))),
+        };
+        expr.kind = ExprKind::Binary(Box::new(value), op, Box::new(other));
+    });
 }
 
 /// The name of a variable that nobody has written.

@@ -1472,6 +1472,28 @@ match event:
 - [x] Several patterns and conditions
 - [x] Variables in several patterns, if all have the same ones with the same types
 
+#### Bits of numbers
+
+Decided and built on 2027-01-01.
+
+```python
+let isLast = first.bitAnd(0x80) != 0
+let key = key.shiftLeft(8).bitOr(u32(byte))
+```
+
+- **Methods, and no operators.** `|` is between patterns, types and variants, and `&` between types. With a second meaning, `| 1 | 2 =>` and `a | b` would only be told apart by where they are, and everybody has to look up if `a & b == c`
+  compares first. Programs need these rarely: of the library, only parts of `std.websocket`, `std.http2`, `std.encoding` and `std.files` do. Whoever writes an operator of another language is told the name of the method
+- `a.and(b)` was the other choice for the names. But `and` and `or` are for conditions here, and `option.or(x)` is something else again
+- `shiftLeft` never counts as an overflow, since what falls out is usually meant to. To multiply, there is `*`, which checks it
+- **How far** is always an `i32`, like all other counts. Less than zero, or all bits and more, stops the program. C leaves open what happens then, and Java silently takes the rest of a division
+- `shiftRight` keeps the sign of a number that has one. Convert it to one without a sign for the other kind
+- They are in the prelude, where editors and `dacapo doc` find them, but `write_bits` in `body.rs` turns each call into a `BinaryOp`. So they are single instructions, also without `--release`
+- `0xff`, `0b101` and `0o755` are ordinary whole numbers, also in patterns. `0XFF` is an error, so that there is one way to write it, and a zero in front means nothing, as before
+- [x] Numbers in other bases, and the six methods
+- [ ] Printing them: `toDigits` is only for decimal numbers, and `toHex` of `std.encoding` for bytes
+- [ ] Counting bits, and turning them around (`rotateLeft`), if something needs it
+- [ ] `0xff.bitOr(x)` is about an `i32`, as with all methods of a number that is written out. Otherwise, it has to be `u32(0xff)`, or the second one
+
 #### Assigning to what a call gives
 
 Decided and built on 2027-01-01.

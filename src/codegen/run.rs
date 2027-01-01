@@ -148,6 +148,7 @@ enum Expr {
     Not(Input),
     Binary(Prim, Input, BinaryOp, Input),
     Convert(Prim, Prim, Input),
+    Count(Prim, Input),
     Length(Place),
     /// The last one is whether it is in a box.
     Parts(Box<[Operand]>, bool),
@@ -791,6 +792,7 @@ impl<'w, 'a> Machine<'w, 'a> {
             Expr::Convert(Prim::Float(_), to, input) => self.right(numbers::from_float(*to, self.float(base, input)?)),
             Expr::Convert(from, Prim::Float(bits), input) => Ok(Value::Float(numbers::to_float(*from, *bits, self.int(base, input)?))),
             Expr::Convert(from, to, input) => self.right(numbers::convert(*from, *to, self.int(base, input)?)),
+            Expr::Count(to, input) => self.right(numbers::count(*to, self.int(base, input)?)),
             Expr::Length(place) => {
                 let value = self.find(base, place)?;
                 Ok(Value::Int(self.list(value).len() as i64))
@@ -1362,6 +1364,7 @@ impl<'w, 'a> Machine<'w, 'a> {
                 let (input, from) = self.new_input(function, input);
                 Expr::Convert(self.prim(from), self.prim(ty), input)
             }
+            mir::Value::Count(input) => Expr::Count(self.prim(ty), self.new_input(function, input).0),
             mir::Value::Length(place) => Expr::Length(self.place(function, place)),
             mir::Value::Record(items) => Expr::Parts(self.new_operands(function, items), is_boxed),
             mir::Value::Case(case, items) => {

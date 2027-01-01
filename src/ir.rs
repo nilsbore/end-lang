@@ -146,6 +146,8 @@ pub enum Value {
     /// A new `Vec`.
     List(Vec<Operand>),
     Convert(Operand),
+    /// The same for how far a number is shifted, which has another message.
+    Count(Operand),
     /// The number of elements in a `Vec` or `Array`.
     Length(Operand),
     Record(Vec<(String, Operand)>),
@@ -210,6 +212,7 @@ impl Value {
             | Value::Negate(a)
             | Value::Not(a)
             | Value::Convert(a)
+            | Value::Count(a)
             | Value::Length(a) => (vec![a], Vec::new()),
             Value::Binary(a, _, b) => (vec![a, b], Vec::new()),
             Value::Tuple(items)

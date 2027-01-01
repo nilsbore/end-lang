@@ -573,6 +573,9 @@ impl Lexer {
     fn number(&mut self) {
         let start = self.pos;
         let digits = |c: char| c.is_ascii_digit() || c == '_';
+        if let (Some('0'), Some(letter @ ('x' | 'X' | 'b' | 'B' | 'o' | 'O'))) = (self.peek(), self.peek_at(1)) {
+            return self.number_in_base(letter);
+        }
         let mut is_float = false;
         self.take_while(digits);
         // `1.5` is a number, `1.abs()` is a method call.
@@ -607,6 +610,33 @@ impl Lexer {
             match text.parse() {
                 Ok(value) => self.push(Token::Int(value), span),
                 Err(_) => self.error("this number is too large. The largest is that of an `u64`, 18446744073709551615", span),
+            }
+        }
+    }
+
+    /// `0xff`, `0b101` or `0o755`
+    fn number_in_base(&mut self, letter: char) {
+        let start = self.pos;
+        self.pos += 2;
+        let (base, name) = match letter.to_ascii_lowercase() {
+            'x' => (16, "a hexadecimal"),
+            'b' => (2, "a binary"),
+            _ => (8, "an octal"),
+        };
+        let digits = self.take_while(|c| c.is_alphanumeric() || c == '_');
+        let span = start..self.pos;
+        let plain: String = digits.chars().filter(|c| *c != '_').collect();
+        if letter.is_uppercase() {
+            self.error(format!("{} number starts with a small letter. Write `0{}{}`", name, letter.to_ascii_lowercase(), digits), span);
+        } else if let Some(wrong) = digits.chars().position(|c| c != '_' && !c.is_digit(base)) {
+            let at = start + 2 + wrong;
+            self.error(format!("`{}` is no digit of {} number", self.chars[at], name), at..at + 1);
+        } else if plain.is_empty() {
+            self.error(format!("this {} number has no digits", name.split(' ').next_back().unwrap_or_default()), span);
+        } else {
+            match u64::from_str_radix(&plain, base) {
+                Ok(value) => self.push(Token::Int(value), span),
+                Err(_) => self.error("this number is too large. The largest is that of an `u64`, 0xffff_ffff_ffff_ffff", span),
             }
         }
     }
@@ -680,7 +710,8 @@ impl Lexer {
                     '“' | '”' | '„' => ". Texts are written with `\"`",
                     '‘' | '’' | '`' => ". Characters are written with `'`, and texts with `\"`",
                     '$' => ". A text with values in it is written `f\"{a} and {b}\"`",
-                    '^' => ". Write `&`, as in `i32 & Add`",
+                    '^' => ". Types are put together with `&`, as in `i32 & Add`. For the bits of numbers, there is `a.bitXor(b)`",
+                    '~' => ". For the bits of a number, there is `a.bitNot()`",
                     '\u{a0}' => ". It looks like a space, but is one that does not break a line",
                     _ => "",
                 };
@@ -749,7 +780,16 @@ mod tests {
             vec![Float(3.14), Float(1000.0), Float(0.25), Int(1000), Int(7), Newline, Eof]
         );
         assert_eq!(tokens("1.abs"), vec![Int(1), Dot, id("abs"), Newline, Eof]);
-        assert_eq!(error("0x10").0, "unexpected `x10` after a number");
+        assert_eq!(tokens("0xfF_00 0b101 0o755 0xffffffffffffffff 0x1.abs")[..7], [Int(0xff00), Int(5), Int(0o755), Int(u64::MAX), Int(1), Dot, id("abs")]);
+        // An `e` is a digit, and what stops the number otherwise.
+        assert_eq!(tokens("0x1e-1")[..3], [Int(0x1e), Minus, Int(1)]);
+        assert_eq!(error("0xfg"), ("`g` is no digit of a hexadecimal number".to_string(), 3..4));
+        assert_eq!(error("0b102"), ("`2` is no digit of a binary number".to_string(), 4..5));
+        assert_eq!(error("0o8").0, "`8` is no digit of an octal number");
+        assert_eq!(error("0x_").0, "this hexadecimal number has no digits");
+        assert_eq!(error("0XFF").0, "a hexadecimal number starts with a small letter. Write `0xFF`");
+        assert!(error("0x1_0000_0000_0000_0000").0.starts_with("this number is too large"));
+        assert_eq!(error("10x").0, "unexpected `x` after a number");
         assert_eq!(error("99999999999999999999").0, "this number is too large. The largest is that of an `u64`, 18446744073709551615");
     }
 

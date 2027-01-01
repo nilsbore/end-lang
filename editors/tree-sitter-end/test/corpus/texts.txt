@@ -162,3 +162,21 @@ def a: String = f"{b:<8} {c.d + 1:>8.2}{(if e: 1 else: 2):02}"
               (expression_statement
                 (integer)))))
         (format)))))
+
+================================================================================
+Numbers in other bases
+================================================================================
+
+def a: u32 = 0xff_00 + 0b101 * 0o755
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (constant_definition
+    (identifier)
+    (type_identifier)
+    (binary_expression
+      (integer)
+      (binary_expression
+        (integer)
+        (integer)))))

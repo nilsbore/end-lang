@@ -581,7 +581,7 @@ module.exports = grammar({
 
     identifier: _ => /[\p{L}_][\p{L}\p{N}_]*/u,
 
-    integer: _ => /\d[\d_]*/,
+    integer: _ => /\d[\d_]*|0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+/,
 
     float: _ => token(choice(
       /\d[\d_]*\.\d[\d_]*([eE][+-]?\d[\d_]*)?/,

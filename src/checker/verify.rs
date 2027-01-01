@@ -207,11 +207,13 @@ impl<'a> Verifier<'a> {
             ExprKind::Binary(left, op, right) => {
                 self.expr(left);
                 self.expr(right);
+                let count = Ty::Prim(Prim::Int(32, true));
                 let operand = if left.ty == Ty::Never { &right.ty } else { &left.ty };
-                self.gives(right, operand);
+                let is_shift = matches!(op, BinaryOp::ShiftLeft | BinaryOp::ShiftRight);
+                self.gives(right, if is_shift { &count } else { operand });
                 assert!(matches!(operand, Ty::Prim(_) | Ty::Never), "{:?}", expr);
                 match op {
-                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem | BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::ShiftLeft | BinaryOp::ShiftRight => {
                         self.equal(operand, ty)
                     }
                     BinaryOp::And | BinaryOp::Or => {

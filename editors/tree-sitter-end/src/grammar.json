@@ -5048,7 +5048,7 @@
     },
     "integer": {
       "type": "PATTERN",
-      "value": "\\d[\\d_]*"
+      "value": "\\d[\\d_]*|0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+"
     },
     "float": {
       "type": "TOKEN",

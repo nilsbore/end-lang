@@ -75,7 +75,7 @@ pub fn uses(op: &Op, each: &mut dyn FnMut(LocalId)) {
             Value::Use(operand) | Value::Widen(operand) | Value::Boxed(operand) => in_operand(operand, each),
             Value::Borrow(place) => in_place(place, each),
             Value::Address(place) => in_place(place, each),
-            Value::Negate(input) | Value::Not(input) | Value::Convert(input) => in_input(input, each),
+            Value::Negate(input) | Value::Not(input) | Value::Convert(input) | Value::Count(input) => in_input(input, each),
             Value::Binary(left, _, right) => {
                 in_input(left, each);
                 in_input(right, each);

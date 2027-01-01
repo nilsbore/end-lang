@@ -60,14 +60,14 @@ def base64(bytes: Vec[u8], alphabet: String, is_filled: bool) -> String =
     let at = 0
     while at < bytes.len():
         let left = bytes.len() - at
-        let group = u32(bytes[at]) * 65536
-        if left > 1: group = group + u32(bytes[at + 1]) * 256
-        if left > 2: group = group + u32(bytes[at + 2])
-        found.mut.push(letters[i32(group / 262144)])
-        found.mut.push(letters[i32(group / 4096 % 64)])
-        if left > 1: found.mut.push(letters[i32(group / 64 % 64)])
+        let group = u32(bytes[at]).shiftLeft(16)
+        if left > 1: group = group.bitOr(u32(bytes[at + 1]).shiftLeft(8))
+        if left > 2: group = group.bitOr(u32(bytes[at + 2]))
+        found.mut.push(letters[i32(group.shiftRight(18))])
+        found.mut.push(letters[i32(group.shiftRight(12).bitAnd(0x3f))])
+        if left > 1: found.mut.push(letters[i32(group.shiftRight(6).bitAnd(0x3f))])
         elif is_filled: found.mut.push(61)
-        if left > 2: found.mut.push(letters[i32(group % 64)])
+        if left > 2: found.mut.push(letters[i32(group.bitAnd(0x3f))])
         elif is_filled: found.mut.push(61)
         at = at + 3
     ascii(found)

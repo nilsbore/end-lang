@@ -24,6 +24,12 @@ pub enum BinaryOp {
     GreaterEq,
     And,
     Or,
+    /// These are written as methods, such as `a.bitAnd(b)`. Only the typed tree has them.
+    BitAnd,
+    BitOr,
+    BitXor,
+    ShiftLeft,
+    ShiftRight,
 }
 
 #[derive(Clone, Debug, PartialEq)]

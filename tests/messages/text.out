@@ -45,7 +45,7 @@ Error: `^` has no meaning here
    │               ┬
    │               ╰── here
    │
-   │ Help: Write `&`, as in `i32 & Add`
+   │ Help: Types are put together with `&`, as in `i32 & Add`. For the bits of numbers, there is `a.bitXor(b)`
 ───╯
 
 Error: this has several characters of Unicode, but a `char` is one
