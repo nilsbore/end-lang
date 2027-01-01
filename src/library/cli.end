@@ -50,8 +50,8 @@ export def readArgs(about: String, read: mut (mut Cli) -> T) -> T for T: type = 
 export def parseArgs(words: Vec[String], about: String, read: mut (mut Cli) -> T) -> Result[T, BadArgs | Help] for T: type =
     let end = words.find("--").or(words.len())
     let cli = Cli(
-        words = words.slice(0, end),
-        others = words.slice(min(end + 1, words.len()), words.len()),
+        words = words[..end].toVec(),
+        others = words[min(end + 1, words.len())..].toVec(),
         problems = [],
         shown = [],
         usage = [],
@@ -120,7 +120,7 @@ export def suggestion(name: String, others: Vec[String]) -> String =
     closest(name, others).map(fn(other) => f". Did you mean `{other}`?").or("")
 
 def name_of(word: String) -> String = match word.find("="):
-    | Some(at) => word.slice(0, at)
+    | Some(at) => word[..at]
     | None => word
 
 # `--jobs -j` as `["--jobs", "-j"]`
@@ -155,7 +155,7 @@ export def Cli.options(self: mut Cli, names: String, about: String) -> Vec[Strin
         let word = self.words[i]
         let name = name_of(word)
         if not all.contains(name): left.mut.push(word)
-        elif word != name: values.mut.push(word.slice(name.len() + 1, word.len()))
+        elif word != name: values.mut.push(word[name.len() + 1..])
         elif i + 1 < self.words.len() and not is_option(self.words[i + 1]):
             i += 1
             values.mut.push(self.words[i])

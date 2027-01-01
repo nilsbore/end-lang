@@ -97,7 +97,7 @@ def CsvRows[I].values(self: mut CsvRows[I]) -> Result[Option[Vec[String]], CsvEr
     let values: Vec[String] = []
     while true:
         if rest.startsWith("\""):
-            rest = rest.slice(1, rest.len())
+            rest = rest[1..]
             let parts: Vec[String] = []
             while true:
                 match rest.find("\""):
@@ -108,11 +108,11 @@ def CsvRows[I].values(self: mut CsvRows[I]) -> Result[Option[Vec[String]], CsvEr
                     | Some(next) => rest = next
                     | None => return Err(mistake(first, "a `\"` is never closed"))
                 | Some(at) =>
-                    parts.mut.push(rest.slice(0, at))
-                    rest = rest.slice(at + 1, rest.len())
+                    parts.mut.push(rest[..at])
+                    rest = rest[at + 1..]
                     if not rest.startsWith("\""): break
                     parts.mut.push("\"")
-                    rest = rest.slice(1, rest.len())
+                    rest = rest[1..]
             values.mut.push(parts.items().join(""))
             if rest.isEmpty(): return Ok(Some(values))
             match rest.stripPrefix(self.separator):

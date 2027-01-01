@@ -407,6 +407,8 @@ pub enum Expr {
     Member(Box<Spanned<Self>>, Spanned<String>),
     /// `v[i]`. When the parser cannot tell this from type arguments, it is a `QualifiedIdent`.
     Index(Box<Spanned<Self>>, Box<Spanned<Self>>),
+    /// `a..b`, `a..` or `..b`, which is only possible as an index
+    Range(Option<Box<Spanned<Self>>>, Option<Box<Spanned<Self>>>),
     Access(Box<Spanned<Self>>, AccessOp),
     /// `value?` returns from the function if there is no value.
     Try(Box<Spanned<Self>>),

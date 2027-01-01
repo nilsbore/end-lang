@@ -44,10 +44,10 @@ export def parseJson(text: String) -> Result[Json, JsonError] =
     | Some(c) => Err(parser.unexpected("the end"))
 
 def Parser.error(self: Parser, at: i32, message: String) -> JsonError =
-    let before = self.text.slice(0, at)
+    let before = self.text[..at]
     let line = before.split("\n").len()
     let start = before.findLast("\n").map(fn(at) => at + 1).or(0)
-    let column = before.slice(start, at).chars().count() + 1
+    let column = before[start..at].chars().count() + 1
     {line, column, message = f"line {line}, column {column}: {message}"}
 
 def Parser.unexpected(self: Parser, wanted: String) -> JsonError =
@@ -138,7 +138,7 @@ def Parser.number(self: mut Parser) -> Result[Json, JsonError] =
     if self.mut.eat('e') or self.mut.eat('E'):
         if not self.mut.eat('+'): self.mut.eat('-')
         self.mut.digits()?
-    Ok(Number({text = self.text.slice(start, self.chars.offset())}))
+    Ok(Number({text = self.text[start..self.chars.offset()]}))
 
 def Parser.string(self: mut Parser) -> Result[String, JsonError] =
     let first = self.chars.offset()
@@ -150,10 +150,10 @@ def Parser.string(self: mut Parser) -> Result[String, JsonError] =
         match self.chars.mut.next():
         | None => return Err(self.error(first, "this text has no `\"` at its end"))
         | Some('"') =>
-            parts.mut.push(self.text.slice(start, at))
+            parts.mut.push(self.text[start..at])
             return Ok(join(parts, ""))
         | Some('\\') =>
-            parts.mut.push(self.text.slice(start, at))
+            parts.mut.push(self.text[start..at])
             parts.mut.push(self.mut.escape(at)?)
             start = self.chars.offset()
         | Some(c) => if c < ' ': return Err(self.error(at, "a text cannot have a line break or another control character in it"))
@@ -471,4 +471,4 @@ def quoted(text: String) -> String =
         | _ => if c < ' ': f"\\u00{hexDigit(u32(c) / 16)}{hexDigit(u32(c) % 16)}" else: c.toString())
     f"\"{parts.give.join("")}\""
 
-def hexDigit(value: u32) -> String = "0123456789abcdef".slice(i32(value), i32(value) + 1)
+def hexDigit(value: u32) -> String = "0123456789abcdef"[i32(value)..i32(value) + 1]

@@ -329,11 +329,11 @@ Error: `command` takes 2 arguments, but 1 was given
     │
     ├─[ std/process.end:25:12 ]
     │
- 25 │ export def command(program: String, args: Vec[String]) -> Command =
+ 25 │ export def command(program: String, args: Slice[String]) -> Command =
     │            ───┬───
     │               ╰───── `command` is defined here
     │
-    │ Help: They are `program: String`, `args: Vec[String]`
+    │ Help: They are `program: String`, `args: Slice[String]`
 ────╯
 
 Error: `?` returns the error, but this function gives `()`

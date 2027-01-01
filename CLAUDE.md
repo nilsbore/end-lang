@@ -184,6 +184,25 @@ def describe(n: i32, unit: String) -> String = match (n, unit):
 - `if` and `match` are values inside of brackets, such as arguments, elements and `(...)`. Elsewhere in an expression, they
   need parentheses
 
+### Parts of a List
+
+```python
+def sum(all: Slice[i32]) -> i32 = all.fold(0, fn(a, b) => a + b)
+
+sum(list)                    # a `Vec` fits too
+sum(list[2..5])              # also `list[2..]`, `list[..5]` and `list[..]`. Nothing is copied
+let kept = list[2..].share   # another owner of the whole list. Changes to `list` are not seen by `kept`
+let tail = list[2..].give    # moves the whole list. `return list[2..]` does that by itself
+let own = list[2..].toVec()  # the only one that copies
+```
+
+- `list[a..b]` is a `Slice[T]`, and has the rules of `list[i]`: it borrows `list`. `.share` and `.give` are about the whole list, whose elements all stay as long as the slice does
+- Functions that only read a list take a `Slice`. Those that keep it or change its length take a `Vec`. A slice only becomes a `Vec` with `.toVec()`
+- A part that is not there stops the program, also if `a` is larger than `b`. For at most ten, write `list[..min(10, list.len())]`
+- `list[2..5].mut.sort()` changes that part where it is, and so do `change(list[2..5].mut)`, for a `mut Slice[T]`, `for x in list[2..5].mut: x = 0` and `list[2..5][0] = 1`. `sort`, `sortBy`, `sortWith`, `swap`, `reverse` and `parallelEach` are for both
+- `list[2..5].mut` is only an argument, and not the value of a `let`. What a function gets as a `mut Slice[T]` has a fixed length, so it cannot become another list: `part = [1]` is an error there, and so is passing it to a `mut T` such as that of `replace`
+- `text[a..b]` is a `String`, with positions in bytes. It is no copy if it is long, see Texts
+
 ### Changing Variables
 
 ```python
@@ -193,7 +212,7 @@ ages["Ada"] += 1                   # stops the program if there is no such key, 
 text += "!"
 ```
 
-- `a += b` is `a = a + b`, and there are `-=`, `*=`, `/=` and `%=` too. So it works for every type with a method `add` and so on. Everything after it counts as one value: `a -= b - c` is `a = a - (b - c)`
+- `a += b` adds to what is in `a`, where it is. There are `-=`, `*=`, `/=` and `%=` too. Everything after it counts as one value: `a -= b - c` is `a = a - (b - c)`. For which types it works is in Operators below
 - It is a line of its own, and gives no value. There is no `++`
 - If something else has the old value too, such as a `.share`, that stays as it is
 
@@ -696,8 +715,9 @@ def main() -> () =
 `src/checker/prelude.end` is short and readable, and lists everything. The main parts:
 
 - `[a, b]` makes a `Vec`, `v[i]` is an element, and `for x in v` loops over them. `for x in v.mut` can change them
-- `Vec`: `push`, `pop`, `insert`, `remove`, `len`, `get`, `first`, `last`, `slice`, `map`, `filter`, `find`, `sort`,
+- `Vec`: `push`, `pop`, `insert`, `remove`, `len`, `get`, `first`, `last`, `map`, `filter`, `find`, `sort`,
   `sortBy`, `each`, `fold`, `any`, `all`, `zip`, `flatten`, ...
+- `Slice[T]` is a part of a list, such as `list[2..5]`, and has everything that only reads one. See Parts of a List
 - `Array[T, N]`: `Array.filled(x)`, `Array.build(fn(i) => ...)`, `map`, `fold`, `toVec`, and `v.toArray()`
 - `Map[K, V]`: `m[key]`, `m[key] = value`, `get`, `at`, `contains`, `remove`, `keys()`, `values()`, and `for (key, value) in m`. `Map.new()`
   and `toMap(pairs)` make one. `m.mut.at(key, initial)` is a value that can be changed, and is added if it is not there
@@ -877,7 +897,7 @@ let text = "Grüße"
 text.len()                                    # 7, since it is in bytes, as in Rust
 text.chars().count()                          # 5
 for (at, c) in text.charIndices(): ...        # `at` is a position in bytes
-text.slice(4, 6)                              # "ß". `text.slice(0, 3)` stops the program, since it cuts the `ü`
+text[4..6]                                    # "ß". `text[..3]` stops the program, since it cuts the `ü`
 text.get(0, 3)                                # None
 fromUtf8(bytes)?                              # `fromUtf8Lossy(bytes)` has `\u{fffd}` for what is wrong
 ```
@@ -898,6 +918,7 @@ def page(title: String) -> String = f"""
     """
 ```
 
+- `text[a..b]`, `trim`, `split`, `lines`, `stripPrefix` and so on do not copy parts with more than 64 bytes. Such a part keeps the whole text in the memory. `part.copied()` has memory of its own, for the few lines of a large file that stay for long
 - Positions are bytes, and `find` gives them, so they need no search. They must be at the boundary of a character
 - `chars()` is a cursor and not a list: `peek`, `offset`, `rest` and `nextBack` make small scanners easy. `toVec()` makes a list. It moves,
   since a function that got a copy would not move yours forward. `chars.share` looks ahead
@@ -1297,7 +1318,7 @@ Rules that are easy to miss:
   For editors, all of these variables are the first one (`same_names`)
 - Only a loop with a `break` is an `ExprKind::Loop`, and only one with a `continue` has a `Round` around its body. All that leaves something early has to end the variables on
   the way: `Builder::end_since` in `borrows.rs`, and `Lowering::jump`, which also keeps a `Cleanup` until there
-- `a += b` is `a = a + b` in the typed tree, with every computed index in a variable before (`same_place`), so that the place is only found once. For a `Map`, it is the place of the value, so the new one cannot change the map (`assign_with`). `const n += 1` is already `const n = n + 1` after the parser
+- `a += b` is in `assign_with`. For numbers, the other side goes into a variable first, and then every computed index (`same_place`), so that the place is only found once. All others call a method with a `mut`, which is looked up after the other side too. `const n += 1` is already `const n = n + 1` after the parser
 - Calls of `bitAnd` and so on become a `BinaryOp` once a body is checked (`write_bits`), so they are single instructions. Their bodies in the prelude are never compiled into a call. How far a number is shifted stays an `i32` in the typed tree, and `Value::Count` converts it
 - `f"{a} b"` calls `shownText` of the prelude for each value, and puts the results together with `+`, or with `joined` if there are more than three parts, whichever is faster. A format calls the methods of the library, also if the type has one with the same name (`with_digits` and `formatted`). After `body.rs`, nothing knows about such texts
 - `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression
@@ -1347,6 +1368,11 @@ Rules that are easy to miss:
   there before, such as `self.run`, and a copy of that is independent of `self` (`is_reference` in `borrows.rs`)
 - What a function value gives can only be borrowed from the captured variables that `given` in `borrows.rs` finds, by looking
   at its body. The other loans of the function are `is_for_calls`. That mark is lost when it goes through another function
+- `v[a..b]` is an `ast::Expr::Index` with a `Range`, which is only possible there. It becomes a call of `partOf`, `restOf` or `wholeOf` of the prelude, which give a `ref[self] Slice[T]`. In a compiled program, that is another owner of the list.
+  For a new value and with `.give`, it is `givenPartOf` and so on, which own it (`slice_with` in `body.rs`). `fit` does the same with a `Vec` where a `Slice` is expected, and `find_method` finds the methods of a `Slice` for a `Vec`. So
+  they are only written once, except for `len`, `isEmpty`, `get`, `first` and `last`, where counting an owner would cost too much. Where a function returns `v[a..]`, `is_slice_of` in `permissions.rs` makes the list move. `s[i]` is `s.whole[s.placeOf(i)]`
+- `v[a..b].mut` is a call of `mutPartOf` or `mutRestOf` (`Expr::is_lent_part`), which is never there in a compiled program. `take_part` in `lower.rs` moves the list into a slice before the call, and back after it. So the list has one owner, and is not copied. Nobody
+  can look at it in between, since it is borrowed. That only works for arguments, which `permissions.rs` makes sure of. Nothing else may take the place of such a slice, or the rest of the list would be gone (`is_others_part`). `v[a..b][i]` as a place is a call of `elementOfPart`
 - `m[key]` of a `Map` is `m.kept.allValues[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
   `Map` or `Set` goes through positions. `m[key] = value` calls `set`
 - `ExprKind::Closure` has a `Body` with variables of its own. `children` does not go into it, `visit` does
@@ -1495,7 +1521,9 @@ Rules that are easy to miss:
 - A C library can call `setlocale`, and then `snprintf` and `strtod` use a comma in many countries. `use_point` and `end_tryToFloat` in `runtime.c` make up for that, so everything else that
   writes or reads numbers with a point in C has to use them. `tests/run/decimal_point` only tests something where such a country is installed
 - A `String` has as much room as all with a similar length (`text_size`), so that `text += x` seldom moves it. Every text has to come from `allocate` in `runtime.c`, or has to have that much room
-- After the bytes of a `String` is a zero, for C. Functions of the runtime that make one shorter have to write it again
+- A `String` has the address of its bytes. They come right after that, in `own`, or are in another text that this is a part of. Then `own` has the address of the whole one, which is never a part itself, and of which the part is an owner. So only `part_of` in
+  `runtime.c` makes them, `end_free_text` releases them, and only a text that is no part can be written to
+- After the bytes of a `String` is a zero, for C. Functions of the runtime that make one shorter have to write it again. A part has none, so `end_text_for_c` makes a copy for a call of C
 - A `Foreign` in the runtime is a handle of C. Its lock is that of the whole that it is a part of. Several are always locked in the same order.
   The same thread can take it again, since C can call the program, which calls C. Waiting for one counts as waiting, so deadlocks are found
 - Threads that C has started only count as running between `end_enter` and `end_leave`, around calls of functions that C can keep

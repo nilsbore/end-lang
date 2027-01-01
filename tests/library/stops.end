@@ -51,7 +51,7 @@ def test "a key that is not there" =
 
 def test "a cut through a character" =
     shouldStop("0 to 2 is not a part of this text with 7 bytes, or cuts a character")
-    "aéaéa".slice(0, 2)
+    print("aéaéa"[..2])
 
 # Where the function was called, and not where it noticed
 
@@ -61,8 +61,8 @@ def test "functions of the library say who called them" =
     v.mut.insert(4, 1)
 
 def test "also through others of the library" =
-    shouldStop("stops.end:65:11: index 0 is outside of the 0 elements")
-    print(none.slice(0, 1))
+    shouldStop("stops.end:65:11: 0..1 is not a part of the 0 elements")
+    print(none[..1])
 
 def test "a recursion without an end" =
     shouldStop("too many calls inside each other")

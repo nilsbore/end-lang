@@ -11,20 +11,25 @@ type .Missing record 8 counted name 0 String
 type .Empty record 8 counted name 0 String
 type Option[.Tree] enum 24 counted i8 | None 0  | Some 1 0 8 .Tree
 type Vec[String] vec 8 counted String
+type Slice[.Tree] record 16 counted length 0 i32 , start 4 i32 , whole 8 Vec[.Tree]
 type (.Tree)->() function 8 counted ( borrowed .Tree ) -> ()
 type (i32) record 4 bits 0 0 i32
 type (Vec[String]) record 8 counted 0 0 Vec[String]
 type (String) record 8 counted 0 0 String
+type Range record 8 bits end 0 i32 , start 4 i32
 type Field[(i32)] record 24 counted hasDefault 0 bool , name 8 String , of_compiler 16 () , position 16 i32
 type Field[(Vec[String])] record 24 counted hasDefault 0 bool , name 8 String , of_compiler 16 () , position 16 i32
 type Field[(String)] record 24 counted hasDefault 0 bool , name 8 String , of_compiler 16 () , position 16 i32
+type Slice[String] record 16 counted length 0 i32 , start 4 i32 , whole 8 Vec[String]
 
 declare "-prelude:-prelude.ToString^String.toString" ( borrowed String ) -> String
 declare "-prelude:-prelude.ToString^i32.toString" ( borrowed i32 ) -> String
 declare "-prelude:-prelude.Vec[T].len[.Tree]" ( borrowed Vec[.Tree] ) -> i32
+declare "-prelude:-prelude.Vec[T].len[String]" ( borrowed Vec[String] ) -> i32
 declare "-prelude:-prelude.Vec[T].push[String]" ( pointer Vec[String] , owned String ) -> ()
-declare "-prelude:join" ( borrowed Vec[String] , borrowed String ) -> String
+declare "-prelude:join" ( borrowed Slice[String] , borrowed String ) -> String
 declare "-prelude:printLine" ( borrowed String ) -> ()
+declare "-prelude:range" ( borrowed i32 , borrowed i32 ) -> Range
 
 function ":size" ( borrowed .Tree ) -> i32
   var %0_tree borrowed .Tree
@@ -158,15 +163,20 @@ function ":names" ( borrowed Vec[.Tree] ) -> Vec[String]
   var %1_found owned Vec[String]
   var %2 owned ()
   var %3 owned ()
-  var %4 owned (.Tree)->()
-  var %5 owned Vec[String] result
+  var %4 owned Slice[.Tree]
+  var %5 owned Slice[.Tree]
+  var %6 owned (.Tree)->()
+  var %7 owned Vec[String] result
 block 0
   holds %0
   %1_found = list
-  %4 = closure "fn 0 in :names" mut %1_found
-  %3 = call "-prelude:-prelude.Vec[T].each[.Tree]" borrow read %0_trees , lend %4
+  %5 = call "-prelude:-prelude.Vec[T].wholeOf[.Tree]" borrow read %0_trees
+  %4 = move %5
+  %6 = closure "fn 0 in :names" mut %1_found
+  %3 = call "-prelude:-prelude.Slice[T].each[.Tree]" borrow read %4 , lend %6
+  release %6
   release %4
-  %5 = move %1_found
+  %7 = move %1_found
   return
 
 function ":main" ( ) -> ()
@@ -312,6 +322,18 @@ block 3
   %2 = case 1 copy %0_self[0]
   goto 2
 
+function "-prelude:-prelude.Vec[T].wholeOf[.Tree]" ( borrowed Vec[.Tree] ) -> Slice[.Tree]
+  var %0_self borrowed Vec[.Tree]
+  var %1 owned Slice[.Tree]
+  var %2 owned i32
+  var %3 owned Slice[.Tree] result
+block 0
+  holds %0
+  %2 = call "-prelude:-prelude.Vec[T].len[.Tree]" borrow read %0_self
+  %1 = record copy %2 , const 0 i32 , copy %0_self
+  %3 = move %1
+  return
+
 function "fn 0 in :names" ( borrowed .Tree ) -> ()
   captures %1_found
   var %0_tree borrowed .Tree
@@ -322,36 +344,48 @@ block 0
   %2 = call "-prelude:-prelude.Vec[T].push[String]" mut %1_found , own copy %0_tree.1_name
   return
 
-function "-prelude:-prelude.Vec[T].each[.Tree]" ( borrowed Vec[.Tree] , pointer lent (.Tree)->() ) -> ()
-  var %0_self borrowed Vec[.Tree]
+function "-prelude:-prelude.Slice[T].each[.Tree]" ( borrowed Slice[.Tree] , pointer lent (.Tree)->() ) -> ()
+  var %0_self borrowed Slice[.Tree]
   var %1_f pointer lent (.Tree)->()
-  var %2_item borrowed .Tree
-  var %3 owned ()
-  var %4 owned i32
-  var %5 owned i32
-  var %6 owned bool
+  var %2 borrowed Slice[.Tree]
+  var %3 owned i32
+  var %4_item borrowed .Tree
+  var %5 owned ()
+  var %6 owned ()
   var %7 owned ()
-  var %8 owned () result
+  var %8 owned Range
+  var %9 owned i32
+  var %10 owned i32
+  var %11 owned bool
+  var %12 owned ()
+  var %13 owned ()
+  var %14 owned i32
+  var %15 owned ()
+  var %16 owned () result
 block 0
-  holds %0 %1 %8
+  holds %0 %1 %16
   loan %1_f changes %outside
-  %4 = const 0 i32
+  %2 = borrow %0_self
+  %8 = call "-prelude:-prelude.Slice[T].places[.Tree]" borrow read %2
+  %9 = copy %8.1_start
+  %10 = copy %8.0_end
   goto 1
 block 1
-  holds %0 %1 %4 %8
+  holds %1 %2 %9 %10 %16
   loan %1_f changes %outside
-  %5 = length %0_self
-  %6 = binary lt read %4 , read %5
-  branch 2 3 read %6
+  %11 = binary lt read %9 , read %10
+  branch 2 3 read %11
 block 2
-  holds %0 %1 %4 %8
+  holds %1 %2 %9 %10 %16
   loan %1_f changes %outside
-  %2_item = borrow %0_self[%4]
-  %4 = binary add read %4 , const 1 i32
-  %7 = apply lend %1_f , borrow read %2_item
+  %3 = copy %9
+  %9 = binary add read %9 , const 1 i32
+  %14 = copy %3
+  %4_item = borrow %2.2_whole[%14]
+  %15 = apply lend %1_f , borrow read %4_item
   goto 1
 block 3
-  holds %8
+  holds %16
   return
 
 function "-prelude:print[(i32)]" ( borrowed (i32) ) -> ()
@@ -385,6 +419,16 @@ block 0
   %1 = call "-prelude:spaced[(String)]" borrow read %0_values
   %2 = call "-prelude:printLine" borrow read %1
   release %1
+  return
+
+function "-prelude:-prelude.Slice[T].places[.Tree]" ( borrowed Slice[.Tree] ) -> Range
+  var %0_self borrowed Slice[.Tree]
+  var %1 owned i32
+  var %2 owned Range result
+block 0
+  holds %0
+  %1 = binary add read %0_self.1_start , read %0_self.0_length
+  %2 = call "-prelude:range" borrow read %0_self.1_start , borrow read %1
   return
 
 function "-prelude:spaced[(i32)]" ( borrowed (i32) ) -> String
@@ -548,42 +592,94 @@ block 4
 
 function "-prelude:-prelude.ToString^-prelude.Vec[T].toString[String]" ( borrowed Vec[String] ) -> String
   var %0_self borrowed Vec[String]
+  var %1 owned Slice[String]
+  var %2 owned Slice[String]
+  var %3 owned String result
+block 0
+  holds %0
+  %2 = call "-prelude:-prelude.Vec[T].wholeOf[String]" borrow read %0_self
+  %1 = move %2
+  %3 = call "-prelude:-prelude.ToString^-prelude.Slice[T].toString[String]" borrow read %1
+  release %1
+  return
+
+function "-prelude:-prelude.Vec[T].wholeOf[String]" ( borrowed Vec[String] ) -> Slice[String]
+  var %0_self borrowed Vec[String]
+  var %1 owned Slice[String]
+  var %2 owned i32
+  var %3 owned Slice[String] result
+block 0
+  holds %0
+  %2 = call "-prelude:-prelude.Vec[T].len[String]" borrow read %0_self
+  %1 = record copy %2 , const 0 i32 , copy %0_self
+  %3 = move %1
+  return
+
+function "-prelude:-prelude.ToString^-prelude.Slice[T].toString[String]" ( borrowed Slice[String] ) -> String
+  var %0_self borrowed Slice[String]
   var %1_parts owned Vec[String]
-  var %2_item borrowed String
-  var %3 owned ()
-  var %4 owned ()
-  var %5 owned i32
-  var %6 owned i32
-  var %7 owned bool
+  var %2 borrowed Slice[String]
+  var %3 owned i32
+  var %4_item borrowed String
+  var %5 owned ()
+  var %6 owned ()
+  var %7 owned ()
   var %8 owned ()
-  var %9 owned String
-  var %10 owned String
-  var %11 owned String
-  var %12 owned String result
+  var %9 owned Range
+  var %10 owned i32
+  var %11 owned i32
+  var %12 owned bool
+  var %13 owned ()
+  var %14 owned ()
+  var %15 owned i32
+  var %16 owned ()
+  var %17 owned String
+  var %18 owned String
+  var %19 owned String
+  var %20 owned Slice[String]
+  var %21 owned Slice[String]
+  var %22 owned String result
 block 0
   holds %0
   %1_parts = list
-  %5 = const 0 i32
+  %2 = borrow %0_self
+  %9 = call "-prelude:-prelude.Slice[T].places[String]" borrow read %2
+  %10 = copy %9.1_start
+  %11 = copy %9.0_end
   goto 1
 block 1
-  holds %0 %1 %5
-  %6 = length %0_self
-  %7 = binary lt read %5 , read %6
-  branch 2 3 read %7
+  holds %1 %2 %10 %11
+  %12 = binary lt read %10 , read %11
+  branch 2 3 read %12
 block 2
-  holds %0 %1 %5
-  %2_item = borrow %0_self[%5]
-  %5 = binary add read %5 , const 1 i32
-  %9 = call "-prelude:-prelude.ToString^String.toString" borrow read %2_item
-  %8 = call "-prelude:-prelude.Vec[T].push[String]" mut %1_parts , own move %9
+  holds %1 %2 %10 %11
+  %3 = copy %10
+  %10 = binary add read %10 , const 1 i32
+  %15 = copy %3
+  %4_item = borrow %2.2_whole[%15]
+  %17 = call "-prelude:-prelude.ToString^String.toString" borrow read %4_item
+  %16 = call "-prelude:-prelude.Vec[T].push[String]" mut %1_parts , own move %17
   goto 1
 block 3
   holds %1
-  %11 = call "-prelude:join" borrow read %1_parts , borrow const ", " String
+  %21 = call "-prelude:-prelude.Vec[T].wholeOf[String]" borrow read %1_parts
   release %1_parts
-  %10 = binary add const "[" String , read %11
-  release %11
-  %12 = binary add read %10 , const "]" String
-  release %10
+  %20 = move %21
+  %19 = call "-prelude:join" borrow read %20 , borrow const ", " String
+  release %20
+  %18 = binary add const "[" String , read %19
+  release %19
+  %22 = binary add read %18 , const "]" String
+  release %18
+  return
+
+function "-prelude:-prelude.Slice[T].places[String]" ( borrowed Slice[String] ) -> Range
+  var %0_self borrowed Slice[String]
+  var %1 owned i32
+  var %2 owned Range result
+block 0
+  holds %0
+  %1 = binary add read %0_self.1_start , read %0_self.0_length
+  %2 = call "-prelude:range" borrow read %0_self.1_start , borrow read %1
   return
 

@@ -48,18 +48,18 @@ def (ToString & Report).toString(self: Report) -> String =
     lines.mut.append(section("Best customers", largest(self.customers, 5)))
     join(lines, "\n") + "\n"
 
-def section(title: String, sums: Vec[(String, Sum)]) -> Vec[String] =
+def section(title: String, sums: Slice[(String, Sum)]) -> Vec[String] =
     let lines: Vec[String] = ["", title]
     for (name, sum) in sums: lines.mut.push(line(name, sum))
     lines
 
 # By money, then by name, so that the order is always the same
-def largest(sums: Map[String, Sum], count: i32) -> Vec[(String, Sum)] =
+def largest(sums: Map[String, Sum], count: i32) -> Slice[(String, Sum)] =
     let all = entries(sums)
     all.mut.sortBy(fn(entry) =>
         let (name, sum) = entry
         (-sum.cents, name))
-    all.slice(0, min(count, all.len()))
+    all[..min(count, all.len())]
 
 def entries(map: Map[K, V]) -> Vec[(K, V)] for K: type, V: type =
     let found: Vec[(K, V)] = []

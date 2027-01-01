@@ -114,7 +114,7 @@ def said(bytes: Vec[u8], size: i32) -> (String, String) =
         read = fn() => Ok(position.change(fn(at) =>
             let start = at
             at = min(at + size, bytes.len())
-            bytes.slice(start, at))),
+            bytes[start..at].toVec())),
         write = fn(bytes) => Ok(answers.change(fn(all) => all.mut.extend(bytes))),
     }
     let socket = newWebSocket(wire.give, false).atMost(1000)

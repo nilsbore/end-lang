@@ -157,6 +157,8 @@ stands still. It also has a program for each kind of mistake, which the checker 
 
 ## The promise of the runtime
 
+A text can be a part of another one (`part_of` in `runtime.c`), and is an owner of that then. Only the runtime knows that: to the checker and the proof, a text has nothing in it. Such an owner can only make the whole text stay for longer, and never shorter. `promises.c` counts it too, so none is forgotten.
+
 `--sanitize=promises` checks the promise at every call of the about 170 functions in the runtime and the C code of the library, and at every `unique` and `release`. Before a call, `src/codegen/promises.c` writes down all objects that the arguments lead to. Owners that
 are neither arguments nor in one of these objects belong to somebody else. Afterwards, everything that such an owner leads to has to be there, unchanged, and with exactly the owners that it should have.
 

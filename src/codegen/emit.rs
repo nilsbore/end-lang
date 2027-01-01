@@ -24,6 +24,7 @@ pub const BOX_HEADER: u64 = 8;
 
 /// In a `Vec`, counting from its start: the number of elements, and the elements.
 /// After the count and the length.
+/// Where the address of the bytes is.
 const STRING_BYTES: u64 = 16;
 const VEC_LENGTH: u64 = 8;
 const VEC_CAPACITY: u64 = 16;
@@ -516,7 +517,7 @@ impl<'a> ModuleWriter<'a> {
         let length = text.len();
         let _ = writeln!(
             self.text,
-            "{} = private unnamed_addr constant {{ i64, i64, [{} x i8] }} {{ i64 0, i64 {}, [{1} x i8] c\"{}\\00\" }}, align 8",
+            "{} = private unnamed_addr constant {{ i64, i64, ptr, [{} x i8] }} {{ i64 0, i64 {}, ptr getelementptr (i8, ptr {0}, i64 24), [{1} x i8] c\"{}\\00\" }}, align 8",
             name,
             length + 1,
             length,
@@ -1490,8 +1491,8 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             self.module.runtime("void @end_free_box(ptr, ptr)");
             self.line(format!("call void @end_free_box(ptr {}, ptr {})", object, release));
         } else {
-            self.module.runtime("void @free(ptr)");
-            self.line(format!("call void @free(ptr {})", object));
+            self.module.runtime("void @end_free_text(ptr)");
+            self.line(format!("call void @end_free_text(ptr {})", object));
         }
         self.line(format!("br label %{}.next", label));
         let _ = writeln!(self.body, "{}.next:", label);
@@ -2282,15 +2283,24 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         let mut args = Vec::new();
         let mut handles = Vec::new();
         let mut owned = Vec::new();
+        let mut texts = Vec::new();
         for (index, (ty, passing)) in signature.params.iter().enumerate() {
             let param = format!("%p{}", index + is_in_memory as usize);
             match foreign::cross(env, ty).expect("the checker allows nothing else") {
                 Cross::Prim(prim) => args.push(format!("{} {}", c_type(prim), param)),
                 cross @ (Cross::Text | Cross::List(_)) => {
-                    let start = if cross == Cross::Text { STRING_BYTES } else { VEC_ELEMENTS };
                     let view = self.fresh();
                     let _ = writeln!(self.entry, "  {} = alloca {{ ptr, i64 }}, align 8", view);
-                    let (bytes, length) = (self.offset(&param, start), self.length(&param));
+                    let bytes = if cross == Cross::Text {
+                        self.module.runtime("ptr @end_text_for_c(ptr)");
+                        let used = self.value(format!("call ptr @end_text_for_c(ptr {})", param));
+                        let place = self.offset(&used, STRING_BYTES);
+                        texts.push((param.clone(), used));
+                        self.value(format!("load ptr, ptr {}, align 8", place))
+                    } else {
+                        self.offset(&param, VEC_ELEMENTS)
+                    };
+                    let length = self.length(&param);
                     self.line(format!("store ptr {}, ptr {}, align 8", bytes, view));
                     let place = self.offset(&view, 8);
                     self.line(format!("store i64 {}, ptr {}, align 8", length, place));
@@ -2368,6 +2378,10 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         };
         if let Some(lock) = &lock {
             self.line(format!("call void @end_unlock_handles{}", lock));
+        }
+        for (text, used) in texts {
+            self.module.runtime("void @end_text_after_c(ptr, ptr)");
+            self.line(format!("call void @end_text_after_c(ptr {}, ptr {})", text, used));
         }
         // C has made itself another owner if it keeps them.
         for (space, ty) in owned {
@@ -2499,9 +2513,9 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 let LayoutKind::Vec(element) = &layout.kind else { unreachable!("{:?}", signature) };
                 self.own_vec("%p0", element)?;
                 let size = self.layout(element)?.size;
-                self.module.runtime("void @end_change_parts(ptr, i64, i32, ptr)");
+                self.module.runtime("void @end_change_parts(ptr, i64, i32, i32, i32, ptr)");
                 let vec = self.value("load ptr, ptr %p0, align 8");
-                self.line(format!("call void @end_change_parts(ptr {}, i64 {}, i32 %p1, ptr %p2)", vec, size));
+                self.line(format!("call void @end_change_parts(ptr {}, i64 {}, i32 %p1, i32 %p2, i32 %p3, ptr %p4)", vec, size));
                 self.line("ret void");
                 return Ok(());
             }

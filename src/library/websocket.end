@@ -161,7 +161,7 @@ def WebSocket.take(self: WebSocket, incoming: mut Incoming, count: i32) -> Resul
                 return Err(ConnectionLost(message = "the connection ended without a goodbye"))
             incoming.is_checking = false
             if incoming.at > 0:
-                incoming.bytes = incoming.bytes.slice(incoming.at, incoming.bytes.len())
+                incoming.bytes = incoming.bytes[incoming.at..].toVec()
                 incoming.at = 0
             incoming.bytes.mut.extend(bytes)
         | Err(TimedOut) =>
@@ -175,7 +175,7 @@ def WebSocket.take(self: WebSocket, incoming: mut Incoming, count: i32) -> Resul
             return Err(e)
     let start = incoming.at
     incoming.at = start + count
-    Ok(incoming.bytes.slice(start, start + count))
+    Ok(incoming.bytes[start..start + count].toVec())
 
 def WebSocket.next(self: WebSocket, incoming: mut Incoming) -> Result[Option[Message], SocketError] =
     while true:
@@ -219,7 +219,7 @@ def WebSocket.next(self: WebSocket, incoming: mut Incoming) -> Result[Option[Mes
 def WebSocket.ended(self: WebSocket, incoming: mut Incoming, bytes: Vec[u8]) -> Result[Option[Message], SocketError] =
     let code = if bytes.len() < 2: 0 else: i32(bytes[0]) * 256 + i32(bytes[1])
     if bytes.len() == 1 or code != 0 and not isCode(code): return Err(self.fail(incoming.mut, 1002, "a goodbye with a wrong code"))
-    let Ok(reason) = fromUtf8(bytes.slice(min(bytes.len(), 2), bytes.len())) else:
+    let Ok(reason) = fromUtf8(bytes[min(bytes.len(), 2)..]) else:
         return Err(self.fail(incoming.mut, 1007, "a reason that is not valid UTF-8"))
     incoming.is_over = true
     sendGoodbye(self.wire.write, self.outgoing, self.is_client, code, "").or(())

@@ -272,7 +272,7 @@ def test "old backups" =
         names.mut.push(makeBackup(place.store, place.source, []).orPanic().name)
     let removed = prune(place.store, 2).orPanic()
     assertEqual((removed.snapshots, removed.objects), (2, 2))
-    assertEqual(place.store.list(snapshots).orPanic(), names.slice(2, 4))
+    assertEqual(place.store.list(snapshots).orPanic(), names[2..4].toVec())
     assertEqual(check(place.store, false).orPanic().problems, [])
 
 def test "what was left in the middle" =

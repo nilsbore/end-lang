@@ -218,6 +218,13 @@ fn unconverted(expr: &Expr) -> &Expr {
     }
 }
 
+/// A list that is in a slice while a call changes that.
+struct Taken {
+    list: Place,
+    part: Place,
+    give_back: Callee,
+}
+
 /// Whether this is a `.share` of a place, which does not change with it.
 fn is_share(expr: &Expr) -> bool {
     match &expr.kind {
@@ -800,21 +807,64 @@ impl<'a> Lowering<'a> {
             }
         };
         let (lent, others): (Vec<_>, Vec<_>) = args.iter().partition(|(index, arg)| passed[*index] == Passing::Mut && arg.is_lent(env));
+        let mut taken = Vec::new();
         // Evaluated in the order they are written, except for what another call lends, and passed in the order of the parameters.
         let mut args: Vec<_> = others
             .into_iter()
             .chain(lent)
             .map(|(index, arg)| match passed[*index] {
-                Passing::Mut => {
-                    (*index, Argument::Mut(self.place(arg)))
-                }
+                Passing::Mut if arg.is_lent_part(env) => (*index, Argument::Mut(self.take_part(arg, &mut taken))),
+                Passing::Mut => (*index, Argument::Mut(self.place(arg))),
                 Passing::Own => (*index, Argument::Value(self.operand(arg, Mode::Copy, &all))),
                 _ => (*index, Argument::Value(self.operand(arg, Mode::Borrow, &all))),
             })
             .collect();
         args.sort_by_key(|(index, _)| *index);
         let args = args.into_iter().map(|(_, arg)| arg).collect();
-        Value::Call(callee, args)
+        let call = Value::Call(callee, args);
+        if taken.is_empty() {
+            return call;
+        }
+        let ty = if expr.ty == Ty::Never { Ty::unit() } else { expr.ty.clone() };
+        let result = self.temporary(&ty);
+        self.assign(result.clone(), call, &expr.span);
+        for Taken { list, part, give_back } in taken.into_iter().rev() {
+            let nothing = self.temporary(&Ty::unit());
+            let args = vec![Argument::Mut(list), Argument::Value(Operand::Place(part, Mode::Copy))];
+            self.assign(nothing, Value::Call(give_back, args), &expr.span);
+        }
+        Value::Use(Operand::Place(result, Mode::Copy))
+    }
+
+    /// For `list[a..b].mut`, the list moves into a slice, which is changed and then moved back. Nobody can look at the list in between, as it is borrowed.
+    fn take_part(&mut self, part: &Expr, taken: &mut Vec<Taken>) -> Place {
+        let ExprKind::Call(typed::Callee::Func(id, type_args), args) = &part.kind else { unreachable!("{:?}", part) };
+        // These can still look at the list.
+        let mut all = Vec::new();
+        for (_, arg) in &args[1..] {
+            let value = self.temporary(&arg.ty);
+            self.store(arg, value.clone());
+            all.push(Argument::Value(Operand::Place(value, Mode::Borrow)));
+        }
+        let place = match args[0].1.is_lent_part(self.env) {
+            true => self.take_part(&args[0].1, taken),
+            false => self.place(&args[0].1),
+        };
+        let list = self.temporary(&args[0].1.ty);
+        self.locals[list.local].kind = LocalKind::Pointer;
+        self.locals[list.local].needs = vec![place.local];
+        self.assign(list.clone(), Value::Address(place), &part.span);
+        let method = |name: &str| {
+            let (head, _) = self.env.methods.iter().find(|(_, other)| *other == id).expect("it is a method");
+            Callee::Func(self.env.methods[&(head.0.clone(), name.to_string())], type_args.clone())
+        };
+        let name = if self.env.func(*id).name == "mutPartOf" { "takePart" } else { "takeRest" };
+        let (take, give_back) = (method(name), method("giveBack"));
+        all.insert(0, Argument::Mut(list.clone()));
+        let slice = self.temporary(part.ty.unheld());
+        self.assign(slice.clone(), Value::Call(take, all), &part.span);
+        taken.push(Taken { list, part: slice.clone(), give_back });
+        slice
     }
 
     /// Go to `otherwise` if the value does not match.

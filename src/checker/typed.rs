@@ -357,6 +357,11 @@ impl Expr {
         }
     }
 
+    /// Whether this is `list[a..b].mut`, which is only an argument, and lends something that is there until the call is done.
+    pub fn is_lent_part(&self, env: &Env) -> bool {
+        matches!(&self.kind, ExprKind::Call(Callee::Func(id, _), _) if id.module == PRELUDE && matches!(&env.func(*id).name[..], "mutPartOf" | "mutRestOf"))
+    }
+
     /// Whether an argument is what another call lends, or a part of that, or an element. This is only looked up when the call with this argument starts, after
     /// all others, because these could use or change what it is a part of.
     pub fn is_lent(&self, env: &Env) -> bool {

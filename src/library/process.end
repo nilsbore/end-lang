@@ -22,7 +22,7 @@ def MustUse & Command
 
 # It is searched where the shell would look for it, if the name has no `/`. `args` has no default on purpose: `command("rm -r a")` is an error like this, and would
 # otherwise look for a program with that name.
-export def command(program: String, args: Vec[String]) -> Command =
+export def command(program: String, args: Slice[String]) -> Command =
     let words = [program]
     words.mut.extend(args)
     {words, directory = path(""), variables = [], input = None, limit = None}

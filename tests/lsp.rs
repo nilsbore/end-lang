@@ -208,7 +208,7 @@ fn names_are_explained_and_found() {
     let library = editor.name(&found["uri"]);
     let text = fs::read_to_string(&library).unwrap();
     let line = text.lines().nth(found["range"]["start"]["line"].as_u64().unwrap() as usize).unwrap();
-    assert!(line.starts_with("export def Vec[T].map("), "{}", line);
+    assert!(line.starts_with("export def Slice[T].map("), "{}", line);
     // That is not a program with mistakes.
     editor.open(&library, &text);
     assert!(editor.problems(&library).is_empty());

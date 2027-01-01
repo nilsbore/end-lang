@@ -34,5 +34,5 @@ def main() -> () =
     let sorted: Vec[Count] = []
     for (word, times) in counts: sorted.mut.push({word, times})
     sorted.mut.sort()
-    for count in sorted.slice(0, min(10, sorted.len())):
+    for count in sorted[..min(10, sorted.len())]:
         print(f"{count.times} {count.word}")

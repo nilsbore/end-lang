@@ -84,10 +84,10 @@ def unescaped(text: String) -> Vec[u8] =
         | Some('\\') => bytes.mut.push(match chars.mut.next():
             | Some('n') => 10
             | Some('x') =>
-                let code = chars.rest().slice(0, 2)
+                let code = chars.rest()[..2]
                 chars.mut.next()
                 chars.mut.next()
-                u8(hex(code.slice(0, 1)) * 16 + hex(code.slice(1, 2)))
+                u8(hex(code[..1]) * 16 + hex(code[1..2]))
             | _ => 92)
         | Some(c) => bytes.mut.push(u8(u32(c)))
 

@@ -11,7 +11,7 @@ export def partSize: i32 = 1000000
 
 # The checksum, and the name with it
 export def sumOf(bytes: Vec[u8]) -> String = sha256(bytes).toString()
-export def nameOf(sum: String) -> String = f"objects/{sum.slice(0, 2)}/{sum}"
+export def nameOf(sum: String) -> String = f"objects/{sum[..2]}/{sum}"
 export def sumIn(name: String) -> String = path(name).name()
 
 # The content, if it is what the name says

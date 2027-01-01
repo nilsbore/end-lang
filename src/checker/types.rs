@@ -1094,6 +1094,10 @@ impl Env {
         }
     }
 
+    pub fn is_slice(&self, ty: &Ty) -> bool {
+        matches!(ty.unheld(), Ty::Named(id, _) if Some(*id) == self.prelude_type("Slice"))
+    }
+
     pub fn is_prelude_func(&self, id: FuncId, name: &str) -> bool {
         id.module == PRELUDE && self.func(id).name == name
     }

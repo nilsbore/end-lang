@@ -718,7 +718,7 @@ What got in the way of an ordinary program of 470 lines. What is left is not don
 
 - A length in characters would take time for each call, and a position in characters for each use. So bytes are the honest unit.
 - `chars()` walks through the text instead of making a list, which took four bytes for each character.
-- `text.slice(start, end)` gives a new text, and does not borrow. `text[start..end]` would need ranges as values in an index.
+- `text[start..end]` is a text, and does not borrow. A long one points into the whole text, see Parts of lists.
 - `graphemes()` goes through what people see as characters (extended grapheme clusters). Rust leaves that to a package, but there
   are none here, and every text field needs it. Tests compare it with the cases of Unicode, and with `unicode-segmentation`.
 - Normal forms are not in the library. `"é"` can be written in two ways, which are not equal. Neither is the width of characters
@@ -1551,6 +1551,44 @@ About the defaults:
 - The one that implements a trait has none, and neither have functions, since their arguments say what the type parameters are
 - The name of a type in a default means what it does in the module with the definition, also if that is private there
 - Errors leave out what is the default: "`V` does not implement `Add`", and not `Add[V, V]`
+
+#### Parts of lists
+
+Decided on 2027-01-01, with the user. Until then, `list.slice(a, b)` copied, and 40 % of all calls had to write `x.slice(a, x.len())`.
+
+| | |
+|---|---|
+| `list[2..5]` | borrows `list`, like `list[2]` |
+| `list[2..5].share` | another owner of `list`, without a copy |
+| `list[2..5].give` | moves `list` into the slice. `return list[2..5]` does that by itself |
+| `list[2..5].mut` | changes that part of `list` where it is, as an argument or in a loop |
+| `list[2..5].toVec()` | the only one that copies |
+
+- **The word comes last,** as in `list[2].mut`, and not `list.mut[2..5]`. So `[2]` can become `[2..5]` without moving the word, and `rows[1..][0].tags.mut` needs no rules of its own. `list[a..b].word` is a slice of `list.word`, so `.give` is possible wherever `list.give` is.
+  `list[0].give` is not, since it would leave a hole
+- **`Slice[T]` is a type of its own.** If a `Vec` were a slice, it would not be clear what `list[2..5].mut.push(x)` does to the rest. So: take a `Slice` to read a list, and a `Vec` to keep it or change its length. Rust has the same two
+- **Every method is written once,** for `Slice`, and a `Vec` has them too. `map` and `filter` still give a `Vec`
+- A slice keeps the whole list in the memory. That is what a `.share` costs, and why `.toVec()` is there
+- `a..b` is no value, only an index, and loops keep `range(a, b)`. A part that is not there stops the program, and so does an `a` that is larger than `b`. `slice` gave an empty list then, which hid mistakes
+
+- [x] 1. `list[a..b]` with borrowing, `.share` and `.give`, and the methods that read
+- [x] 2. `list[a..b].mut` as an argument and in loops, and `list[a..b][i] = x`. For a call, the list moves into a slice, and back afterwards. So nothing is copied, and the last form of a program needed no new statements
+- [x] 3. Texts: a part with more than 64 bytes points into the whole text. 100 KB in one paragraph took `examples/site` 109 ms, and now 7 ms
+
+About the second step:
+
+- `let part = list[2..5].mut` is not possible. The list would have to move back wherever the variable ends, also on the way out of a loop or function. Nothing needed it so far
+- A `mut Slice[T]` cannot become another list, as the rest of the whole one would be lost. So it is only passed on to functions that ask for a `mut Slice[T]`, and not for any `mut T`
+
+About the third step:
+
+- The first idea was a `String` with 16 bytes. Instead, a part is an object of its own, with the address of its bytes and that of the whole text. So a `String` is still one address, and what the compiler, the proof and the code in C know about texts stays the same.
+  A part costs as much as allocating 32 bytes, which a short copy needs too. That is why short ones are copies
+- A part keeps the whole text in the memory. With 64 bytes as the limit, a word never does, but a long line can. `copied()` is for that. Java had parts like these until 2012, and gave them up for this reason, but there, also a single letter kept everything
+- C needs a zero at the end, so a part is copied for a call of C
+- Only the runtime knows about parts. `--sanitize=promises` counts the owner that a part is of the whole text
+
+- [ ] A borrowed slice counts as an owner while it is used. That is around 4 ns, and 20 ns once there are threads, for each `any` or `find` of a `Vec` too. Such a slice does not need it, but the last form of a program can only borrow places, and not build something around them
 
 #### Functions that change what they capture
 

@@ -8,6 +8,8 @@ def isEven(n: i32) -> bool = c
 def negative(n: i8) -> i8 = c
 def shout(text: String) -> String = c
 def count(text: String, byte: u8) -> i64 = c
+# What C finds before the zero
+def untilZero(text: String) -> i64 = c
 def sum(numbers: Vec[i32]) -> i64 = c
 def doubled(numbers: Vec[f64]) -> Vec[f64] = c
 def divide(a: i32, b: i32) -> {quotient: i32, rest: i32, exact: bool, long: String} = c
@@ -22,6 +24,9 @@ def main() -> () =
     print((isEven(4), isEven(7), negative(5)))
     print(shout("Grüße " + 5.toString()))
     print(shout(""))
+    # A part of a text has no zero at its end, but C needs one.
+    let long = "0123456789".repeat(20)
+    print((untilZero(long), untilZero(long[3..103]), untilZero(long[100..]), untilZero(long[..7]), shout(long[5..75])))
     print((count("a\0b\0", 0), count("banana", 97)))
     print((sum([1, 2, 3]), sum([])))
     print(doubled([1.5, 2.0]))

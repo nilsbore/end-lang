@@ -321,6 +321,22 @@ def type Range2 for A: type, B: type = A = {from_: A, to: B}
 def width2(range: Range2[i32]) -> i32 = range.to - range.from_
 
 # ============================================================================
+# PARTS OF A LIST
+# ============================================================================
+
+# Takes a whole `Vec`, or a part such as `prices[2..5]`, which is no copy
+def average(prices: Slice[f64]) -> f64 = if prices.isEmpty(): 0.0 else: prices.fold(0.0, fn(a, b) => a + b) / f64(prices.len())
+def trend(prices: Vec[f64]) -> f64 =
+    let half = prices.len() / 2
+    average(prices[half..]) - average(prices[..half])
+# `.share` is another owner of the whole list, and `.toVec()` a list of its own
+def newest(prices: Vec[f64]) -> Slice[f64] = prices[max(prices.len() - 3, 0)..].share
+# Changes only a part of a list, where it is
+def sortRest(prices: mut Vec[f64]) -> () =
+    prices[1..].mut.sort()
+    for price in prices[..1].mut: price = 0.0
+
+# ============================================================================
 # CHANGING VARIABLES
 # ============================================================================
 

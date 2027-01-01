@@ -19,11 +19,11 @@ def (ToString & BadArchive).toString(self: BadArchive) -> String = self.message
 
 def bad(what: String) -> BadArchive = {message = what}
 
-export def gzip(bytes: Vec[u8]) -> Vec[u8] = deflated(bytes, true)
+export def gzip(bytes: Slice[u8]) -> Vec[u8] = deflated(bytes.toVec(), true)
 
 # An error if there would be more bytes than `most`.
-export def gunzip(bytes: Vec[u8], most: i64 = 100000000) -> Result[Vec[u8], BadArchive] =
-    let {reason, bytes = found} = inflated(bytes, true, most).give
+export def gunzip(bytes: Slice[u8], most: i64 = 100000000) -> Result[Vec[u8], BadArchive] =
+    let {reason, bytes = found} = inflated(bytes.toVec(), true, most).give
     if reason.isEmpty(): Ok(found.give)
     else: Err(bad(reason))
 
@@ -96,7 +96,7 @@ export def readZip(bytes: given Vec[u8]) -> Result[Zip, BadArchive] =
         let length = i32(numberAt(bytes, here + 28, 2))
         let next = at + 46 + i64(length) + numberAt(bytes, here + 30, 2) + numberAt(bytes, here + 32, 2)
         if next > i64(end): return Err(bad("the list of files in this archive is damaged"))
-        let name = fromUtf8Lossy(bytes.slice(here + 46, here + 46 + length)).replace(r"\", "/")
+        let name = fromUtf8Lossy(bytes[here + 46..here + 46 + length]).replace(r"\", "/")
         let place = numberAt(bytes, here + 42, 4)
         if packed == 4294967295 or size == 4294967295 or place == 4294967295: return Err(bad("this archive is too large"))
         if place + 30 > i64(bytes.len()): return Err(bad("the list of files in this archive is damaged"))
@@ -127,7 +127,7 @@ export def Zip.read(self: Zip, entry: ZipEntry) -> Result[Vec[u8], BadArchive] =
     if numberAt(self.bytes, at, 4) != 67324752: return Err(wrong("this is damaged"))
     let start = i64(at) + 30 + numberAt(self.bytes, at + 26, 2) + numberAt(self.bytes, at + 28, 2)
     if start + entry.packed > i64(self.bytes.len()): return Err(wrong("this is damaged"))
-    let packed = self.bytes.slice(i32(start), i32(start + entry.packed))
+    let packed = self.bytes[i32(start)..i32(start + entry.packed)].toVec()
     let found = if entry.method == 0: packed
     elif entry.method == 8:
         let {reason, bytes} = inflated(packed, false, entry.size).give

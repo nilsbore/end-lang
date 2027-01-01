@@ -31,12 +31,12 @@ def (ToString & Address).toString(self: Address) -> String =
 # Such as `example.org:80` or `[::1]:80`.
 export def parseAddress(text: String) -> Option[Address] =
     let at = text.findLast(":")?
-    let host = text.slice(0, at)
-    let digits = text.slice(at + 1, text.len())
+    let host = text[..at]
+    let digits = text[at + 1..]
     if digits.isEmpty() or digits.len() > 5 or digits.chars().any(fn(c) => not c.isDigit()): return None
     let port = digits.toInt()?
     let is_inside = host.startsWith("[") and host.endsWith("]")
-    let host = if is_inside: host.slice(1, host.len() - 1) else: host
+    let host = if is_inside: host[1..host.len() - 1] else: host
     # Without the brackets, nobody knows where the port starts.
     if host.isEmpty() or port > 65535 or not is_inside and host.contains(":"): None
     else: Some({host, port = u16(port)})
@@ -116,8 +116,8 @@ def (Iterate[String] & Lines).next(self: mut Lines) -> Option[String] = self.con
 
 # Sends all of it right away. That it worked does not mean that the other side has got it: that is only known once it answers.
 export def Connection.write(self: Connection, text: String) -> Result[(), ConnectionLost | TimedOut] = self.writeBytes(text.bytes())
-export def Connection.writeBytes(self: Connection, bytes: Vec[u8]) -> Result[(), ConnectionLost | TimedOut] =
-    let {problem, reason} = send(self.output, bytes, self.limit)
+export def Connection.writeBytes(self: Connection, bytes: Slice[u8]) -> Result[(), ConnectionLost | TimedOut] =
+    let {problem, reason} = send(self.output, bytes.toVec(), self.limit)
     if problem == 0: Ok(())
     else: Err(self.error(problem, reason))
 
@@ -193,8 +193,8 @@ export def Udp.within(self: given Udp, limit: Duration) -> Udp =
     self
 
 # At most 65507 bytes, and better not more than 1200, since larger ones get lost more often.
-export def Udp.send(self: Udp, to: Address, bytes: Vec[u8]) -> Result[(), Unreachable] =
-    let {reason} = sendMessage(self.socket, to.host, i32(to.port), bytes)
+export def Udp.send(self: Udp, to: Address, bytes: Slice[u8]) -> Result[(), Unreachable] =
+    let {reason} = sendMessage(self.socket, to.host, i32(to.port), bytes.toVec())
     if reason.isEmpty(): Ok(())
     else: Err(Unreachable(message = f"{to}: {reason}"))
 

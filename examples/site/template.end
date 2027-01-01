@@ -37,14 +37,14 @@ export def parseTemplate(name: String, text: String) -> Result[Template, Templat
     let tags: Vec[Tag] = []
     let (at, line) = (0, 1)
     for found in tag.findAll(text).give:
-        let before = text.slice(at, found.start)
+        let before = text[at..found.start]
         line += before.split("\n").len() - 1
         tags.mut.push({before, word = found.group(1).or(""), about = found.group(2).or(""), line})
         at = found.end
     let tags = Tags(name = name, all = tags.give, at = 0)
     let (parts, end) = tags.mut.parts()?.give
     if let Some(end) = end: return Err(broken(name, end.line, f"there is nothing that `{end.word}` belongs to"))
-    parts.mut.push(Words(text.slice(at, text.len())))
+    parts.mut.push(Words(text[at..]))
     Ok({name, parts.give})
 
 def type Tags without copy = {name: String, all: Vec[Tag], at: i32}

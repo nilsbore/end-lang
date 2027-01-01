@@ -16,7 +16,7 @@ def saidWith(bytes: String, size: i32, answer: (Request) -> Response) -> String 
         read = fn() => Ok(position.change(fn(at) =>
             let start = at
             at = min(at + size, all.len())
-            all.slice(start, at))),
+            all[start..at].toVec())),
         write = fn(bytes) => Ok(answers.change(fn(all) => all.mut.extend(bytes))),
     }
     answerWire(wire.give, Address(host = "test", port = 1), 100, answer)
@@ -46,7 +46,7 @@ def test "requests are understood" =
     assertEqual(answers(""), "")
 
 def test "requests that are wrong" =
-    let status = fn(bytes: String) => answers(bytes).slice(9, 12)
+    let status = fn(bytes: String) => answers(bytes)[9..12]
     let start = "POST / HTTP/1.1\r\nHost: h\r\n"
     assertEqual(status("hello\r\n\r\n"), "400")
     assertEqual(status("GET / HTTP/2.0\r\nHost: h\r\n\r\n"), "505")
@@ -102,7 +102,7 @@ def test "files of a directory" -> Result[(), {message: String}] =
 def test "large files" -> Result[(), {message: String}] =
     let work = temporaryDirectory()?
     writeFile(work.path / "a.txt", "0123456789".repeat(300000))?
-    let server = startServer("127.0.0.1", 0, fn(request) => fileResponse(work.path, request.path.slice(1, request.path.len())))?
+    let server = startServer("127.0.0.1", 0, fn(request) => fileResponse(work.path, request.path[1..]))?
     let page = get("http://" + server.address.toString() + "/a.txt")?
     assertEqual((page.headers.get("Content-Length"), page.headers.get("Transfer-Encoding")), (Some("3000000"), None))
     assert(page.text()? == readFile(work.path / "a.txt")?)

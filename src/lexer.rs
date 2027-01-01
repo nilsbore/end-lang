@@ -91,6 +91,7 @@ pub enum Token {
     FatArrow,
     Arrow,
     Dot,
+    DotDot,
     Amp,
     Wildcard,
 
@@ -236,6 +237,7 @@ impl fmt::Display for Token {
             Token::FatArrow => "=>",
             Token::Arrow => "->",
             Token::Dot => ".",
+            Token::DotDot => "..",
             Token::Amp => "&",
             Token::Wildcard => "_",
             Token::Plus => "+",
@@ -706,6 +708,7 @@ impl Lexer {
             (':', _) => (Token::Colon, 1),
             ('|', _) => (Token::Pipe, 1),
             ('=', _) => (Token::Assign, 1),
+            ('.', Some('.')) => (Token::DotDot, 2),
             ('.', _) => (Token::Dot, 1),
             ('&', _) => (Token::Amp, 1),
             ('+', _) => (Token::Plus, 1),

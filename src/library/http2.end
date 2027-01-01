@@ -206,7 +206,7 @@ def Protocol.putHead(self: mut Protocol, id: i32, headers: Vec[(String, String)]
     while is_start or at < bytes.len():
         let end = min(at + self.frame, bytes.len())
         let flags = (if end == bytes.len(): 4 else: 0) + (if is_start and ends: 1 else: 0)
-        self.mut.put(if is_start: 1 else: 9, flags, id, bytes.slice(at, end))
+        self.mut.put(if is_start: 1 else: 9, flags, id, bytes[at..end].toVec())
         is_start = false
         at = end
 
@@ -269,7 +269,7 @@ export def Protocol.write(self: mut Protocol, id: i32, bytes: Vec[u8], ends: boo
     let at = 0
     while at < bytes.len() or ends and at == 0 and bytes.isEmpty():
         let end = min(at + self.frame, bytes.len())
-        self.mut.put(0, if ends and end == bytes.len(): 1 else: 0, id, bytes.slice(at, end))
+        self.mut.put(0, if ends and end == bytes.len(): 1 else: 0, id, bytes[at..end].toVec())
         if bytes.isEmpty(): return
         at = end
 
@@ -296,14 +296,14 @@ export def Protocol.receive(self: mut Protocol, bytes: Vec[u8]) -> () =
         if length > i64(largestFrame): return self.mut.fail(sizeError, "a frame is too large")
         let end = at + 9 + i32(length)
         if end > input.len():
-            self.input = input.slice(at, input.len())
+            self.input = input[at..].toVec()
             return
         # The first bit has no meaning.
         let id = i32(numberIn(input, at + 5, 4) % 2147483648)
-        self.mut.onFrame(i32(input[at + 3]), i32(input[at + 4]), id, input.slice(at + 9, end))
+        self.mut.onFrame(i32(input[at + 3]), i32(input[at + 4]), id, input[at + 9..end].toVec())
         if self.trouble.isSome(): return
         at = end
-    self.input = input.slice(at, input.len())
+    self.input = input[at..].toVec()
 
 def numberIn(bytes: Vec[u8], start: i32, count: i32) -> i64 =
     let number = i64(0)
@@ -370,7 +370,7 @@ def withoutPadding(flags: i32, bytes: Vec[u8]) -> Option[Vec[u8]] =
     if not has(flags, 8): return Some(bytes.share)
     let count = i32(bytes.first()?)
     if count + 1 > bytes.len(): None
-    else: Some(bytes.slice(1, bytes.len() - count))
+    else: Some(bytes[1..bytes.len() - count].toVec())
 
 # Whether this stream was never started. The other side can still send something for one that is over here.
 def Protocol.isNew(self: Protocol, id: i32) -> bool = if self.is_server: id % 2 == 0 or id > self.last else: id % 2 == 0 or id >= self.next
@@ -448,7 +448,7 @@ def Protocol.onHeaders(self: mut Protocol, flags: i32, id: i32, bytes: Vec[u8]) 
         # In front, there can be how important it is.
         let start = if has(flags, 32): 5 else: 0
         if data.len() < start: self.mut.fail(sizeError, "a priority has a wrong size")
-        else: self.mut.collect(id, data.slice(start, data.len()), has(flags, 4), has(flags, 1))
+        else: self.mut.collect(id, data[start..].toVec(), has(flags, 4), has(flags, 1))
 
 def Protocol.onMoreHeaders(self: mut Protocol, flags: i32, id: i32, bytes: Vec[u8]) -> () =
     match replace(self.block.mut, None).give:
@@ -857,7 +857,7 @@ def Http2.writeTo(self: Http2, id: i32, bytes: Vec[u8], ends: bool, limit: Durat
             let room = if protocol.output.len() > 1048576: i64(0) else: min(protocol.roomFor(id), 262144)
             let end = i32(min(i64(bytes.len()), i64(start) + room))
             if end == start and start < bytes.len(): return None
-            protocol.mut.write(id, bytes.slice(start, end), ends and end == bytes.len())
+            protocol.mut.write(id, bytes[start..end].toVec(), ends and end == bytes.len())
             Some(Some(end)))?
         self.flush()
         let Some(end) = part else: return Ok(())

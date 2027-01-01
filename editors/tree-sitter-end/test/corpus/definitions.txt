@@ -1166,3 +1166,62 @@ def f(n: mut i32) -> () =
         (binary_expression
           (integer)
           (identifier))))))
+
+================================================================================
+Parts of a list
+================================================================================
+
+def f(v: Vec[i32], n: i32) -> Slice[i32] = g(v[1..n + 1], v[..2].share, v[n..], v[..])[1..].give
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (type_identifier)))
+    (access
+      (index
+        (call
+          (identifier)
+          (arguments
+            (argument
+              (index
+                (identifier)
+                (range
+                  (integer)
+                  (binary_expression
+                    (identifier)
+                    (integer)))))
+            (argument
+              (access
+                (index
+                  (identifier)
+                  (range
+                    (integer)))
+                (permission)))
+            (argument
+              (index
+                (identifier)
+                (range
+                  (identifier))))
+            (argument
+              (index
+                (identifier)
+                (range)))))
+        (range
+          (integer)))
+      (permission))))

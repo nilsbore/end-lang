@@ -241,7 +241,7 @@ export def table(entries: Vec[(String, Value)]) -> Value =
 def (ToString & Time).toString(self: Time) -> String =
     let whole = f"{self.hour:02}:{self.minute:02}:{self.second:02}"
     let fraction = self.nanosecond.toDigits(9)
-    while fraction.endsWith("0"): fraction = fraction.slice(0, fraction.len() - 1)
+    while fraction.endsWith("0"): fraction = fraction[..fraction.len() - 1]
     if fraction.isEmpty(): whole else: f"{whole}.{fraction}"
 
 def offsetText(minutes: i32) -> String =
@@ -358,7 +358,7 @@ def add_value(table: mut Branch, path: Vec[String], at: i32, value: given Value)
     | Leaf(_) => Err(shown(path, at) + " has a value already")
     | Group(_) => Err(shown(path, at) + " is a list of tables already")
 
-def shown(path: Vec[String], last: i32) -> String = f"`{join(path.slice(0, last + 1), ".")}`"
+def shown(path: Vec[String], last: i32) -> String = f"`{join(path[..last + 1], ".")}`"
 
 def finished(table: given Branch) -> Value =
     let entries: Map[String, Value] = Map.new()
@@ -384,7 +384,7 @@ def Parser.check_depth(self: Parser, more: i32) -> Result[(), TomlError] =
 def Parser.error(self: Parser, message: String) -> TomlError = self.error_at(self.chars.offset(), message)
 
 def Parser.error_at(self: Parser, at: i32, message: String) -> TomlError =
-    let before = self.text.slice(0, at).split("\n")
+    let before = self.text[..at].split("\n")
     {line = before.len(), column = before[before.len() - 1].graphemes().count() + 1, message}
 
 # What comes next, for messages.
@@ -481,7 +481,7 @@ def Parser.is_after_quote(self: Parser) -> bool =
 def Parser.while_(self: mut Parser, test: (char) -> bool) -> String =
     let start = self.chars.offset()
     while self.chars.peek().map(test).or(false): self.chars.mut.next()
-    self.text.slice(start, self.chars.offset())
+    self.text[start..self.chars.offset()]
 
 # Values
 
@@ -576,9 +576,9 @@ def Parser.literal(self: mut Parser, has_lines: bool) -> Result[String, TomlErro
         | Some('\'') =>
             if not has_lines:
                 self.chars.mut.next()
-                return Ok(self.text.slice(start, end))
+                return Ok(self.text[start..end])
             match self.mut.last_quotes('\''):
-            | Some(quotes) => return Ok(self.text.slice(start, end) + quotes)
+            | Some(quotes) => return Ok(self.text[start..end] + quotes)
             | None => self.chars.mut.next()
         | _ => self.mut.text_char(has_lines)?
 
@@ -594,15 +594,15 @@ def Parser.basic(self: mut Parser, has_lines: bool) -> Result[String, TomlError]
         | Some('"') =>
             if not has_lines:
                 self.chars.mut.next()
-                parts.mut.push(self.text.slice(start, end))
+                parts.mut.push(self.text[start..end])
                 return Ok(join(parts, ""))
             match self.mut.last_quotes('"'):
             | Some(quotes) =>
-                parts.mut.push(self.text.slice(start, end) + quotes)
+                parts.mut.push(self.text[start..end] + quotes)
                 return Ok(join(parts, ""))
             | None => self.chars.mut.next()
         | Some('\\') =>
-            parts.mut.push(self.text.slice(start, end))
+            parts.mut.push(self.text[start..end])
             self.chars.mut.next()
             if has_lines and self.mut.continues(): pass
             else: parts.mut.push(self.mut.escape()?)
@@ -674,7 +674,7 @@ def scalar(word: String) -> Result[Value, String] =
     | "-inf" => return Ok(Float(-infinity))
     | "nan" | "+nan" | "-nan" => return Ok(Float(infinity - infinity))
     | _ => pass
-    if word.get(4, 5) == Some("-") and all_digits(word.slice(0, 4)): return date_time(word)
+    if word.get(4, 5) == Some("-") and all_digits(word[..4]): return date_time(word)
     if word.get(2, 3) == Some(":"): return Ok(LocalTime(time(word)?))
     let is_number = word.chars().peek().map(fn(c) => c.isDigit() or c == '+' or c == '-').or(false)
     if not is_number: return Err(f"`{word}` is not a value. A text needs quotes")
@@ -742,7 +742,7 @@ def date_time(word: String) -> Result[Value, String] =
     if word.len() == 10: return Ok(LocalDate(day))
     let separator = word.get(10, 11).or("")
     if separator != "T" and separator != "t": return Err(f"`{word}` is not a date and time")
-    let rest = word.slice(11, word.len())
+    let rest = word[11..]
     match rest.toUpper().stripSuffix("Z"):
     | Some(rest) => return Ok(OffsetDateTime(day, time(rest)?, 0))
     | None => pass
@@ -750,12 +750,12 @@ def date_time(word: String) -> Result[Value, String] =
     let cut = rest.len() - 6
     let sign = rest.get(cut, cut + 1).or("")
     if sign != "+" and sign != "-": return Ok(LocalDateTime(day, time(rest)?))
-    let offset = rest.slice(cut + 1, rest.len())
+    let offset = rest[cut + 1..]
     let hours = two_digits(offset, 0, 23).okOr(f"the offset of `{word}` is not valid")?
     let minutes = two_digits(offset, 3, 59).okOr(f"the offset of `{word}` is not valid")?
     if offset.get(2, 3) != Some(":"): return Err(f"the offset of `{word}` is not valid")
     let size = hours * 60 + minutes
-    Ok(OffsetDateTime(day, time(rest.slice(0, cut))?, if sign == "-": -size else: size))
+    Ok(OffsetDateTime(day, time(rest[..cut])?, if sign == "-": -size else: size))
 
 def date(text: String) -> Result[Date, String] = parseDate(text).mapErr(fn(_) => f"`{text}` is not a date, or there is no such day")
 
@@ -771,10 +771,10 @@ def time(text: String) -> Result[Time, String] =
     if text.get(5, 6) != Some(":"): return Err(invalid)
     let nanosecond = 0
     if text.len() > 8:
-        let fraction = text.slice(8, text.len()).stripPrefix(".").okOr(invalid)?
+        let fraction = text[8..].stripPrefix(".").okOr(invalid)?
         if not all_digits(fraction): return Err(invalid)
         # More digits are left out
-        let nine = (fraction + "00000000").slice(0, 9)
+        let nine = (fraction + "00000000")[..9]
         nanosecond = i32(nine.toInt().okOr(invalid)?)
     Ok({hour, minute, second, nanosecond})
 
@@ -855,4 +855,4 @@ def quoted(text: String) -> String =
         | '\t' => r"\t"
         | _ => if c < ' ' or c == '\x7f': f"\\u00{hex(u32(c) / 16)}{hex(u32(c) % 16)}" else: c.toString()).join("") + "\""
 
-def hex(digit: u32) -> String = "0123456789abcdef".slice(i32(digit), i32(digit) + 1)
+def hex(digit: u32) -> String = "0123456789abcdef"[i32(digit)..i32(digit) + 1]

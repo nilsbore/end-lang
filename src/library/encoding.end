@@ -20,7 +20,7 @@ def ascii(bytes: Vec[u8]) -> String = fromUtf8Lossy(bytes)
 def digits: String = "0123456789abcdef"
 
 # Two characters for each byte.
-export def toHex(bytes: Vec[u8]) -> String =
+export def toHex(bytes: Slice[u8]) -> String =
     let all = digits.bytes()
     let found: Vec[u8] = []
     for byte in bytes:
@@ -49,12 +49,12 @@ def hexDigit(byte: u8) -> u8 =
 def alphabet: String = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
 # Four characters for three bytes, and `=` at the end if some are missing.
-export def toBase64(bytes: Vec[u8]) -> String = base64(bytes, alphabet + "+/", true)
+export def toBase64(bytes: Slice[u8]) -> String = base64(bytes, alphabet + "+/", true)
 
 # The same without characters that mean something in a URL or a path: `-` and `_` for `+` and `/`, and no `=`.
-export def toBase64Url(bytes: Vec[u8]) -> String = base64(bytes, alphabet + "-_", false)
+export def toBase64Url(bytes: Slice[u8]) -> String = base64(bytes, alphabet + "-_", false)
 
-def base64(bytes: Vec[u8], alphabet: String, is_filled: bool) -> String =
+def base64(bytes: Slice[u8], alphabet: String, is_filled: bool) -> String =
     let letters = alphabet.bytes()
     let found: Vec[u8] = []
     let at = 0

@@ -31,7 +31,7 @@ def test "damaged data" =
     let bytes = gzip("hello, hello, hello".bytes())
     assertEqual(message(gunzip([])), "the end is missing")
     assertEqual(message(gunzip("hello".bytes())), "this is damaged, or was never compressed")
-    for end in range(1, bytes.len()): assert(gunzip(bytes.slice(0, end)).isErr())
+    for end in range(1, bytes.len()): assert(gunzip(bytes[..end]).isErr())
     # The checksum finds every other byte that is wrong, except for what says when and where it was made.
     for at in range(10, bytes.len()):
         let other = bytes.share
@@ -57,7 +57,7 @@ def test "files" -> Result[(), {message: String}] =
     assert(match gunzipFile(a, d):
         | Err(BadArchive(e)) => e.message == a.toString() + ": this is damaged, or was never compressed"
         | _ => false)
-    writeBytes(b, readBytes(b)?.slice(0, 100))?
+    writeBytes(b, readBytes(b)?[..100])?
     assert(match gunzipFile(b, d):
         | Err(BadArchive(e)) => e.message == b.toString() + ": the end is missing"
         | _ => false)
@@ -101,7 +101,7 @@ def test "files that want to get out" -> Result[(), {message: String}] =
         let plain = "x".repeat(name.len())
         let bytes = makeZip([(plain, "evil".bytes())])
         for at in range(0, bytes.len() - name.len()):
-            if bytes.slice(at, at + name.len()) == plain.bytes():
+            if bytes[at..at + name.len()] == plain.bytes():
                 for (i, byte) in name.bytes().items().enumerate(): bytes[at + i] = byte
         let zip = readZip(bytes.give)?
         assert(match zip.extract(work.path / "out"):
@@ -112,7 +112,7 @@ def test "files that want to get out" -> Result[(), {message: String}] =
 
 def test "damaged archives" -> Result[(), {message: String}] =
     let bytes = makeZip([("a", "hello, hello, hello".bytes()), ("b", noise(100))])
-    for end in range(0, bytes.len()): assert(readZip(bytes.slice(0, end)).isErr())
+    for end in range(0, bytes.len()): assert(readZip(bytes[..end].toVec()).isErr())
     # Nothing that others send may stop the program.
     for at in range(0, bytes.len()):
         for value in [u8(0), u8(1), u8(127), u8(255)]:

@@ -74,14 +74,14 @@ def pipeline(dir: Path) -> Result[(), FileError | BadTable] =
 # Reading
 
 # The rows of a small file, without the names of the columns.
-def read_table(path: Path, columns: i32) -> Result[Vec[Vec[String]], FileError | BadTable] =
+def read_table(path: Path, columns: i32) -> Result[Slice[Vec[String]], FileError | BadTable] =
     let rows: Vec[Vec[String]] = []
     for line in readFile(path)?.trim().split("\n").items():
         let values = fields(line).mapErr(fn(e) => BadTable(message = f"{path}: the quotes in `{line}` are not closed"))?
         if values.len() != columns: return Err(BadTable(message = f"{path}: `{line}` needs {columns} columns"))
         rows.mut.push(values.give)
     if rows.isEmpty(): return Err(BadTable(message = f"{path} is empty"))
-    Ok(rows.slice(1, rows.len()))
+    Ok(rows[1..])
 
 def read_shops(dir: Path) -> Result[Vec[Shop], FileError | BadTable] =
     let shops: Vec[Shop] = []
