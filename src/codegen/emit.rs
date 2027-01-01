@@ -128,17 +128,19 @@ const MAX_SIZES: usize = 1000;
 
 /// The variables of a function that passes its parameters on to another one.
 pub fn passed_on(signature: &Signature) -> Vec<LocalDef> {
-    let param = |(ty, passing): &(Ty, Passing)| {
+    let param = |((ty, passing), is_lent): (&(Ty, Passing), &bool)| {
         let kind = match passing {
             Passing::Mut => LocalKind::Pointer,
             Passing::Own => LocalKind::Owned,
             Passing::Borrow => LocalKind::Borrowed,
         };
-        LocalDef::new(ty.clone(), kind)
+        // The signature has types without it.
+        let ty = if *is_lent { Ty::held(Hold::Mut, ty.clone()) } else { ty.clone() };
+        LocalDef::new(ty, kind)
     };
     let kind = if signature.gives_mut { LocalKind::Pointer } else { LocalKind::Owned };
     let result = LocalDef::new(signature.result.clone(), kind);
-    signature.params.iter().map(param).chain([result]).collect()
+    signature.params.iter().zip(&signature.lent).map(param).chain([result]).collect()
 }
 
 pub struct ModuleWriter<'a> {

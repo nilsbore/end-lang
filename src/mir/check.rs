@@ -279,6 +279,9 @@ impl State {
 
 /// Whether the function follows the rules, given the states at the starts of its blocks.
 pub fn check(types: &Types, function: &Function) -> Checked<()> {
+    if !fits(function) {
+        return Err("the parameters or the result are other variables than the signature says".to_string());
+    }
     enough(types, function, &start(types, function), &function.blocks[0].entry).map_err(|error| format!("at the start: {}", error))?;
     for (index, block) in function.blocks.iter().enumerate() {
         let mut checker = Checker { types, function, state: block.entry.clone(), is_searching: false };
@@ -288,6 +291,17 @@ pub fn check(types: &Types, function: &Function) -> Checked<()> {
         }
     }
     Ok(())
+}
+
+/// Whoever calls it goes by the signature.
+fn fits(function: &Function) -> bool {
+    let Function { signature, locals, .. } = function;
+    let same = |(param, local): (&Param, &Local)| param.ty == local.ty && param.kind == local.kind && param.is_lent == local.is_lent;
+    let result = &locals[function.result];
+    locals.len() >= signature.params.len()
+        && signature.params.iter().zip(locals).all(same)
+        && result.ty == signature.result
+        && (result.kind == Kind::Pointer) == signature.gives_mut
 }
 
 fn start(types: &Types, function: &Function) -> State {
