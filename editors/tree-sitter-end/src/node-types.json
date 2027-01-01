@@ -122,6 +122,10 @@
         "named": true
       },
       {
+        "type": "text_with_values",
+        "named": true
+      },
+      {
         "type": "try",
         "named": true
       },
@@ -412,12 +416,26 @@
           }
         ]
       },
+      "condition": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "conditions",
+            "named": true
+          }
+        ]
+      },
       "pattern": {
         "multiple": false,
         "required": true,
         "types": [
           {
             "type": "_pattern",
+            "named": true
+          },
+          {
+            "type": "or_pattern",
             "named": true
           }
         ]
@@ -1146,6 +1164,10 @@
           {
             "type": "_pattern",
             "named": true
+          },
+          {
+            "type": "or_pattern",
+            "named": true
           }
         ]
       }
@@ -1671,6 +1693,25 @@
     }
   },
   {
+    "type": "interpolation",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "_expression",
+          "named": true
+        },
+        {
+          "type": "format",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "intersection_type",
     "named": true,
     "fields": {},
@@ -1727,6 +1768,10 @@
         "types": [
           {
             "type": "_pattern",
+            "named": true
+          },
+          {
+            "type": "or_pattern",
             "named": true
           }
         ]
@@ -2003,6 +2048,21 @@
       "types": [
         {
           "type": "type_parameters",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "or_pattern",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "_pattern",
           "named": true
         }
       ]
@@ -2426,6 +2486,29 @@
     }
   },
   {
+    "type": "text_with_values",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "escape_sequence",
+          "named": true
+        },
+        {
+          "type": "interpolation",
+          "named": true
+        },
+        {
+          "type": "string_content",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "trait_definition",
     "named": true,
     "fields": {
@@ -2556,6 +2639,10 @@
       "types": [
         {
           "type": "_pattern",
+          "named": true
+        },
+        {
+          "type": "or_pattern",
           "named": true
         }
       ]
@@ -2852,6 +2939,10 @@
           "named": true
         },
         {
+          "type": "or_pattern",
+          "named": true
+        },
+        {
           "type": "rest_pattern",
           "named": true
         }
@@ -2924,6 +3015,10 @@
   },
   {
     "type": "\"",
+    "named": false
+  },
+  {
+    "type": "\"\"\"",
     "named": false
   },
   {
@@ -3088,6 +3183,14 @@
     "named": false
   },
   {
+    "type": "f\"",
+    "named": false
+  },
+  {
+    "type": "f\"\"\"",
+    "named": false
+  },
+  {
     "type": "false",
     "named": false
   },
@@ -3110,6 +3213,10 @@
   {
     "type": "for",
     "named": false
+  },
+  {
+    "type": "format",
+    "named": true
   },
   {
     "type": "from",
@@ -3184,6 +3291,14 @@
     "named": true
   },
   {
+    "type": "r\"",
+    "named": false
+  },
+  {
+    "type": "r\"\"\"",
+    "named": false
+  },
+  {
     "type": "real",
     "named": false
   },
@@ -3193,6 +3308,14 @@
   },
   {
     "type": "return",
+    "named": false
+  },
+  {
+    "type": "rf\"",
+    "named": false
+  },
+  {
+    "type": "rf\"\"\"",
     "named": false
   },
   {

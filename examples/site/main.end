@@ -56,14 +56,14 @@ def main() -> Result[(), Problems] =
         for {message} in deadLinks(site, outputs): printError(message)
         let {changed, same, removed} = writeSite(site, outputs, target)?
         if let Some(file) = zip: writeZip(file, site, outputs)?
-        print(changed.toString() + " new, " + same.toString() + " the same, " + removed.toString() + " removed, in " + start.elapsed().toString())
+        print(f"{changed} new, {same} the same, {removed} removed, in {start.elapsed()}")
         Ok(())
     | Check(outside) =>
         let site = readSite(directory, true)?.give
         let wrong = deadLinks(site, site.render("")?)
         if outside: wrong.mut.extend(deadLinksOutside(site, Client.new()))
         for {message} in wrong: print(message)
-        if wrong.isEmpty(): Ok(()) else: Err(Problem(message = "there are " + wrong.len().toString() + " dead links"))
+        if wrong.isEmpty(): Ok(()) else: Err(Problem(message = f"there are {wrong.len()} dead links"))
     | Serve(port, drafts) => serve(directory, port, drafts)
 
 def writeZip(file: Path, site: Site, outputs: Vec[Output]) -> Result[(), FileError] =
@@ -73,10 +73,10 @@ def writeZip(file: Path, site: Site, outputs: Vec[Output]) -> Result[(), FileErr
 
 # Never writes over anything.
 def create(directory: Path) -> Result[(), FileError | Exists] =
-    if directory.exists(): return Err(Exists(path = directory, message = directory.toString() + " exists already"))
+    if directory.exists(): return Err(Exists(path = directory, message = f"{directory} exists already"))
     for (name, text) in starter:
         let file = directory / name
         makeDirectory(file.parent().or(directory))?
         writeFile(file, text)?
-    print("made " + directory.toString() + ". `serve " + directory.toString() + "` shows it")
+    print(f"made {directory}. `serve {directory}` shows it")
     Ok(())

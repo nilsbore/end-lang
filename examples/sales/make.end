@@ -12,23 +12,23 @@ export def make(dir: Path, shops: i32, rows: i32) -> Result[(), FileError] =
     products.write("code,name,category\n")
     for i in range(0, 200):
         # Names with commas need quotes
-        let name = categories[i % 5] + " item " + i.toString() + (if i % 9 == 0: ", large" else: "")
+        let name = f"{categories[i % 5]} item {i}{(if i % 9 == 0: ", large" else: "")}"
         products.write(row([code(i), name, categories[i % 5]]) + "\n")
     products.give.close()?
     let list = File.create(dir / "shops.csv")?
     list.write("name,file,rate\n")
-    for i in range(0, shops): list.write(row(["Shop " + i.toString(), "shop" + i.toString() + ".csv", rate(i).toString()]) + "\n")
+    for i in range(0, shops): list.write(row([f"Shop {i}", f"shop{i}.csv", rate(i).toString()]) + "\n")
     list.give.close()?
     # Each file has random numbers of its own, so they can be written at the same time
     for written in collect(range(0, shops)).parallelMap(fn(i) => shop_file(dir, i, rows)): written?
     Ok(())
 
 def rate(shop: i32) -> i32 = [10000, 9200, 870][shop % 3]
-def code(i: i32) -> String = "P" + (1000 + i).toString()
+def code(i: i32) -> String = f"P{1000 + i}"
 
 def shop_file(dir: Path, shop: i32, rows: i32) -> Result[(), FileError] =
     let random = Random.seeded(u64(shop))
-    let file = File.create(dir / ("shop" + shop.toString() + ".csv"))?
+    let file = File.create(dir / f"shop{shop}.csv")?
     file.write("order,date,product,customer,quantity,price\n")
     let last = ""
     for i in range(0, rows):
@@ -39,13 +39,13 @@ def shop_file(dir: Path, shop: i32, rows: i32) -> Result[(), FileError] =
 
 def sale_row(random: mut Random, shop: i32, i: i32) -> String =
     let (day, month, year) = (random.mut.within(range(1, 29)), random.mut.within(range(1, 13)), random.mut.within(range(2023, 2025)))
-    let date = if shop % 3 == 0: join([year.toString(), two(month), two(day)], "-")
-    elif shop % 3 == 1: join([two(day), two(month), year.toString()], ".")
+    let date = if shop % 3 == 0: join([year.toString(), month.toDigits(2), day.toDigits(2)], "-")
+    elif shop % 3 == 1: join([day.toDigits(2), month.toDigits(2), year.toString()], ".")
     else: join([month.toString(), day.toString(), year.toString()], "/")
-    let customer = random.mut.pick(last_names).or("") + ", " + random.mut.pick(first_names).or("")
-    let price = random.mut.within(range(1, 2001)).toString() + "." + two(random.mut.within(range(0, 100)))
+    let customer = f"{random.mut.pick(last_names).or("")}, {random.mut.pick(first_names).or("")}"
+    let price = f"{random.mut.within(range(1, 2001))}.{random.mut.within(range(0, 100)):02}"
     let product = code(random.mut.within(range(0, 200)))
-    let values: Vec[String] = [shop.toString() + "-" + i.toString(), date, product, customer, random.mut.within(range(1, 10)).toString(), price]
+    let values: Vec[String] = [f"{shop}-{i}", date, product, customer, random.mut.within(range(1, 10)).toString(), price]
     if random.mut.chance(0.025):
         let wrong = random.mut.within(range(0, 6))
         values[wrong] = random.mut.pick(["", "n/a", "31.02.2024", "-5", "P9999", "abc"]).or("")
@@ -53,6 +53,3 @@ def sale_row(random: mut Random, shop: i32, i: i32) -> String =
     if random.mut.chance(0.002): return join(values, ",")
     if random.mut.chance(0.0015): return row(values) + ",\"oops"
     row(values)
-
-def two(n: i32) -> String = if n < 10: "0" + n.toString()
-else: n.toString()

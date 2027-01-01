@@ -536,13 +536,13 @@ def problemWith(headers: Vec[(String, String)], is_request: bool) -> Option[Stri
     for (name, value) in headers:
         if value.contains("\r") or value.contains("\n") or value.contains("\0"): return Some("a header has a wrong value")
         if name.startsWith(":"):
-            if not is_start or not known.contains(name) or special.contains(name): return Some("the header `" + name + "` is wrong")
+            if not is_start or not known.contains(name) or special.contains(name): return Some(f"the header `{name}` is wrong")
             special.mut.push(name)
         else:
             is_start = false
             if not isName(name): return Some("a header has a wrong name")
             if ["connection", "proxy-connection", "keep-alive", "transfer-encoding", "upgrade"].contains(name) or name == "te" and value != "trailers":
-                return Some("the header `" + name + "` is only for older versions")
+                return Some(f"the header `{name}` is only for older versions")
             if name == "content-length": lengths.mut.push(value)
     if lengths.any(fn(length) => length != lengths[0]): return Some("there are several lengths")
     if is_request:
@@ -565,7 +565,7 @@ def Protocol.onReset(self: mut Protocol, id: i32, bytes: Vec[u8]) -> () =
             # A server that has answered already can say that it does not need the rest.
             if code == 0 and stream.is_ended: stream.is_done = true
             elif stream.trouble.isNone():
-                stream.trouble = Some(if code == refusedError: Refused("the server takes no more requests now") else: Gone("the other side gave it up, with error " + code.toString()))
+                stream.trouble = Some(if code == refusedError: Refused("the server takes no more requests now") else: Gone(f"the other side gave it up, with error {code}"))
             self.mut.wake(id)
 
 def Protocol.onSettings(self: mut Protocol, flags: i32, id: i32, bytes: Vec[u8]) -> () =

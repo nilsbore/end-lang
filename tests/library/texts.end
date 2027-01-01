@@ -27,6 +27,12 @@ def test "parts are replaced and repeated" =
     assertEqual("ab".repeat(3), "ababab")
     assertEqual("-".repeat(0) + "-".repeat(-1), "")
 
+def test "texts get a width" =
+    assertEqual(["Ada".padStart(6), "Ada".padEnd(6), "Ada".padStart(6, '.')], ["   Ada", "Ada   ", "...Ada"])
+    assertEqual(["Ada".padStart(2), "Ada".padEnd(3), "Ada".padEnd(-1), "".padEnd(2, '-')], ["Ada", "Ada", "Ada", "--"])
+    # What people see as one character
+    assertEqual(["Grüße".padStart(6), "🇩🇪👨‍👩‍👧".padEnd(3), "e\u{301}".padEnd(2, 'ß')], [" Grüße", "🇩🇪👨‍👩‍👧 ", "e\u{301}ß"])
+
 def test "upper and lower case are those of Unicode" =
     assertEqual("Göran Ölund, ñandú ΣΩ Жук ß ǆ".toUpper(), "GÖRAN ÖLUND, ÑANDÚ ΣΩ ЖУК SS Ǆ")
     assertEqual("ÉCOLE ΑΒΓ ЖУК".toLower(), "école αβγ жук")

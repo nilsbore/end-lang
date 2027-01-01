@@ -1,0 +1,35 @@
+# Texts with several lines, and texts without escapes
+from std.regex import regex
+
+def page(title: String, items: Vec[String]) -> String = f"""
+    <h1 class="big">{title}</h1>
+    <ul>
+      {items.map(fn(x) => f"<li>{x}</li>").items().join("\n  ")}
+    </ul>
+
+    {{ }}
+    """
+
+def usage: String = """
+    usage: PROGRAM [options]
+      --help\tshow this
+    """
+
+def kind(text: String) -> i32 = match text:
+    | r"\n" => 1
+    | """
+        a
+        b
+        """ => 2
+    | _ => 3
+
+def main() -> () =
+    print(page("All", ["a", "b"]))
+    print(usage + "|")
+    print(kind("\\n"), kind("a\nb"), kind("\n"))
+    print(regex(r"(\d+)\.(\d+)").orPanic().replaceAll("a 1.25 b", fn(_) => "x"), r"C:\new\", r"""say "\" """)
+    let n = 3
+    print(rf"\d{{{n}}}", """
+        first
+          second
+        """.lines().len(), """a "b" c""")

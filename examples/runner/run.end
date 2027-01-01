@@ -38,7 +38,7 @@ def run(job: Job, inputs: String) -> Outcome =
     let left = job.retries
     while true:
         let (is_fine, text) = match start(job):
-            | Ok(ended) => (ended.code == 0, ended.output + ended.errors + (if ended.code == 0: "" else: "ended with code " + ended.code.toString()))
+            | Ok(ended) => (ended.code == 0, ended.output + ended.errors + (if ended.code == 0: "" else: f"ended with code {ended.code}"))
             | Err(e) => (false, e.message)
         let done = Run(job = job.name, start = begin, time = clock.elapsed(), is_fine = is_fine, inputs = inputs)
         if is_fine: return Worked(done, text)

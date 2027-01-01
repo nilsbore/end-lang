@@ -29,10 +29,14 @@ def Notes.add(self: Notes, text: String) -> Result[(), String] =
     replaceFile(self.file, self.json()).mapErr(fn(e) => "The note could not be saved: " + e.message)
 
 def page(notes: Vec[Note], problem: String) -> String =
-    let items = notes.map(fn(note) => "<li>" + escapeHtml(note.text) + " <small>" + note.at.dateTime(Local).date.toString() + "</small></li>")
+    let items = notes.map(fn(note) => f"<li>{escapeHtml(note.text)} <small>{note.at.dateTime(Local).date}</small></li>")
     items.mut.reverse()
-    "<!doctype html><meta charset=utf-8><title>Notes</title><h1>Notes</h1><p>" + escapeHtml(problem) + "</p>"
-        + "<form method=post><input name=text autofocus maxlength=500> <button>Add</button></form><ul>" + items.items().join("") + "</ul>"
+    f"""
+    <!doctype html><meta charset=utf-8><title>Notes</title><h1>Notes</h1>
+    <p>{escapeHtml(problem)}</p>
+    <form method=post><input name=text autofocus maxlength=500> <button>Add</button></form>
+    <ul>{items.items().join("")}</ul>
+    """
 
 def main() -> Result[(), {message: String}] =
     let notes = Notes.load(args().map(path).first().or(path("notes.json")))?
@@ -47,6 +51,6 @@ def main() -> Result[(), {message: String}] =
             | Err(problem) => Response.html(page(notes.all.get(), problem)).withStatus(400)),
         ("GET", "/api/notes", fn(_) => Response.json(notes.json()))
     ]))?
-    print("http://" + server.address.toString())
+    print(f"http://{server.address}")
     server.wait()
     Ok(())

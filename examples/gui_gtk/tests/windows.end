@@ -24,7 +24,7 @@ def compare(seed: u64) -> Result[(), NoDisplay] =
         when(fn() => not word.get().isEmpty(), fn() => live(fn() => "word " + word.get())),
         either(fn() => shown.get().isEmpty(), fn() => text("nothing"), fn() =>
             each(ui, shown, fn(item) => item.id.toString(), fn(item) => row([
-                toggle("item " + item.get().id.toString(), item.part(fn(item) => item.done, fn(item, f) => f(item.done.mut))),
+                toggle(f"item {item.get().id}", item.part(fn(item) => item.done, fn(item, f) => f(item.done.mut))),
                 live(fn() => item.get().title),
             ])))])
     let content = Content.new(ui, view())
@@ -37,7 +37,7 @@ def compare(seed: u64) -> Result[(), NoDisplay] =
             let all = items.get()
             let at = random.mut.within(range(0, max(1, all.len())))
             let what = random.mut.within(range(0, 8))
-            if what < 3: items.change(fn(items) => items.mut.insert(at, {id = i * 10 + turn, title = "t" + what.toString()}))
+            if what < 3: items.change(fn(items) => items.mut.insert(at, {id = i * 10 + turn, title = f"t{what}"}))
             elif what == 3: content.shown().use("word", ["", "a", "ab"][random.mut.within(range(0, 3))])
             elif what == 4: only_open.change(fn(on) => on = not on)
             elif not all.isEmpty(): items.change(fn(items) -> () => match what:
@@ -80,7 +80,7 @@ def test "a window ends its timers and functions" -> Result[(), NoDisplay] =
         # Another thread changes the state, and that alone has to update the window
         let timer = every(milliseconds(5), fn() => time.change(fn(n) => n = n + 1))
         let content = Content.new(ui, keep(cleanup.give, keep(timer.give, column([
-            live(fn() => "time " + time.get().toString()),
+            live(fn() => f"time {time.get()}"),
             button("again", fn() => time.set(0)),
         ]))))
         let window = Window.new("Test", 200, 200)

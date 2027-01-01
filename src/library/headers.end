@@ -25,7 +25,7 @@ export def Headers.set(self: mut Headers, name: String, value: String) -> () =
 
 # One more. That is mostly for `Set-Cookie`.
 export def Headers.add(self: mut Headers, name: String, value: String) -> () =
-    if not isToken(name): panic("`" + name + "` cannot be the name of a header")
+    if not isToken(name): panic(f"`{name}` cannot be the name of a header")
     self.list.mut.push((name, join(value.split("\r"), " ").replace("\n", " ").replace("\0", " ")))
 
 export def Headers.remove(self: mut Headers, name: String) -> () =
@@ -42,7 +42,7 @@ export def isToken(text: String) -> bool =
     not text.isEmpty() and text.chars().all(fn(c) => c.isDigit() or c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or "!#$%&'*+-.^_`|~".contains(c.toString()))
 
 # As they are sent, without the empty line at the end.
-export def Headers.text(self: Headers) -> String = self.list.items().map(fn((name, value)) => name + ": " + value + "\r\n").join("")
+export def Headers.text(self: Headers) -> String = self.list.items().map(fn((name, value)) => f"{name}: {value}\r\n").join("")
 
 # The other side sent something that is not HTTP, or more than was allowed.
 export def type BadMessage = {
@@ -137,7 +137,7 @@ export def framingOf(headers: Headers, without: Framing) -> Result[Framing, BadM
 
 # Gives the body to a function, piece by piece. More than `most` bytes are an error.
 export def Source.body(self: mut Source, framing: Framing, most: i64, take: mut (Vec[u8]) -> Result[(), E]) -> Result[(), E | Lost | BadMessage] for E: type =
-    let too_much = fn() => BadMessage(status = 413, message = "there are more than " + most.toString() + " bytes")
+    let too_much = fn() => BadMessage(status = 413, message = f"there are more than {most} bytes")
     match framing:
     | Nothing => Ok(())
     | Exactly(count) =>

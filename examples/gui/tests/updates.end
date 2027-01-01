@@ -24,8 +24,8 @@ def Window.do(self: mut Window, change: Change) -> () = match change:
 
 def Window.lines(self: Window, id: i32) -> Vec[String] = match self.parts[id].look:
     | Label(text) => [text]
-    | Press(label) => ["(" + label + ")"]
-    | Input(label, text) => [label + ": " + text + "_"]
+    | Press(label) => [f"({label})"]
+    | Input(label, text) => [f"{label}: {text}_"]
     | Check(label, on) => [(if on: "[x] " else: "[ ] ") + label]
     | Group(_) => self.parts[id].children.map(fn(child) => self.lines(child)).flatten()
 
@@ -85,13 +85,13 @@ def compare(run: i32) -> () =
         assertEqual(window.lines(screen.root()), withoutNumbers(screen))
         let anew = Screen.new(ui, view())
         if screen.toString() != anew.toString():
-            panic("different after " + i.toString() + ":\n" + screen.toString() + "\n--- but anew\n" + anew.toString())
+            panic(f"different after {i}:\n{screen}\n--- but anew\n{anew}")
 
 # How much work changes are does not depend on the size of the list
 def test "only what depends on a change is updated" =
     let ui = Ui.new(fn() => ())
     let size = 10000
-    let todos = ui.state(collect(range(0, size).map(fn(i) => Todo(id = i, title = "todo " + i.toString()))))
+    let todos = ui.state(collect(range(0, size).map(fn(i) => Todo(id = i, title = f"todo {i}"))))
     let view = each(ui, todos.binding(), fn(todo) => todo.id.toString(), fn(todo) => live(fn() => todo.get().title))
     let screen = Screen.new(ui, view)
     screen.mut.takeWork()

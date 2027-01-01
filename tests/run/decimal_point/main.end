@@ -1,0 +1,9 @@
+# Libraries such as GTK call `setlocale`. After that, C writes and reads a comma in many countries, but texts in End always have a point. If the
+# computer knows no such country, this tests nothing.
+def useComma() -> () = c
+
+def main() -> () =
+    useComma()
+    print(1.5, 1e21, 1.5e-7, 0.1 + 0.2, 100.0, f32(0.1), 1.0 / 0.0)
+    print(3.14159.toFixed(2), (-0.001).toFixed(2), 2.0.toFixed(0), 1234567.5.toFixed(1))
+    print("1.5".toFloat(), "-.5e3".toFloat(), "1,5".toFloat(), "1.5.".toFloat(), ".".toFloat(), "12".toFloat())

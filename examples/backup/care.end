@@ -29,7 +29,7 @@ export def check(store: Store, repairs: bool) -> Result[Report, Locked | StoreEr
         report.snapshots = report.snapshots + 1
         match readSnapshot(store, name):
         | Ok(snapshot) => for file in snapshot.files:
-            if not file.sums.all(fn(sum) => good.contains(sum)): report.problems.mut.push(name + ": " + file.path + " cannot be restored completely")
+            if not file.sums.all(fn(sum) => good.contains(sum)): report.problems.mut.push(f"{name}: {file.path} cannot be restored completely")
         | Err(StoreError(e)) => return Err(e)
         | Err({message}) => report.problems.mut.push(message)
     let _ = lock.give

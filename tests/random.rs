@@ -450,7 +450,7 @@ impl Maker {
 
     /// `None` if there is nothing that this kind of statement could use.
     fn what(&mut self, depth: usize) -> Option<What> {
-        Some(match self.random.below(72) {
+        Some(match self.random.below(79) {
             0..=4 => {
                 let kind = match self.random.chance(70) {
                     true => self.random.pick(&self.names.values).1,
@@ -790,6 +790,68 @@ impl Maker {
                     changed.grow();
                     let second = changed.sum();
                     world.print(cap(first * 3 + second))
+                })
+            }
+            // Conditions of arms
+            74 => {
+                let (option, name, rest) = (self.place(&[O])?, self.name("e"), self.random.below(3) as i64);
+                let lines = vec![
+                    format!("match {}.mut:", option.text),
+                    format!("| Some({}) if sumT({0}) % 3 == {} => growT({0}.mut)", name, rest),
+                    "| Some(_) | None => ()".to_string(),
+                ];
+                What::Plain(lines, Box::new(move |world| {
+                    let fits = world.get(&option).parts.first().map_or(false, |tree| tree.sum() % 3 == rest);
+                    if fits {
+                        world.change(&option).grow()
+                    }
+                }))
+            }
+            75 | 76 => {
+                let (option, name, rest) = (self.place(&[O])?, self.name("x"), self.random.below(3) as i64);
+                self.names.values.push((name.clone(), T));
+                plain(format!("let {} = picked({}.share, {})", name, option.text, rest), move |world| {
+                    let found = match world.get(&option).parts.into_iter().next() {
+                        None => Value::leaf(rest),
+                        Some(tree) if tree.sum() % 3 == rest => tree,
+                        Some(tree) => match tree.parts[1].parts.first() {
+                            Some(kid) if kid.sum() % 2 == 0 => kid.clone(),
+                            _ => {
+                                let mut tree = tree;
+                                tree.grow();
+                                tree
+                            }
+                        },
+                    };
+                    world.set(&name, found)
+                })
+            }
+            77 | 78 => {
+                let (tree, name, rest) = (self.place(&[T])?, self.name("x"), self.random.below(3) as i64);
+                self.names.values.push((name.clone(), T));
+                plain(format!("let {} = turned({}.share, {})", name, tree.text, rest), move |world| {
+                    let mut tree = world.get(&tree);
+                    tree.grow();
+                    if tree.sum() % 3 != rest {
+                        tree.parts[0].parts.push(Value::number(7));
+                    }
+                    world.set(&name, tree)
+                })
+            }
+            // Each value in a text is finished before the next one changes something.
+            72 | 73 => {
+                let (read, changed) = (self.any(), self.any());
+                let way = self.random.pick(&["", "", ".share"]);
+                let sum = format!("{{sum{:?}({}{})}}", read.kind, read.text, way);
+                let end = if self.random.chance(50) { "." } else { "" };
+                let line = format!("print(f\"{} {{changed{:?}({}.mut)}} {}{}\")", sum, changed.kind, changed.text, sum, end);
+                plain(line, move |world| {
+                    let first = world.get(&read).sum();
+                    let value = world.change(&changed);
+                    value.grow();
+                    let second = value.sum();
+                    let third = world.get(&read).sum();
+                    world.printed.push(format!("{} {} {}{}", first, second, third, end));
                 })
             }
             34 if depth < 2 => {
@@ -1426,7 +1488,10 @@ impl Known {
                 }
                 _ => {
                     let (a, b) = (self.value(&names, 0), self.value(&names, 0));
-                    self.line(depth, format!("print({}, @({}))", a, b));
+                    match self.random.chance(30) {
+                        true => self.line(depth, format!("print(f\"{{{}:>5}} a\", @f\"{{{}}}{{{}:03}}|{{{}:<4}}|\")", a, b, b, a)),
+                        false => self.line(depth, format!("print({}, @({}))", a, b)),
+                    }
                 }
             }
         }

@@ -311,6 +311,8 @@ pub enum Pattern {
     /// `variant(*values)` in something that a trait offers to every enum. The type parameter `part` stands for a tuple with references to these values. If it
     /// `is_first`, the arm is there for each variant, and this sets the variable for it. Otherwise it is the same one again.
     Each { variant: LocalId, part: Ty, is_first: bool, values: Option<LocalId> },
+    /// Any of these, which have no variables.
+    Or(Vec<Pattern>),
 }
 
 impl Body {
@@ -537,7 +539,7 @@ impl Pattern {
                 values.iter_mut().for_each(each);
             }
             Pattern::Held(_, inner) | Pattern::Part(_, inner) | Pattern::Several { inner, .. } => inner.variables(each),
-            Pattern::Tuple(values) | Pattern::Variant { values, .. } => values.iter_mut().for_each(|value| value.variables(each)),
+            Pattern::Tuple(values) | Pattern::Variant { values, .. } | Pattern::Or(values) => values.iter_mut().for_each(|value| value.variables(each)),
             Pattern::Fields { fields, .. } => fields.iter_mut().for_each(|(_, value)| value.variables(each)),
         }
     }
@@ -557,7 +559,7 @@ impl Pattern {
                 on_type(part);
                 inner.types(on_type);
             }
-            Pattern::Tuple(values) => values.iter_mut().for_each(|value| value.types(on_type)),
+            Pattern::Tuple(values) | Pattern::Or(values) => values.iter_mut().for_each(|value| value.types(on_type)),
             Pattern::Fields { of, fields, .. } => {
                 on_type(of);
                 fields.iter_mut().for_each(|(_, value)| value.types(on_type));

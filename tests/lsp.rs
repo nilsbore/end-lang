@@ -162,7 +162,7 @@ const DRAW: &str = "from shapes import Box\n\
 const MAIN: &str = "from shapes import area, Box\n\
     from draw import Color, Show, paint\n\
     def main() -> () =\n    let b = Box.new(3)\n    let text = \"é𝒳\" + b.width.toString()\n    \
-    print(area(b.width, 2))\n    print(paint(Red) + text + b.show())\n    let list = [1, 2].map(fn(x) => x + 1)\n    \
+    print(area(b.width, 2))\n    print(paint(Red) + text + b.show())\n    let list = [1, 2].map(fn(x) => x + 1)\n    print(f\"é{list.len()}{b.width:02}\")\n    \
     for item in list: print(item)\n";
 
 fn app() -> TempDir {
@@ -338,6 +338,16 @@ fn what_fits_is_suggested_in_unfinished_code() {
         ("list[0].|", "toString", "width"),
         ("let f = fn(y: Box) => y.|", "width", "secret"),
         ("let {wi|} = b", "width", "secret text"),
+        // In a text, whether it is finished or not
+        ("print(f\"{te|} a\")", "text b area", "width"),
+        ("print(f\"{{ {b.|", "width grow", "secret text"),
+        ("print(f\"{1} (a {b.wi|}", "width", "secret text"),
+        ("print(f\"a{f\"{b.wi|", "width", "secret text"),
+        ("print(\"a) f\", b.wi|", "width", "secret text"),
+        ("print(f\"{b.wi|:>8}\")", "width", "secret text"),
+        ("print(r\"\\\", rf\"\\{b.wi|", "width", "secret text"),
+        ("print(f\"\"\"a \" {b.wi|", "width", "secret text"),
+        ("print(f\"\"\"\n        (a {b.wi|\n        \"\"\")", "width", "secret text"),
     ];
     for (code, fitting, others) in cases {
         let marked = format!("{}    {}\n\ndef after() -> () = ()\n", MAIN, code);
@@ -377,7 +387,7 @@ fn renaming_keeps_the_meaning() {
     };
     let changes = |all: &[(&str, usize)]| Ok(all.iter().map(|(file, count)| (file.to_string(), *count)).collect::<BTreeMap<_, _>>());
     assert_eq!(rename("ar|ea(b", "size"), changes(&[("app/main.end", 2), ("shapes/mod.end", 1)]));
-    assert_eq!(rename("b.wid|th", "size"), changes(&[("app/main.end", 2), ("shapes/mod.end", 4)]));
+    assert_eq!(rename("b.wid|th", "size"), changes(&[("app/main.end", 3), ("shapes/mod.end", 4)]));
     // The trait, both types that implement it, and the calls
     assert_eq!(rename("b.sh|ow", "draw"), changes(&[("app/main.end", 1), ("app/draw.end", 4)]));
     assert_eq!(rename("fn(|x)", "y"), changes(&[("app/main.end", 2)]));
@@ -440,6 +450,36 @@ fn renaming_keeps_the_meaning() {
         becomes("make(na|me: S", "title"),
         "def type P = {name: String, n: i32}\ndef make(title: String, n: i32) -> P = {name = title, n = n}\ndef f(p: P) -> P =\n    let {name, n} = p\n    {name, n}\n"
     );
+}
+
+/// The compiler has a variable for each of the patterns.
+#[test]
+fn variables_of_joined_patterns_can_be_renamed() {
+    let directory = app();
+    let mut editor = Editor::new(directory.path());
+    let text = "def f(o: Result[i32, i32]) -> i32 = match o:\n    | Ok(n) | Err(n) if n > 1 => n\n    | _ => 0\ndef main() -> () = print(f(Ok(1)))\n";
+    editor.open("app/main.end", text);
+    for character in [9, 18, 24, 33] {
+        let place = json!({"textDocument": {"uri": editor.uri("app/main.end")}, "position": {"line": 1, "character": character}, "newName": "other"});
+        let answer = editor.request("textDocument/rename", place);
+        let changes = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{}: {}", character, answer));
+        assert_eq!(changes.values().map(|edits| edits.as_array().unwrap().len()).sum::<usize>(), 4, "{}: {}", character, answer);
+    }
+}
+
+/// The compiler has such a variable twice.
+#[test]
+fn variables_in_the_condition_of_an_arm_can_be_renamed() {
+    let directory = app();
+    let mut editor = Editor::new(directory.path());
+    let text = "def f(o: Option[i32]) -> i32 = match o:\n    | Some(n) if n > 1 and let Some(k) = o => n + k\n    | Some(1 | 2) | None => 0\n    | Some(_) => 1\ndef main() -> () = print(f(None))\n";
+    editor.open("app/main.end", text);
+    for (character, count) in [(11, 3), (17, 3), (46, 3), (36, 2), (50, 2)] {
+        let place = json!({"textDocument": {"uri": editor.uri("app/main.end")}, "position": {"line": 1, "character": character}, "newName": "other"});
+        let answer = editor.request("textDocument/rename", place);
+        let changes = answer["result"]["changes"].as_object().unwrap_or_else(|| panic!("{}: {}", character, answer));
+        assert_eq!(changes.values().map(|edits| edits.as_array().unwrap().len()).sum::<usize>(), count, "{}: {}", character, answer);
+    }
 }
 
 /// Every reference has to be known for that. The server checks the changed program itself.

@@ -88,5 +88,4 @@ def Content.show(self: Content, id: i32, look: Look) -> () = match self.parts[id
     | Input(entry) => if let Input(_, text) = look: entry.set(text)
     | Switch(check) => if let Check(_, on) = look: check.set(on)
     # These never change
-    | Press(_) => ()
-    | Group(_) => ()
+    | Press(_) | Group(_) => ()

@@ -24,6 +24,10 @@ const PREC = {
 const sep1 = (rule, separator) => seq(rule, repeat(seq(separator, rule)));
 const commas = (rule) => optional(seq(sep1(rule, ','), optional(',')));
 
+// Parts of a text, and `{{` in one with values
+const content = ($, characters) => alias(token.immediate(prec(1, characters)), $.string_content);
+const brace = ($) => alias(token.immediate(prec(2, choice('{{', '}}'))), $.escape_sequence);
+
 module.exports = grammar({
   name: 'end',
 
@@ -259,7 +263,7 @@ module.exports = grammar({
 
     conditions: $ => sep1(choice(prec(PREC.let_condition, $._expression), $.let_condition), 'and'),
 
-    let_condition: $ => prec(PREC.let_condition, seq('let', field('pattern', $._pattern), '=', field('value', $._expression))),
+    let_condition: $ => prec(PREC.let_condition, seq('let', field('pattern', choice($._pattern, $.or_pattern)), '=', field('value', $._expression))),
 
     match: $ => prec.right(seq(
       'match',
@@ -285,7 +289,13 @@ module.exports = grammar({
       choice($.arm, seq($._indent, $.arm, optional($._newline), $._dedent)),
     )),
 
-    arm: $ => prec.right(seq('|', field('pattern', $._pattern), '=>', field('body', $._control_body))),
+    arm: $ => prec.right(seq(
+      '|',
+      field('pattern', choice($._pattern, $.or_pattern)),
+      optional(seq('if', field('condition', $.conditions))),
+      '=>',
+      field('body', $._control_body),
+    )),
 
     while: $ => prec.right(seq(
       'while',
@@ -316,6 +326,7 @@ module.exports = grammar({
       $.integer,
       $.float,
       $.string,
+      $.text_with_values,
       $.character,
       $.boolean,
       $.list,
@@ -539,16 +550,19 @@ module.exports = grammar({
       $.variant_pattern,
     ),
 
+    // `1 | 2`
+    or_pattern: $ => prec.left(seq($._pattern, repeat1(seq('|', $._pattern)))),
+
     wildcard: _ => '_',
 
     negative: $ => seq('-', choice($.integer, $.float)),
 
-    tuple_pattern: $ => seq('(', commas($._pattern), ')'),
+    tuple_pattern: $ => seq('(', commas(choice($._pattern, $.or_pattern)), ')'),
 
     field_pattern: $ => seq('{', commas($.field_pattern_item), '}'),
 
     field_pattern_item: $ => choice(
-      seq(field('name', alias($.identifier, $.field_identifier)), '=', field('pattern', $._pattern)),
+      seq(field('name', alias($.identifier, $.field_identifier)), '=', field('pattern', choice($._pattern, $.or_pattern))),
       field('name', alias($.identifier, $.shorthand_field_identifier)),
     ),
 
@@ -556,7 +570,7 @@ module.exports = grammar({
     variant_pattern: $ => seq(
       field('name', choice(alias($.identifier, $.constructor), alias($._primitive_type, $.primitive_type))),
       '(',
-      choice(commas($._pattern), $.rest_pattern),
+      choice(commas(choice($._pattern, $.or_pattern)), $.rest_pattern),
       ')',
     ),
 
@@ -576,11 +590,26 @@ module.exports = grammar({
 
     boolean: _ => choice('true', 'false'),
 
-    string: $ => seq(
-      '"',
-      repeat(choice(alias(token.immediate(prec(1, /[^"\\\n]+/)), $.string_content), $.escape_sequence)),
-      token.immediate('"'),
+    // `r` is for texts without escapes, and `"""` for several lines.
+    string: $ => choice(
+      seq('"', repeat(choice(content($, /[^"\\\n]+/), $.escape_sequence)), token.immediate('"')),
+      seq('r"', repeat(content($, /[^"\n]+/)), token.immediate('"')),
+      seq('"""', repeat(choice(content($, /[^"\\]+|"/), $.escape_sequence)), token.immediate(prec(2, '"""'))),
+      seq('r"""', repeat(content($, /[^"]+|"/)), token.immediate(prec(2, '"""'))),
     ),
+
+    // `f"{count} files"`
+    text_with_values: $ => choice(
+      seq('f"', repeat(choice(content($, /[^"\\\n{}]+/), $.escape_sequence, brace($), $.interpolation)), token.immediate('"')),
+      seq('rf"', repeat(choice(content($, /[^"\n{}]+/), brace($), $.interpolation)), token.immediate('"')),
+      seq('f"""', repeat(choice(content($, /[^"\\{}]+|"/), $.escape_sequence, brace($), $.interpolation)), token.immediate(prec(2, '"""'))),
+      seq('rf"""', repeat(choice(content($, /[^"{}]+|"/), brace($), $.interpolation)), token.immediate(prec(2, '"""'))),
+    ),
+
+    interpolation: $ => seq(token.immediate(prec(1, '{')), $._expression, optional($.format), '}'),
+
+    // `:<8`, `:>8.2`, `:.2` or `:02`
+    format: _ => token(/:[<>]?[0-9]*(\.[0-9]+)?/),
 
     escape_sequence: _ => token.immediate(choice(
       /\\[ntr0\\"']/,

@@ -20,7 +20,7 @@ def type AccessError = NotFound | NoPermission | IoError
 def result(found: {problem: i32, reason: String, is_target: bool}, source: Path, target: Path) -> Result[(), AccessError | Exists] =
     let {problem, reason, is_target} = found
     let path = if is_target: target else: source
-    let message = path.toString() + ": " + reason
+    let message = f"{path}: {reason}"
     if problem == 0: Ok(())
     elif problem == 1: Err(NotFound(path = path, message = message))
     elif problem == 2: Err(NoPermission(path = path, message = message))
@@ -83,7 +83,7 @@ export def parsePermissions(text: String) -> Result[Permissions, BadPermissions]
     if text.len() == 3 and text.chars().all(fn(c) => c >= '0' and c <= '7'): return Ok(ofMode(text.chars().fold(0, fn(mode, c) => mode * 8 + i32(c) - i32('0'))))
     let permissions = ofMode(text.chars().fold(0, fn(mode, c) => mode % 512 * 2 + (if c == '-': 0 else: 1)))
     if permissions.toString() == text: return Ok(permissions)
-    Err({message = "`" + text + "` should look like `rw-r--r--` or `644`"})
+    Err({message = f"`{text}` should look like `rw-r--r--` or `644`"})
 
 # The nine bits that systems have for it
 def ofMode(mode: i32) -> Permissions =
@@ -148,8 +148,7 @@ export def temporaryDirectory() -> Result[TemporaryDirectory, AccessError] =
     let path = path(found.path)
     simple({problem = found.problem, reason = found.reason, is_target = false}, path, path)?
     let cleanup = onRelease(fn() => match removeTree(path):
-        | Ok(_) => ()
-        | Err(NotFound) => ()
+        | Ok(_) | Err(NotFound) => ()
         | Err(e) => printError("a temporary directory is still there: " + e.message))
     Ok({path, cleanup.give})
 

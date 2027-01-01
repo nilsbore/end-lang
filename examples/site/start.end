@@ -1,64 +1,92 @@
 # What `new` makes
 export def starter: Vec[(String, String)] = [
-    ("site.toml", join([
-        "title = \"My site\"",
-        "about = \"Notes about this and that\"",
-        "url = \"https://example.org\"",
-        "",
-    ], "\n")),
-    ("content/index.md", join([
-        "+++",
-        "title = \"Welcome\"",
-        "template = \"home\"",
-        "+++",
-        "This is the start. There is also [something to read](notes/first.md).",
-        "",
-    ], "\n")),
-    ("content/notes/first.md", join([
-        "+++",
-        "title = \"The first note\"",
-        "date = 2024-05-01",
-        "tags = [\"notes\"]",
-        "+++",
-        "A note has *words*, `code` and [links](../index.md).",
-        "",
-        "## A list",
-        "",
-        "- one",
-        "- two",
-        "",
-        "## A table",
-        "",
-        "```csv",
-        "name,count",
-        "pens,3",
-        "paper,1",
-        "```",
-        "",
-    ], "\n")),
-    ("content/404.md", "+++\ntitle = \"There is nothing here\"\n+++\nMaybe it is on the [first page](index.md).\n"),
-    ("templates/head.html", join([
-        "<!doctype html>",
-        "<html lang=\"{{language}}\">",
-        "<meta charset=\"utf-8\">",
-        "<meta name=\"viewport\" content=\"width=device-width\">",
-        "<title>{{title}} - {{site}}</title>",
-        "<link rel=\"stylesheet\" href=\"{{style.css}}\">",
-        "<link rel=\"alternate\" type=\"application/atom+xml\" href=\"/feed.xml\">",
-        "<header><a href=\"/\">{{site}}</a></header>",
-        "",
-    ], "\n")),
-    ("templates/list.html", "<ul>\n{{each posts}}<li>{{date}} <a href=\"{{url}}\">{{title}}</a><br>{{summary}}</li>\n{{end}}</ul>\n"),
-    ("templates/home.html", "{{include head}}<main>\n<h1>{{title}}</h1>\n{{content}}{{include list}}</main>\n{{script}}</html>\n"),
-    ("templates/tag.html", "{{include head}}<main>\n<h1>{{title}}</h1>\n{{include list}}</main>\n{{script}}</html>\n"),
-    ("templates/page.html", join([
-        "{{include head}}<main>",
-        "<h1>{{title}}</h1>",
-        "{{if date}}<p>{{date}}, {{minutes}} min{{each tags}} <a href=\"{{url}}\">{{name}}</a>{{end}}</p>{{end}}",
-        "{{if contents}}<nav>{{each contents}}<a href=\"{{url}}\">{{title}}</a> {{end}}</nav>{{end}}",
-        "{{content}}</main>",
-        "{{script}}</html>",
-        "",
-    ], "\n")),
-    ("static/style.css", "body { font: 1.1rem/1.5 sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem }\ntable { border-collapse: collapse }\ntd, th { border: 1px solid #ccc; padding: .2rem .6rem }\n"),
+    ("site.toml", """
+        title = "My site"
+        about = "Notes about this and that"
+        url = "https://example.org"
+
+        """),
+    ("content/index.md", """
+        +++
+        title = "Welcome"
+        template = "home"
+        +++
+        This is the start. There is also [something to read](notes/first.md).
+
+        """),
+    ("content/notes/first.md", """
+        +++
+        title = "The first note"
+        date = 2024-05-01
+        tags = ["notes"]
+        +++
+        A note has *words*, `code` and [links](../index.md).
+
+        ## A list
+
+        - one
+        - two
+
+        ## A table
+
+        ```csv
+        name,count
+        pens,3
+        paper,1
+        ```
+
+        """),
+    ("content/404.md", """
+        +++
+        title = "There is nothing here"
+        +++
+        Maybe it is on the [first page](index.md).
+
+        """),
+    ("templates/head.html", """
+        <!doctype html>
+        <html lang="{{language}}">
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width">
+        <title>{{title}} - {{site}}</title>
+        <link rel="stylesheet" href="{{style.css}}">
+        <link rel="alternate" type="application/atom+xml" href="/feed.xml">
+        <header><a href="/">{{site}}</a></header>
+
+        """),
+    ("templates/list.html", """
+        <ul>
+        {{each posts}}<li>{{date}} <a href="{{url}}">{{title}}</a><br>{{summary}}</li>
+        {{end}}</ul>
+
+        """),
+    ("templates/home.html", """
+        {{include head}}<main>
+        <h1>{{title}}</h1>
+        {{content}}{{include list}}</main>
+        {{script}}</html>
+
+        """),
+    ("templates/tag.html", """
+        {{include head}}<main>
+        <h1>{{title}}</h1>
+        {{include list}}</main>
+        {{script}}</html>
+
+        """),
+    ("templates/page.html", """
+        {{include head}}<main>
+        <h1>{{title}}</h1>
+        {{if date}}<p>{{date}}, {{minutes}} min{{each tags}} <a href="{{url}}">{{name}}</a>{{end}}</p>{{end}}
+        {{if contents}}<nav>{{each contents}}<a href="{{url}}">{{title}}</a> {{end}}</nav>{{end}}
+        {{content}}</main>
+        {{script}}</html>
+
+        """),
+    ("static/style.css", """
+        body { font: 1.1rem/1.5 sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem }
+        table { border-collapse: collapse }
+        td, th { border: 1px solid #ccc; padding: .2rem .6rem }
+
+        """),
 ]

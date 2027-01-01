@@ -12,7 +12,7 @@ export def tan(angle: f64) -> f64 = mathTan(angle)
 def mathTan(x: f64) -> f64 = builtin
 
 def inOne(name: String, x: f64) -> () = if not (x >= -1.0 and x <= 1.0):
-    panic(name + " is only defined from -1 to 1, not for " + x.toString())
+    panic(f"{name} is only defined from -1 to 1, not for {x}")
 
 export def asin(x: f64) -> f64 =
     inOne("asin", x)
@@ -35,7 +35,7 @@ def mathAtan2(y: f64, x: f64) -> f64 = builtin
 export def hypot(x: f64, y: f64) -> f64 = mathHypot(x, y)
 def mathHypot(x: f64, y: f64) -> f64 = builtin
 
-def positive(name: String, x: f64) -> () = if not (x > 0.0): panic(name + " is only defined for numbers above 0, not for " + x.toString())
+def positive(name: String, x: f64) -> () = if not (x > 0.0): panic(f"{name} is only defined for numbers above 0, not for {x}")
 
 export def log2(x: f64) -> f64 =
     positive("log2", x)
@@ -75,7 +75,7 @@ export def clamp(x: given T, low: given T, high: given T) -> T for T: Order =
 
 # What is left of `a / b`, from 0 up to `b`, also if `a` is negative. `-1 % 7` is -1, and `modulo(-1, 7)` is 6.
 export def modulo(a: i64, b: i64) -> i64 =
-    if b <= 0: panic("modulo needs a second number above 0, not " + b.toString())
+    if b <= 0: panic(f"modulo needs a second number above 0, not {b}")
     let rest = a % b
     if rest < 0: rest + b else: rest
 

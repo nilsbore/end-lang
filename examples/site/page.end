@@ -30,8 +30,8 @@ export def type Page without copy = {
 export def type Mistake = {path: Path, line: i32, message: String}
 
 export def mistake(path: Path, line: i32, message: String) -> Mistake =
-    let place = path.toString() + (if line == 0: "" else: ":" + line.toString())
-    {path, line, message = place + ": " + message}
+    let place = path.toString() + (if line == 0: "" else: f":{line}")
+    {path, line, message = f"{place}: {message}"}
 
 def (Order & Mistake).compare(a: Mistake, b: Mistake) -> i32 = (a.path, a.line, a.message).compare((b.path, b.line, b.message))
 
@@ -39,7 +39,7 @@ def (Order & Mistake).compare(a: Mistake, b: Mistake) -> i32 = (a.path, a.line, 
 export def urlOf(name: String) -> String =
     let name = name.stripSuffix(".md").or(name)
     if name == "index": "/"
-    else: "/" + name.stripSuffix("/index").or(name) + "/"
+    else: f"/{name.stripSuffix("/index").or(name)}/"
 
 export def parsePage(source: Path, name: String, text: String) -> Result[Page, Mistake] =
     let (settings, body, line) = divided(source, text)?

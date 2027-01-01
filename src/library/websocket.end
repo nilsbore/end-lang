@@ -138,7 +138,7 @@ def (Iterate[Message] & Messages).next(self: mut Messages) -> Option[Message] = 
 # Ends it. What was sent before still arrives. The `code` can be from 4000 to 4999, whose meaning is up to the program, or one of those that everybody knows, such as
 # 1001 for a server that stops.
 export def WebSocket.close(self: given WebSocket, code: i32 = 1000, reason: String = "") -> () =
-    if not isCode(code): panic(code.toString() + " cannot be sent as a code")
+    if not isCode(code): panic(f"{code} cannot be sent as a code")
     if reason.len() > 123: panic("the reason can have at most 123 bytes")
     if sendGoodbye(self.wire.write, self.outgoing, self.is_client, code, reason).isErr(): return
     # The other side says goodbye too. If the connection was closed before, it could miss the last messages. Another task that receives finds out itself.
@@ -228,7 +228,7 @@ def WebSocket.ended(self: WebSocket, incoming: mut Incoming, bytes: Vec[u8]) -> 
     sendGoodbye(self.wire.write, self.outgoing, self.is_client, code, "").or(())
     if code == 0 or code == 1000 or code == 1001: return Ok(None)
     let shown = if reason.isEmpty(): "" else: ": " + reason
-    Err(EndedWith(code = code, reason = reason, message = "the other side ended this with code " + code.toString() + shown))
+    Err(EndedWith(code = code, reason = reason, message = f"the other side ended this with code {code}{shown}"))
 
 # Another task can be sending something large now, and wait until the other side reads. That can be waiting for this one to read in turn, so this does
 # not wait. If more pings arrive in the meantime, only the last one needs an answer.

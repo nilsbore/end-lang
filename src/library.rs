@@ -4,6 +4,7 @@
 use crate::codegen;
 use crate::link;
 use crate::module_system::SourceFile;
+use crate::lexer::{self, Token};
 use crate::native::Native;
 use crate::packages::Imports;
 use std::collections::BTreeSet;
@@ -99,7 +100,7 @@ pub fn add(files: &mut Vec<SourceFile>) {
     }
 }
 
-/// An import starts a line, and no text or comment can look like one. One that is indented too far is a mistake anyway.
+/// An import starts a line. One that is indented too far is a mistake anyway.
 fn imported(text: &str) -> Vec<String> {
     let name = |line: &str| {
         let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
@@ -107,7 +108,23 @@ fn imported(text: &str) -> Vec<String> {
         let rest = rest.strip_prefix(NAME)?.trim_start().strip_prefix('.')?.trim_start();
         Some(rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect())
     };
-    text.lines().filter_map(name).collect()
+    let mut start = 0;
+    let mut found: Vec<(usize, String)> = Vec::new();
+    for line in text.split('\n') {
+        found.extend(name(line).map(|name| (start, name)));
+        start += line.len() + 1;
+    }
+    // A line of a text can look the same.
+    if !found.is_empty() && text.contains("\"\"\"") {
+        if let Ok(tokens) = lexer::lex(text) {
+            let texts: Vec<_> = tokens.into_iter().filter(|(token, _)| matches!(token, Token::Str(_) | Token::TextPart(_))).map(|(_, span)| span).collect();
+            found.retain(|(at, _)| {
+                let at = text[..*at].chars().count();
+                !texts.iter().any(|span| span.start < at && at < span.end)
+            });
+        }
+    }
+    found.into_iter().map(|(_, name)| name).collect()
 }
 
 fn source(module: &Module) -> SourceFile {
@@ -164,6 +181,7 @@ mod tests {
     fn imports_are_found() {
         let text = "# from std.no import a\nfrom std.random import Random\n  from std.process import a\nexport  from  std . json import a\nimport std.cli.b\nfrom stdx.a import b\nfrom std import a";
         assert_eq!(imported(text), ["random", "process", "json", "cli"]);
+        assert_eq!(imported("from std.cli import Cli\ndef a: String = \"\"\"\n    ü\n    from std.tls import b\n    \"\"\"\n"), ["cli"]);
     }
 
     #[test]

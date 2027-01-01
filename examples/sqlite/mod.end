@@ -36,7 +36,7 @@ def (ToString & Value).toString(self: Value) -> String = match self:
     | Integer(n) => n.toString()
     | Real(x) => x.toString()
     | Text(text) => text
-    | Bytes(bytes) => bytes.len().toString() + " bytes"
+    | Bytes(bytes) => f"{bytes.len()} bytes"
 
 # The file is made if it is not there.
 export def Database.open(path: Path) -> Result[Database, SqlError] = connected(path.toString())
@@ -48,7 +48,7 @@ def connected(name: String) -> Result[Database, SqlError] =
     let opened = connect(name)
     match opened.connection.give:
     | Some(connection) => Ok({connection.give})
-    | None => Err({code = opened.code, message = name + ": " + opened.message})
+    | None => Err({code = opened.code, message = f"{name}: {opened.message}"})
 
 # One statement that changes something. Gives how many rows it changed.
 export def Database.run(self: Database, sql: String, values: Vec[Value]) -> Result[i64, SqlError] =
@@ -69,13 +69,13 @@ export def Database.query(self: Database, sql: String, values: Vec[Value]) -> Re
 # The same, but one row after the other, for results that are large.
 export def Database.rows(self: Database, sql: String, values: Vec[Value]) -> Result[Rows, SqlError] =
     let prepared = prepare(self.connection, sql)
-    if prepared.code != 0: return Err({code = prepared.code, message = prepared.message + ", in `" + sql + "`"})
-    if not prepared.rest.trim().isEmpty(): return Err(mistake("there is more than one statement in `" + sql + "`. Use `script` for that"))
-    let statement = prepared.statement.give.okOr(mistake("there is no statement in `" + sql + "`"))?
+    if prepared.code != 0: return Err({code = prepared.code, message = f"{prepared.message}, in `{sql}`"})
+    if not prepared.rest.trim().isEmpty(): return Err(mistake(f"there is more than one statement in `{sql}`. Use `script` for that"))
+    let statement = prepared.statement.give.okOr(mistake(f"there is no statement in `{sql}`"))?
     let needed = parameters(statement)
     if needed != values.len():
-        let count = needed.toString() + " values, and not " + values.len().toString()
-        return Err(mistake("`" + sql + "` needs " + count))
+        let count = f"{needed} values, and not {values.len()}"
+        return Err(mistake(f"`{sql}` needs {count}"))
     for (i, value) in values.items().enumerate():
         let at = i + 1
         let code = match value:
@@ -84,7 +84,7 @@ export def Database.rows(self: Database, sql: String, values: Vec[Value]) -> Res
             | Real(x) => bindReal(statement, at, x)
             | Text(text) => bindText(statement, at, text)
             | Bytes(bytes) => bindBytes(statement, at, bytes)
-        if code != 0: return Err({code, message = "value " + at.toString() + " is too large, in `" + sql + "`"})
+        if code != 0: return Err({code, message = f"value {at} is too large, in `{sql}`"})
     let names = collect(range(0, columns(statement)).map(fn(at) => columnName(statement, at)))
     Ok({statement.give, names.give, is_done = false})
 
@@ -128,7 +128,7 @@ def valueAt(statement: Statement, at: i32) -> Result[Value, SqlError] = match co
     | 3 =>
         # SQLite does not check what others have written into a file.
         let text = fromUtf8(bytesAt(statement, at))
-        text.map(fn(text) => Text(text)).mapErr(fn(_) => mistake("column `" + columnName(statement, at) + "` has a text that is not valid UTF-8"))
+        text.map(fn(text) => Text(text)).mapErr(fn(_) => mistake(f"column `{columnName(statement, at)}` has a text that is not valid UTF-8"))
     | 4 => Ok(Bytes(bytesAt(statement, at)))
     | _ => Ok(Null)
 
@@ -140,7 +140,7 @@ export def Row.values(self: Row) -> ref[self] Vec[Value] = self.values
 
 export def Row.value(self: Row, name: String) -> ref[self] Value =
     let at = self.names.find(name)
-    if at.isNone(): panic("there is no column `" + name + "`, only `" + join(self.names, "`, `") + "`")
+    if at.isNone(): panic(f"there is no column `{name}`, only `{join(self.names, "`, `")}`")
     self.values[at.or(0)]
 
 export def Row.isNull(self: Row, name: String) -> bool = self.value(name) == Null
@@ -166,8 +166,8 @@ export def Row.bytes(self: Row, name: String) -> Result[Vec[u8], SqlError] = mat
 def isNot(name: String, value: Value, wanted: String) -> SqlError =
     let found = match value:
         | Null => "null"
-        | Integer(n) => "the integer " + n.toString()
-        | Real(x) => "the number " + x.toString()
-        | Text(text) => "the text `" + text + "`"
+        | Integer(n) => f"the integer {n}"
+        | Real(x) => f"the number {x}"
+        | Text(text) => f"the text `{text}`"
         | Bytes(bytes) => value.toString()
-    mistake("column `" + name + "` is " + found + ", and not " + wanted)
+    mistake(f"column `{name}` is {found}, and not {wanted}")

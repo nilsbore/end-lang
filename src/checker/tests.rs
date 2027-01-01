@@ -4122,3 +4122,142 @@ fn defaults_of_parameters_that_cannot_be() {
     // It is an ordinary name otherwise.
     accepts("def type A = {lazy: i32 = 1}\ndef f(lazy: i32 = 2) -> i32 = lazy + A().lazy\ndef type B for T: type = {private lazy lazy: Option[T] = None}");
 }
+
+#[test]
+fn texts_have_values_in_them() {
+    accepts("def f(a: T, n: i32) -> String for T: ToString = f\"{a} {n + 1} {(if n == 1: \"\" else: \"s\")}{{\"");
+    accepts("def f(a: String) -> Option[String] = Some(f\"{a.toInt()?}\")\ndef c: String = f\"{const 1 + 2}\"");
+    // A name of the program does not get in the way.
+    accepts("def shownText(a: i32) -> i32 = a\ndef joined(a: i32) -> i32 = a\ndef f() -> String = f\"{1} a {2} b {3}\"");
+    // Each value is a text before the next one changes something.
+    accepts("def f(a: String) -> String = rf\"\\d{a}\" + f\"\"\"\n    {a.trim()}\n    \"\"\".trim()\ndef g(a: String) -> i32 = match a:\n    | r\"\\\" => 1\n    | _ => 2");
+    accepts("def f(v: mut Vec[i32]) -> String = f\"{v} {v.mut.pop()} {v}\"");
+    accepts("def type M = f64\ndef f(a: T, n: u8, x: f32, m: M) -> String for T: ToString = f\"{a:<8}{n:02}{x:.2}{m:>8.1}{1:03}{1.5:.0}\"");
+    // The digits do not decide what number it is.
+    accepts("def g(n: i64) -> i64 = n\ndef f() -> i64 =\n    let n: i64 = 1\n    let text = f\"{n:02}\"\n    g(n) + i64(text.len())");
+    for (value, format, message) in [
+        ("n", ".2", "`.2` is for numbers with a decimal point, and this is a whole one. Write `f64(...)` around it"),
+        ("1", ".2", "this is a whole one"),
+        ("x", "02", "`02` is for whole numbers. For digits after the point, write `.2`"),
+        ("s", ">8.2", "`.2` is for an `f64` or `f32`, and not for a `String`"),
+        ("a", "02", "`02` is for whole numbers, and not for a `T`"),
+        ("P(n = 1)", ">8", "`P` does not implement `ToString`"),
+        ("b", ".2", "`b` is not defined"),
+    ] {
+        rejects(&format!("def type P = {{n: i32}}\ndef f(a: T, n: i32, x: f64, s: String) -> String for T: ToString = f\"{{{}:{}}}\"", value, format), message);
+    }
+    // It keeps nothing of them.
+    accepts("def f(v: given Vec[i32]) -> (String, Vec[i32]) =\n    let text = f\"{v}\"\n    (text, v.give)");
+    rejects("def type P = {n: i32}\ndef f(p: P) -> String = f\"{p}\"", "`P` does not implement `ToString`");
+    rejects("def f(a: T) -> String for T: type = f\"a{a}\"", "`T` does not implement `ToString`");
+    rejects("def f(v: Vec[i32]) -> i32 = f\"{v}\"", "expected `i32`, found `String`");
+    rejects("def f(v: given Vec[i32]) -> String =\n    let w = v.give\n    f\"{v}{w}\"", "`v` is used after it was moved");
+    for (source, message) in [
+        ("def f(a: String) -> i32 = match a:\n    | f\"{a}\" => 1\n    | _ => 2", "a text with values in it cannot be a pattern"),
+        ("def test f\"{1}\" = assert(true)", "the name of a test cannot have values in it"),
+        ("def f(a: i32) -> String = f\"{a=}\"", "Write `a = {a}` to show the name too"),
+        ("def f(a: i32) -> String = f\"{a b}\"", "expected `}`, found `b`"),
+        ("def f(a: i32) -> () = print(fr\"{a}\")", "A text without escapes is written `r\"...\"`, and with values in it `rf\"...\"`"),
+        ("def f(a: i32) -> () = print(s\"{a}\")", "A text with values in it is written `f\"{a} and {b}\"`"),
+    ] {
+        let errors = parse_program(source).expect_err(source);
+        assert!(errors[0].message.contains(message), "{}", errors[0].message);
+    }
+}
+
+#[test]
+fn arms_have_several_patterns() {
+    accepts("def f(n: i32) -> i32 = match n:\n    | 1 | 2 => 1\n    | -3\n    | 4 => 2\n    | _ => 3");
+    accepts("def f(a: bool, n: Option[i32]) -> i32 = match (a, n):\n    | (true | false, Some(1 | 2)) => 1\n    | (_, Some(_) | None) => 2");
+    accepts("def type A = {n: i32}\ndef type B = {n: i32}\ndef type C = {s: String}\ndef f(x: A | B | C) -> i32 = match x:\n    | C({s = \"\" | \" \"}) => 1\n    | C => 2\n    | rest => rest.n");
+    accepts("def f(n: i32) -> i32 = if let 1 | 2 = n: 1 else: 2");
+    for (arms, message) in [
+        ("| Some(1) | None => 1", "does not cover `Some(_)`"),
+        ("| Some(1 | 2) | None => 1\n    | Some(2 | 1) => 2\n    | _ => 3", "the arms above already cover this"),
+        ("| None | Some(1) | None => 1\n    | _ => 3", "this is covered already"),
+        ("| Some(x) | None => 1", "this has no `x`, but another pattern next to it has"),
+        ("| Some(\"a\" | 1) => 1\n    | _ => 2", "this is a pattern for `String`, but the value is `i32`"),
+    ] {
+        rejects(&format!("def f(n: Option[i32]) -> i32 = match n:\n    {}", arms), message);
+    }
+}
+
+#[test]
+fn arms_have_conditions() {
+    const TREE: &str = "def type Tree without copy = {n: i32, kids: Vec[Tree]}\ndef eat(t: given Tree) -> bool = true\ndef grow(o: mut Option[Tree]) -> bool = true\n";
+    let program = |start: &str, value: &str, arms: &str| format!("{}def f(o: {}) -> i32 = match {}:\n    {}\n    | Some(_) => 2\n    | None => 3", TREE, start, value, arms);
+    // The condition only reads, and the arm can take the value or change it.
+    for (start, value, arms) in [
+        ("Option[Tree]", "o", "| Some(t) if t.n > 1 and t.kids.isEmpty() => t.n"),
+        ("given Option[Tree]", "o.give", "| Some(t) if t.n > 1 => if eat(t.give): 1 else: 2\n    | Some(t) if t.n == 1 => if eat(t.give): 1 else: 2"),
+        ("mut Option[Tree]", "o.mut", "| Some(t) if t.n > 1 =>\n        t.kids.mut.pop()\n        1"),
+        ("Option[Tree]", "o.share", "| None if true => 1\n    | Some(t) if t.n > 1 => if eat(t.give): 1 else: 2"),
+        ("Option[Tree]", "o", "| Some(t) if let Some(t) = t.kids.first() and t.n > 1 => t.n"),
+        ("Option[Tree]", "o", "| None => 1\n    | Some(t) if t.kids.items().any(fn(k) => k.n > t.n) => 1"),
+    ] {
+        accepts(&program(start, value, arms).replace("| None => 3", if arms.starts_with("| None => 1") { "" } else { "| None => 3" }));
+    }
+    let only_reads = "the condition of an arm can only read variables";
+    for (start, value, arms, message) in [
+        ("mut Option[Tree]", "o", "| Some(t) if grow(o.mut) => 1", only_reads),
+        ("mut Option[Tree]", "o.mut", "| Some(t) if grow(o.mut) => 1", only_reads),
+        ("given Option[Tree]", "o", "| Some(t) if eat(t.give) => 1", only_reads),
+        ("given Option[Tree]", "o.give", "| Some(t) if [1].any(fn(x) =>\n        o = None\n        true) => 1", only_reads),
+        ("Option[Tree]", "o", "| Some(t) if t.n => 1", "expected `bool`, found `i32`"),
+        ("Option[Tree]", "o", "| Some(t) if t.n > 1 => if eat(t.give): 1 else: 2", "`t` is only borrowed here"),
+        ("Option[Tree]", "o", "| Some(t) => 1\n    | Some(t) if t.n > 1 => 2", "the arms above already cover this"),
+    ] {
+        rejects(&program(start, value, arms), message);
+    }
+    rejects("def f(n: Option[i32]) -> i32 = match n:\n    | Some(x) if x > 1 => 1\n    | None => 2", "does not cover `Some(_)`. An arm with an `if` does not count, since the condition can be false");
+    rejects("def f(n: i32) -> i32 = match n:\n    | x if x > 1 => 1\n    | x if x < 2 => 2", "Add an arm such as `| _ => ...` for the others. An arm with an `if` does not count");
+    // The types that are left over are only those of arms without a condition.
+    rejects(
+        "def type A = {a: i32}\ndef type B = {b: i32}\ndef f(x: A | B) -> i32 = match x:\n    | A(a) if a.a > 1 => 1\n    | rest => rest.b",
+        "has no field `b`",
+    );
+    rejects(
+        "def trait Show for T: type = {show: (T) -> i32}\ndef Show.show(self: T) -> i32 for T: variants Show = match self:\n    const for v in T.variants:\n        | v(*_) if true => 1\n    | _ => 2",
+        "an arm for each variant has a single pattern and no condition",
+    );
+}
+
+#[test]
+fn arms_have_the_same_variables_in_several_places() {
+    const TYPES: &str = "def type Tree without copy = {n: i32, kids: Vec[Tree]}\ndef type E = | A(i32) | B(i32, i32) | S(String) | C\ndef type F without copy = | L(Tree) | R(i32, Tree)\ndef eat(t: given Tree) -> i32 = 1\n";
+    for source in [
+        "def f(e: E) -> i32 = match e:\n    | A(x) | B(_, x) => x\n    | _ => 0",
+        "def f(e: Option[E]) -> i32 = match e:\n    | Some(A(x) | B(x, 1 | 2)) if x > 1 => x\n    | _ => 0",
+        "def f(a: F) -> ref[a] Tree = match a:\n    | L(t) | R(_, t) => t",
+        "def f(a: given F) -> i32 = match a.give:\n    | L(t) | R(_, t) => eat(t.give)",
+        "def f(a: given F) -> i32 = match a.give:\n    | L(t) | R(_, t) if t.n > 1 => eat(t.give)\n    | L(t) | R(_, t) => t.n",
+        "def f(a: mut F) -> () = match a.mut:\n    | L(t) | R(_, t) => t.kids.mut.push(Tree(n = 1, kids = []))",
+        "def f(e: E) -> i32 = if let A(x) | B(x, _) = e and x > 1: x elif let S(_) = e: 1 else: 0",
+        "def f(e: E) -> () =\n    let e = e\n    while let A(x) | B(x, _) = e: e = if x > 1: A(x - 1) else: C",
+        "def f(x: Option[{n: i32}], y: {n: i32}) -> i32 = match (x, y):\n    | (Some({n}), _) | (None, {n}) => n",
+        // Nested ones multiply.
+        "def f(a: E, b: E) -> i32 = match (a, b):\n    | (A(x) | B(x, _), A(y) | B(_, y)) => match a:\n        | A(z) | B(z, _) => x + y + z\n        | _ => 1\n    | _ => 0",
+    ] {
+        accepts(&format!("{}{}", TYPES, source));
+    }
+    let only_arms = "here, patterns with a `|` between them cannot have variables such as `x`";
+    for (source, message) in [
+        ("def f(e: E) -> i32 = match e:\n    | A(x) | S(x) => 1\n    | _ => 0", "the type of `x` is `String` here, and `i32` in another pattern of this arm"),
+        ("def f(e: E) -> i32 = match e:\n    | A(x) | B(x, y) => 1\n    | _ => 0", "this has no `y`"),
+        ("def f(e: E) -> i32 = match e:\n    | A(x) | C => 1\n    | _ => 0", "this has no `x`"),
+        ("def f(e: E) -> i32 = match e:\n    | A(x) | B(x, _) | A(x) => x\n    | _ => 0", "this is covered already"),
+        ("def f(e: E) -> i32 = match e:\n    | A(x) | B(x, 1) => x\n    | S(_) | C => 0", "does not cover `B(_, _)`"),
+        ("def f(a: F) -> i32 = match a:\n    | L(t) | R(_, t) => eat(t.give)", "is only borrowed here"),
+        ("def f(a: given F) -> i32 = match a.give:\n    | L(t) | R(_, t) => eat(t.give) + a.kind()", "has no method `kind`"),
+        ("def f(e: E) -> i32 =\n    let A(x) | B(x, _) = e else: return 0\n    x", only_arms),
+        ("def f(e: E) -> i32 = match e:\n    | C if let A(x) | B(x, _) = e => x\n    | _ => 0", only_arms),
+        ("def f(r: Result[i32, i32]) -> i32 = if let Ok(x) | Err(x) = r: x else: 0", "this pattern fits every value"),
+        ("def f(r: Result[E, E]) -> () = if let Ok(A(x)) | Err(A(x)) = r: print(x)", "a `Result` has to be used"),
+    ] {
+        rejects(&format!("{}{}", TYPES, source), message);
+    }
+    let each: Vec<String> = ["a", "b", "c", "d", "e", "g", "h"].iter().map(|name| format!("A({0}) | B({0}, _)", name)).collect();
+    let many = |count: usize| format!("{}def f(e: E) -> i32 = match ({}):\n    | ({}) => 1\n    | _ => 0", TYPES, vec!["e"; count].join(", "), each[..count].join(", "));
+    accepts(&many(6));
+    rejects(&many(7), "what this arm does would be there 128 times in the program");
+}

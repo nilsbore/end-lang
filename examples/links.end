@@ -56,6 +56,6 @@ def main() -> Result[(), HttpError | BadRegex | NotUtf8] =
                 print(message)
         bad))
     let bad = workers.fold(0, fn(sum, worker) => sum + worker.wait())
-    print(all.len().toString() + " links, " + bad.toString() + " lead nowhere")
+    print(f"{all.len()} links, {bad} lead nowhere")
     if bad > 0: exit(1)
     Ok(())

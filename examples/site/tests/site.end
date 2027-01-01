@@ -20,7 +20,7 @@ def text(outputs: Vec[Output], name: String) -> String =
     let found = outputs.items().filter(fn(one) => one.name == name).first()
     fromUtf8(found.orPanic("there is no " + name).bytes).orPanic()
 
-def page(title: String, text: String) -> String = "+++\ntitle = \"" + title + "\"\ndate = 2024-06-01\ntags = [\"notes\", \"C & D\"]\n+++\n" + text
+def page(title: String, text: String) -> String = f"+++\ntitle = \"{title}\"\ndate = 2024-06-01\ntags = [\"notes\", \"C & D\"]\n+++\n{text}"
 
 def test "a new site has everything" =
     let place = example([("content/notes/b.md", page("A & B", "See [this](first.md#a-table).\n\nMore")), ("content/late.md", "+++\ntitle = \"Not yet\"\ndraft = true\n+++\n")])
@@ -49,7 +49,7 @@ def test "all mistakes at once" =
         ("templates/c.html", "\n{{if x}}"),
     ])
     let found = readSite(place.path, false).err().orPanic("it has mistakes").message
-    let shown = found.replace(place.path.toString() + "/", "")
+    let shown = found.replace(f"{place.path}/", "")
     assertEqual(shown, join([
         "content/a.md:1: a page starts with its settings, between two lines with `+++`",
         "content/b.md: title should be a text, but is an integer",
@@ -59,7 +59,7 @@ def test "all mistakes at once" =
 def test "links that lead nowhere" =
     let place = example([("content/notes/b.md", page("B", "[a](first.md#no) ![b](b.jpg) [c](/style.css) [d](mailto:a@b.c) [e](#b) [f](#x)\n# B")), ("content/notes/x.jpg", "")])
     let site = readSite(place.path, false).orPanic()
-    let found = deadLinks(site, site.render("").orPanic()).map(fn(one) => one.message.replace(one.path.toString() + ": ", ""))
+    let found = deadLinks(site, site.render("").orPanic()).map(fn(one) => one.message.replace(f"{one.path}: ", ""))
     assertEqual(found, ["`first.md#no` leads to a page without this heading", "`b.jpg` leads to nothing", "`#x` leads to a page without this heading"])
 
 def test "links to other sites" =
@@ -67,8 +67,8 @@ def test "links to other sites" =
     let server = startServer("127.0.0.1", 0, fn(request) => match request.path:
         | "/there" => Response.text("yes")
         | _ => Response.of(404)).orPanic()
-    let start = "http://" + server.address.toString()
-    let place = example([("content/b.md", page("B", "[a](" + start + "/there) [b](" + start + "/gone) [c](" + start + "/gone#x)"))])
+    let start = f"http://{server.address}"
+    let place = example([("content/b.md", page("B", f"[a]({start}/there) [b]({start}/gone) [c]({start}/gone#x)"))])
     let site = readSite(place.path, false).orPanic()
     let found = deadLinksOutside(site, Client.new())
     assertEqual(found.len(), 2)

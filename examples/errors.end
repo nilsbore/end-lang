@@ -11,7 +11,7 @@ def type SumError = FileError | BadNumber | TooLarge
 def number(path: Path, line: i32, text: String) -> Result[i64, BadNumber] = match text.trim().toInt():
     | Some(n) => Ok(n)
     | None =>
-        let message = path.toString() + ":" + line.toString() + ": `" + text + "` is not a number"
+        let message = f"{path}:{line}: `{text}` is not a number"
         Err({path, line, text, message})
 
 # Each `?` returns another type of error, and all of them fit into the result
@@ -19,7 +19,7 @@ def sum(path: Path) -> Result[i64, SumError] =
     let total = i64(0)
     for (i, text) in readFile(path)?.trim().split("\n").items().enumerate():
         total = total + number(path, i + 1, text)?
-        if total > 1000000: return Err(TooLarge(message = path.toString() + ": the sum is too large"))
+        if total > 1000000: return Err(TooLarge(message = f"{path}: the sum is too large"))
     Ok(total)
 
 # A file that is not there counts as 0. What is left in `rest` cannot be a `NotFound` any more

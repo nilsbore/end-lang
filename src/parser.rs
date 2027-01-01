@@ -61,9 +61,12 @@ pub fn parse_partly(source: &str) -> (Program, Vec<Diagnostic>) {
 fn columns(source: &str, tokens: &[Spanned<Token>]) -> Vec<(usize, bool)> {
     let mut chars = source.chars().enumerate().peekable();
     let (mut line, mut indentation, mut is_first) = (0, 0, true);
+    let mut before = 0;
     let columns = tokens.iter().map(|(token, span)| {
+        let end = std::mem::replace(&mut before, span.end);
         while let Some((at, c)) = chars.next_if(|(at, _)| *at < span.start) {
-            if c == '\n' {
+            // The lines of a text belong to the one where it starts.
+            if c == '\n' && at >= end {
                 (line, is_first) = (at + 1, true);
             }
         }
@@ -173,6 +176,10 @@ impl Parser {
         let text = |token: &Token| token.to_string().trim_matches('`').to_string();
         let found = self.peek();
         Some(match (expected, before(1), found) {
+            // After a pattern
+            ("`=>`", _, Token::Comma | Token::Or | Token::OrOr) if self.is_in_arm() => "For several patterns, write `| a | b => ...`".to_string(),
+            ("`=>`", _, Token::Ident(word)) if word == "when" => "A condition starts with `if`".to_string(),
+            ("`=>`", _, Token::Colon) if self.is_in_arm() => "What an arm does comes after a `=>`".to_string(),
             (_, _, Token::AndAnd | Token::Amp) => "Write `and`".to_string(),
             (_, _, Token::OrOr) => "Write `or`".to_string(),
             (_, _, Token::Bang) => "Write `not`".to_string(),
@@ -229,6 +236,13 @@ impl Parser {
             ("end of line", Some(Token::Ident(_)), Token::Ident(word)) if word == "as" => {
                 "An import keeps its name. If two modules have the same one, use them in different modules".to_string()
             }
+            (_, Some(Token::Ident(word)), Token::Str(_)) if matches!(&word[..], "s" | "F" | "format") => {
+                "A text with values in it is written `f\"{a} and {b}\"`".to_string()
+            }
+            (_, Some(Token::Ident(word)), Token::Str(_) | Token::TextStart) if matches!(&word[..], "R" | "f" | "fr") => {
+                "A text without escapes is written `r\"...\"`, and with values in it `rf\"...\"`".to_string()
+            }
+            ("`}`", Some(Token::Ident(name)), Token::Assign) => format!("Write `{0} = {{{0}}}` to show the name too", name),
             ("end of line", Some(Token::Question), _) => "Write `if a: b else: c` to choose a value".to_string(),
             ("end of line", _, Token::Assign) => {
                 "A variable is changed on a line of its own. To compare, write `==`".to_string()
@@ -240,6 +254,12 @@ impl Parser {
             ("`,` or `)`", Some(Token::Ident(name)), Token::Colon) => format!("Write `{} = ...` to name an argument", name),
             _ => return None,
         })
+    }
+
+    /// Whether the last line that starts with a `|` is still in front of its `=>`.
+    fn is_in_arm(&self) -> bool {
+        let before = self.tokens[..self.pos].iter().rev().map(|(token, _)| token);
+        before.take_while(|token| !matches!(token, Token::FatArrow | Token::Indent | Token::Def)).any(|token| *token == Token::Pipe)
     }
 
     fn error<T>(&self, message: impl Into<String>) -> Parse<T> {
@@ -254,7 +274,7 @@ impl Parser {
             return Ok((name, span));
         }
         let is_word = self.peek().to_string().trim_matches('`').starts_with(char::is_alphabetic);
-        if is_word && self.span().len() > 0 && !matches!(self.peek(), Token::Str(_) | Token::Char(_)) {
+        if is_word && self.span().len() > 0 && !matches!(self.peek(), Token::Str(_) | Token::TextStart | Token::TextPart(_) | Token::TextEnd | Token::Format(_) | Token::Char(_)) {
             let advice = match (what, self.peek()) {
                 ("a variable name", Token::Mut) => ". Every variable can get another value, so leave it out",
                 _ => ". Choose another name",
@@ -577,6 +597,10 @@ impl Parser {
         if let Token::Ident(word) = self.peek() {
             if let ("test", Token::Str(_)) = (&word[..], self.peek_at(1)) {
                 return Ok(Def::Func(self.test()?));
+            }
+            if let ("test", Token::TextStart) = (&word[..], self.peek_at(1)) {
+                self.advance();
+                return self.error("the name of a test cannot have values in it. Write it without the `f`");
             }
             // Only a special word in front of a name.
             if let ("lazy", Token::Ident(name)) = (&word[..], self.peek_at(1)) {
@@ -1498,9 +1522,15 @@ impl Parser {
 
     /// What comes after the `|`
     fn arm(&mut self, each: Option<(Spanned<String>, Spanned<Expr>)>) -> Parse<MatchBranch> {
-        let pattern = self.pattern()?;
+        let mut pattern = self.pattern()?;
+        // Each can have a line of its own.
+        while self.at(&Token::Newline) && *self.peek_at(1) == Token::Pipe {
+            self.pos += 2;
+            pattern = either(pattern, self.pattern()?);
+        }
+        let conditions = if self.eat(&Token::If) { self.conditions()? } else { Vec::new() };
         self.expect(Token::FatArrow)?;
-        Ok(MatchBranch { each, pattern, body: Box::new(self.control_body()?) })
+        Ok(MatchBranch { each, pattern, conditions, body: Box::new(self.control_body()?) })
     }
 
     /// `const for variant in T.variants: | variant(*values) => ...`
@@ -1528,7 +1558,16 @@ impl Parser {
         Ok(arm)
     }
 
+    /// Also `1 | 2`
     fn pattern(&mut self) -> Parse<Pattern> {
+        let mut pattern = self.single_pattern()?;
+        while self.eat(&Token::Pipe) {
+            pattern = either(pattern, self.single_pattern()?);
+        }
+        Ok(pattern)
+    }
+
+    fn single_pattern(&mut self) -> Parse<Pattern> {
         self.nested(|parser| {
             let span = parser.span();
             if parser.eat(&Token::Wildcard) {
@@ -1566,6 +1605,7 @@ impl Parser {
                 Token::Char(value) if !negative => Some(Literal::Char(value)),
                 Token::Bool(value) if !negative => Some(Literal::Bool(value)),
                 _ if negative => return parser.unexpected("a number"),
+                Token::TextStart => return parser.error("a text with values in it cannot be a pattern. Compare it with `==`, after an `if`"),
                 _ => None,
             };
             if let Some(value) = value {
@@ -1883,6 +1923,34 @@ impl Parser {
             Token::Int(value) => self.literal(Literal::Nat(value)),
             Token::Float(value) => self.literal(Literal::Real(value)),
             Token::Str(value) => self.literal(Literal::Str(value)),
+            Token::TextStart => {
+                self.advance();
+                let mut parts = Vec::new();
+                while !self.eat(&Token::TextEnd) {
+                    let span = self.span();
+                    if let Token::TextPart(text) = self.peek().clone() {
+                        let part = self.literal(Literal::Str(text.clone()));
+                        // Such as the start of a first line
+                        if !text.is_empty() {
+                            parts.push(((part, span), None));
+                        }
+                        continue;
+                    }
+                    self.expect(Token::Hole)?;
+                    let value = self.value()?;
+                    let span = self.span();
+                    let format = match self.peek().clone() {
+                        Token::Format(format) => {
+                            self.advance();
+                            Some((format, span))
+                        }
+                        _ => None,
+                    };
+                    self.expect(Token::HoleEnd)?;
+                    parts.push((value, format));
+                }
+                Expr::Text(parts)
+            }
             Token::Char(value) => self.literal(Literal::Char(value)),
             Token::Bool(value) => self.literal(Literal::Bool(value)),
             Token::Ident(_) => Expr::QualifiedIdent(self.name_or_index()?),
@@ -1961,6 +2029,19 @@ impl Parser {
         self.advance();
         Expr::Literal(literal)
     }
+}
+
+/// `a | b`, where `a` can be several already.
+fn either(a: Pattern, b: Pattern) -> Pattern {
+    let span = a.span().start..b.span().end;
+    let mut all = Vec::new();
+    for pattern in [a, b] {
+        match pattern {
+            Pattern::Or(patterns, _) => all.extend(patterns),
+            pattern => all.push(pattern),
+        }
+    }
+    Pattern::Or(all, span)
 }
 
 #[cfg(test)]
@@ -2427,6 +2508,7 @@ def localHelper() -> i32 = 42
             Expr::Literal(literal) => format!("{:?}", literal),
             Expr::QualifiedIdent(name) => name.to_string(),
             Expr::Tuple(items) => format!("({},)", list(items)),
+            Expr::Text(parts) => format!("f({})", parts.iter().map(|(part, format)| show(&part.0) + &format.as_ref().map_or(String::new(), |(format, _)| format!(" {:?}", format))).collect::<Vec<_>>().join(", ")),
             Expr::List(items) => format!("[{}]", list(items)),
             Expr::Unary(op, e) => format!("({:?} {})", op, show(&e.0)),
             Expr::Binary(a, op, b) => format!("({} {:?} {})", show(&a.0), op, show(&b.0)),
@@ -2561,6 +2643,38 @@ def localHelper() -> i32 = 42
         assert!(parse_program("def f() -> R = g(if a: 1 elif b: 2 else: 3, [match a:\n  | 1 => 2\n  | _ => 3], x = (if a: 1 else: 2) + 1)").is_ok());
         assert!(error("def f() -> R = 1 + if a: 1 else: 2").contains("`if` needs parentheses around it"));
         assert!(error("def f() -> R = g(while a: b)").contains("`while` cannot be used inside an expression"));
+    }
+
+    #[test]
+    fn arms_with_several_patterns() {
+        let of = |arm: &str| format!("def f() -> R = match a:\n    {}\n    | _ => 2", arm);
+        for arm in ["| 1 | 2 => 1", "| A(1 | (2, 3 | 4)) | {b = 1 | 2} => 1", "| 1\n    | 2 if a and let B = c => 1", "| a if b => match c:\n        | 1 | 2 => 3\n        | _ => 4"] {
+            assert!(parse_program(&of(arm)).is_ok(), "{}", arm);
+        }
+        // In brackets, there are no lines.
+        assert!(parse_program("def f() -> R = g(match a:\n    | 1\n    | 2 if b => 1\n    | _ => 2, 3)").is_ok());
+        for (arm, message) in [
+            ("| 1, 2 => 1", "For several patterns, write `| a | b => ...`"),
+            ("| 1 or 2 => 1", "For several patterns, write"),
+            ("| 1 || 2 => 1", "For several patterns, write"),
+            ("| a when a > 1 => 1", "A condition starts with `if`"),
+            ("| a if a > 1: 1", "What an arm does comes after a `=>`"),
+            ("| a if => 1", "expected an expression"),
+            ("| 1 |", "expected a pattern"),
+        ] {
+            assert!(error(&of(arm)).contains(message), "{}: {}", arm, error(&of(arm)));
+        }
+    }
+
+    #[test]
+    fn lines_of_a_text_have_no_columns() {
+        // The `|` belongs to the outer `match`, as its line starts there.
+        let of = |text: &str| format!("def f() -> R = g(match a:\n    | 1 => match b:\n        | 1 => {} + c\n        | _ => 3\n    | _ => 4)", text);
+        let plain = |source: &str| {
+            let shown = format!("{:?}", parse_program(source).unwrap());
+            shown.chars().filter(|c| !c.is_ascii_digit()).collect::<String>()
+        };
+        assert_eq!(plain(&of("\"\"\"\n    x\n    \"\"\"")), plain(&of("\"x\"")));
     }
 
     #[test]

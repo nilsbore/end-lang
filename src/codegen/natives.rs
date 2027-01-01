@@ -347,6 +347,11 @@ fn find_call(name: &str) -> Option<Call> {
             Ok(pair(Value::Int(found.is_some() as i64), Value::Float(found.unwrap_or(0.0))))
         },
 
+        "fixedText" => |machine, args, _| {
+            let text = numbers::fixed_text(float(&args[0]), int(&args[1]) as usize);
+            machine.new_text(text)
+        },
+
         "graphemeEnd" => |machine, args, _| {
             let (start, end) = (int(&args[1]) as usize, int(&args[2]) as usize);
             let found = start + characters::grapheme_end(&machine.text(&args[0])[start..end]);

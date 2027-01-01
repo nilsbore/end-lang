@@ -253,6 +253,6 @@ Error: expected an expression, found `str`
     │           ─┬─
     │            ╰─── this is `str`
     │
-    │ Help: Use `x.toString()`, and `+` to put texts together
+    │ Help: Use `x.toString()`, or `f"{x} and {y}"` for a text with several values
 ────╯
 

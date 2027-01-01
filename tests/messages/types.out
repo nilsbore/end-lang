@@ -238,3 +238,55 @@ Error: expected `bool`, found an integer
     │        ╰── this is an integer
 ────╯
 
+Error: `Unshown` does not implement `ToString`
+    ╭─[ tests/messages/types.end:45:41 ]
+    │
+ 45 │ def inText(x: Unshown) -> String = f"a {x}"
+    │                                         ┬
+    │                                         ╰── a value in a text needs it
+    │
+    │ Help: Write `def ToString & Unshown` to go through all fields, or `toString` yourself
+────╯
+
+Error: `.2` is for numbers with a decimal point, and this is a whole one
+    ╭─[ tests/messages/types.end:46:45 ]
+    │
+ 46 │ def inEuros(cents: i32) -> String = f"{cents:.2}"
+    │                                             ─┬─
+    │                                              ╰─── here
+    │
+    │ Help: Write `f64(...)` around it, and for an amount in cents, divide that by 100.0
+────╯
+
+Error: this `match` does not cover `Some(_)`
+    ╭─[ tests/messages/types.end:48:49 ]
+    │
+ 48 │ def first(all: Vec[Option[i32]]) -> i32 = match all[0]:
+    │                                                 ───┬──
+    │                                                    ╰──── here
+    │
+    │ Help: An arm with an `if` does not count, since the condition can be false
+────╯
+
+Error: the condition of an arm can only read variables, since the arms after it are for the same value
+    ╭─[ tests/messages/types.end:53:18 ]
+    │
+ 53 │     | Some(n) if all.mut.pop().isSome() => n
+    │                  ───┬───
+    │                     ╰───── here
+    │
+    │ Help: Change it in the arm, or in a line before the `match`
+────╯
+
+Error: the type of `x` is `String` here, and `i32` in another pattern of this arm
+    ╭─[ tests/messages/types.end:57:19 ]
+    │
+ 57 │     | Ok(x) | Err(x) => 1
+    │          ┬        ┬
+    │          ╰─────────── here, it is `i32`
+    │                   │
+    │                   ╰── here
+    │
+    │ Help: Write an arm for each
+────╯
+

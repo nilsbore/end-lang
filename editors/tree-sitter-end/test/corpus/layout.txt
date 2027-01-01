@@ -246,3 +246,62 @@ def both(a: Option[i32], b: Option[i32]) -> i32 =
           (integer)))
       (expression_statement
         (identifier)))))
+
+================================================================================
+Arms with several patterns and conditions
+================================================================================
+
+def f(a: i32) -> i32 = match a:
+    | 1 | 2 => 1
+    | A(3 | 4, (_, 5))
+    | B if a > 1 and let C(d) = e =>
+        2
+    | _ => 3
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (type_identifier)))
+    (type_identifier)
+    (match
+      (identifier)
+      (arms
+        (arm
+          (or_pattern
+            (integer)
+            (integer))
+          (expression_statement
+            (integer)))
+        (arm
+          (or_pattern
+            (variant_pattern
+              (constructor)
+              (or_pattern
+                (integer)
+                (integer))
+              (tuple_pattern
+                (wildcard)
+                (integer)))
+            (identifier))
+          (conditions
+            (binary_expression
+              (identifier)
+              (integer))
+            (let_condition
+              (variant_pattern
+                (constructor)
+                (identifier))
+              (identifier)))
+          (block
+            (expression_statement
+              (integer))))
+        (arm
+          (wildcard)
+          (expression_statement
+            (integer)))))))

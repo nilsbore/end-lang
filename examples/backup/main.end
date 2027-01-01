@@ -49,7 +49,7 @@ def options(cli: mut Cli) -> Options =
     match command:
     | "init" => {store = place(cli.mut), action = Init}
     | "backup" =>
-        let exclude = cli.mut.eachParsed("--exclude", "leave out what this regular expression is in, as in '\\.tmp$'", regex)
+        let exclude = cli.mut.eachParsed("--exclude", r"leave out what this regular expression is in, as in '\.tmp$'", regex)
         {store = place(cli.mut), action = Backup(path(cli.mut.argument("DIRECTORY", "what to store")), exclude.give)}
     | "list" => {store = place(cli.mut), action = List}
     | "restore" =>
@@ -91,18 +91,18 @@ def main() -> Result[(), {message: String}] =
     | Check(repairs) =>
         let found = check(openStore(place)?, repairs)?.give
         for problem in found.problems: printError(problem)
-        if repairs: print(found.removed.toString() + " damaged objects removed. Make a new backup now")
-        if not found.problems.isEmpty(): return Err(Problem(message = "there are " + found.problems.len().toString() + " problems"))
-        print(found.snapshots.toString() + " backups with " + found.objects.toString() + " objects are fine")
+        if repairs: print(f"{found.removed} damaged objects removed. Make a new backup now")
+        if not found.problems.isEmpty(): return Err(Problem(message = f"there are {found.problems.len()} problems"))
+        print(f"{found.snapshots} backups with {found.objects} objects are fine")
         Ok(())
     | Prune(keep) =>
         let removed = prune(openStore(place)?, keep)?
-        print("removed " + removed.snapshots.toString() + " backups and " + removed.objects.toString() + " objects")
+        print(f"removed {removed.snapshots} backups and {removed.objects} objects")
         Ok(())
     | Unlock => Ok(openStore(place)?.remove("lock")?)
     | Serve(host, port, files) =>
         let server = serveStore(directoryStore(path(place)), token()?, host, port, files)?
-        print("ready at " + server.address.toString())
+        print(f"ready at {server.address}")
         server.wait()
         Ok(())
 
@@ -110,12 +110,12 @@ def main() -> Result[(), {message: String}] =
 def incomplete(problems: Vec[T]) -> () for T: {message: String} =
     if not problems.isEmpty():
         for {message} in problems: printError(message)
-        printError(problems.len().toString() + " files are missing")
+        printError(f"{problems.len()} files are missing")
         exit(3)
 
 def report(store: Store, directory: Path, exclude: Vec[Regex]) -> Result[(), {message: String}] =
     let made = makeBackup(store, directory, exclude)?.give
-    print(made.name.replace(snapshots, "") + ": " + made.files.toString() + " files, " + made.links.toString() + " links, " + megabytes(made.bytes) + ", " + megabytes(made.new_bytes) + " of it new")
+    print(f"{made.name.replace(snapshots, "")}: {made.files} files, {made.links} links, {megabytes(made.bytes)}, {megabytes(made.new_bytes)} of it new")
     incomplete(made.skipped)
     Ok(())
 
@@ -123,7 +123,7 @@ def list(store: Store) -> Result[(), StoreError] =
     for name in store.list(snapshots)?: match readSnapshot(store, name):
         | Ok(snapshot) =>
             let bytes = snapshot.files.fold(0, fn(sum, file) => sum + file.size)
-            let missing = if snapshot.skipped.isEmpty(): "" else: ", without " + snapshot.skipped.len().toString() + " that could not be read"
+            let missing = if snapshot.skipped.isEmpty(): "" else: f", without {snapshot.skipped.len()} that could not be read"
             print(name.replace(snapshots, "") + "  " + snapshot.made.text(Local).slice(0, 16).replace("T", " ") + "  " + snapshot.source
                 + "  " + snapshot.files.len().toString() + " files, " + megabytes(bytes) + missing)
         | Err(StoreError(e)) => return Err(e)
@@ -134,13 +134,13 @@ def bringBack(store: Store, name: Option[String], target: Path) -> Result[(), {m
     let names = store.list(snapshots + name.or(""))?
     let found = match (names.last(), name):
         | (None, _) => return Err(Problem(message = "there is no such backup"))
-        | (Some(_), Some(text)) => if names.len() > 1: return Err(Problem(message = names.len().toString() + " backups start with " + text)) else: names[0]
+        | (Some(_), Some(text)) => if names.len() > 1: return Err(Problem(message = f"{names.len()} backups start with {text}")) else: names[0]
         | (Some(newest), None) => newest
     let done = restore(store, readSnapshot(store, found)?, target)?.give
-    print("restored " + done.files.toString() + " files and " + done.links.toString() + " links with " + megabytes(done.bytes) + " to " + target.toString())
+    print(f"restored {done.files} files and {done.links} links with {megabytes(done.bytes)} to {target}")
     incomplete(done.failed)
     Ok(())
 
 def megabytes(bytes: i64) -> String =
     let tenths = (bytes + 50000) / 100000
-    (tenths / 10).toString() + "." + (tenths % 10).toString() + " MB"
+    f"{tenths / 10}.{tenths % 10} MB"

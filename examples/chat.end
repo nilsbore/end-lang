@@ -56,20 +56,20 @@ def main() -> Result[(), Unreachable | HttpError] =
         ("GET", "/", fn(_) => Response.html(page)),
         ("GET", "/live", fn(request) => webSocket(request, fn(socket) => talk(room, socket))),
     ]))?
-    print("http://" + server.address.toString())
+    print(f"http://{server.address}")
     server.wait()
     Ok(())
 
 # What others write is only ever put into the page as `textContent`, so it stays a text.
-def page: String = join([
-    "<!doctype html><html lang=en><meta charset=utf-8><title>Chat</title>",
-    "<style>body { font: 1rem sans-serif; max-width: 30rem; margin: 2rem auto } input { width: 100%; padding: .5rem; box-sizing: border-box }</style>",
-    "<ul id=all></ul><form id=form><input id=text maxlength=200 placeholder='Say something' autofocus></form>",
-    "<script>",
-    "const socket = new WebSocket(location.href.replace('http', 'ws') + 'live')",
-    "const show = text => { const line = document.createElement('li'); line.textContent = text; document.getElementById('all').append(line) }",
-    "socket.onmessage = event => show(event.data)",
-    "socket.onclose = () => show('The connection has ended. Load the page again.')",
-    "form.onsubmit = event => { event.preventDefault(); socket.send(text.value); text.value = '' }",
-    "</script></html>",
-], "\n")
+def page: String = """
+    <!doctype html><html lang=en><meta charset=utf-8><title>Chat</title>
+    <style>body { font: 1rem sans-serif; max-width: 30rem; margin: 2rem auto } input { width: 100%; padding: .5rem; box-sizing: border-box }</style>
+    <ul id=all></ul><form id=form><input id=text maxlength=200 placeholder='Say something' autofocus></form>
+    <script>
+    const socket = new WebSocket(location.href.replace('http', 'ws') + 'live')
+    const show = text => { const line = document.createElement('li'); line.textContent = text; document.getElementById('all').append(line) }
+    socket.onmessage = event => show(event.data)
+    socket.onclose = () => show('The connection has ended. Load the page again.')
+    form.onsubmit = event => { event.preventDefault(); socket.send(text.value); text.value = '' }
+    </script></html>
+    """

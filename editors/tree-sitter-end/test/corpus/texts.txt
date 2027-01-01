@@ -1,0 +1,164 @@
+================================================================================
+Values in a text
+================================================================================
+
+def a: String = f"{n} files, {{ {ages["Ada"]}\n"
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (constant_definition
+    (identifier)
+    (type_identifier)
+    (text_with_values
+      (interpolation
+        (identifier))
+      (string_content)
+      (escape_sequence)
+      (string_content)
+      (interpolation
+        (index
+          (identifier)
+          (string
+            (string_content))))
+      (escape_sequence))))
+
+================================================================================
+Texts in each other, and records
+================================================================================
+
+def a: String = f"" + f"a{f"b{ {c = 1}.c }"} }}"
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (constant_definition
+    (identifier)
+    (type_identifier)
+    (binary_expression
+      (text_with_values)
+      (text_with_values
+        (string_content)
+        (interpolation
+          (text_with_values
+            (string_content)
+            (interpolation
+              (member
+                (record
+                  (field_value
+                    (field_identifier)
+                    (integer)))
+                (identifier)))))
+        (string_content)
+        (escape_sequence)))))
+
+================================================================================
+Several lines
+================================================================================
+
+def a: String = f"""
+    <p class="{b}">
+      \t{{ ""
+    """ + """
+      {x}"a"
+    """.trim()
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (constant_definition
+    (identifier)
+    (type_identifier)
+    (binary_expression
+      (text_with_values
+        (string_content)
+        (string_content)
+        (interpolation
+          (identifier))
+        (string_content)
+        (string_content)
+        (escape_sequence)
+        (escape_sequence)
+        (string_content)
+        (string_content)
+        (string_content)
+        (string_content))
+      (call
+        (member
+          (string
+            (string_content)
+            (string_content)
+            (string_content)
+            (string_content)
+            (string_content))
+          (identifier))
+        (arguments)))))
+
+================================================================================
+Texts without escapes
+================================================================================
+
+def a: String = r"\d\" + rf"\w{b}" + r"""a"b\""" + rf"""
+    \{c}
+    """
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (constant_definition
+    (identifier)
+    (type_identifier)
+    (binary_expression
+      (binary_expression
+        (binary_expression
+          (string
+            (string_content))
+          (text_with_values
+            (string_content)
+            (interpolation
+              (identifier))))
+        (string
+          (string_content)
+          (string_content)
+          (string_content)))
+      (text_with_values
+        (string_content)
+        (interpolation
+          (identifier))
+        (string_content)))))
+
+================================================================================
+Formats
+================================================================================
+
+def a: String = f"{b:<8} {c.d + 1:>8.2}{(if e: 1 else: 2):02}"
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (constant_definition
+    (identifier)
+    (type_identifier)
+    (text_with_values
+      (interpolation
+        (identifier)
+        (format))
+      (string_content)
+      (interpolation
+        (binary_expression
+          (member
+            (identifier)
+            (identifier))
+          (integer))
+        (format))
+      (interpolation
+        (parenthesized
+          (if
+            (conditions
+              (identifier))
+            (expression_statement
+              (integer))
+            (else
+              (expression_statement
+                (integer)))))
+        (format)))))

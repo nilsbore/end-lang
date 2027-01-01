@@ -1,5 +1,8 @@
 // What compiled programs need besides their own code.
 
+// With MinGW, `snprintf` is its own one then, since those of older versions of Windows round differently.
+#define __USE_MINGW_ANSI_STDIO 1
+
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
@@ -215,6 +218,17 @@ const String *end_char_to_string(uint32_t c) {
     return from_bytes(bytes, encode(bytes, c) - bytes);
 }
 
+// C writes and reads numbers with the decimal point of the user's country, if a library such as GTK has called `setlocale`. Texts
+// always have a `.`, so whatever is between the digits becomes one.
+static void use_point(char *text) {
+    char *to = text;
+    for (const char *from = text; *from; from++) {
+        if (strchr("0123456789+-e", *from)) *to++ = *from;
+        else if (to == text || to[-1] != '.') *to++ = '.';
+    }
+    *to = 0;
+}
+
 // The fewest digits that read back as the same number. Always looks like a float.
 static const String *float_to_string(double value, int is_single) {
     if (isnan(value)) return from_bytes("nan", 3);
@@ -230,7 +244,23 @@ static const String *float_to_string(double value, int is_single) {
         int places = decimals > exponent ? decimals - exponent : 0;
         snprintf(buffer, sizeof buffer, "%.*f", places > 0 ? places : 1, value);
     }
+    use_point(buffer);
     return from_bytes(buffer, strlen(buffer));
+}
+
+// With this many digits after the point. Rounds the exact value, to an even digit if two are equally near. Zero never has a `-`.
+const String *end_fixedText(double value, int32_t digits) {
+    if (!isfinite(value)) return float_to_string(value, 0);
+    size_t size = snprintf(NULL, 0, "%.*f", digits, value) + 1;
+    char *text = malloc(size);
+    if (!text) end_panic("out of memory");
+    snprintf(text, size, "%.*f", digits, value);
+    use_point(text);
+    const char *start = text;
+    if (*text == '-' && !text[strspn(text, "-0.")]) start++;
+    const String *string = from_bytes(start, strlen(start));
+    free(text);
+    return string;
 }
 
 const String *end_f64_to_string(double value) { return float_to_string(value, 0); }
@@ -881,7 +911,19 @@ void end_tryToFloat(MaybeFloat *result, const String *text) {
     for (int64_t i = 0; i < text->length; i++) {
         if (!strchr("0123456789+-.eE", text->bytes[i]) || !text->bytes[i]) return;
     }
-    char *copy = c_string(text), *end;
+    // `strtod` wants the decimal point that `snprintf` writes, see `use_point`.
+    char zero[16];
+    int point = snprintf(zero, sizeof zero, "%.1f", 0.0) - 2;
+    char *copy = malloc(text->length * point + 1), *to = copy, *end;
+    if (!copy) end_panic("out of memory");
+    for (int64_t i = 0; i < text->length; i++) {
+        if (text->bytes[i] != '.') *to++ = text->bytes[i];
+        else {
+            memcpy(to, zero + 1, point);
+            to += point;
+        }
+    }
+    *to = 0;
     double value = strtod(copy, &end);
     if (text->length && !*end) *result = (MaybeFloat){true, value};
     free(copy);

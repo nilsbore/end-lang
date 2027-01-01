@@ -1395,7 +1395,7 @@ impl<'a> Checker<'a> {
 
     fn bind(&mut self, pattern: &Pattern, mode: Mode, source: &Option<Path>) {
         match pattern {
-            Pattern::Any | Pattern::Is(_) => {}
+            Pattern::Any | Pattern::Is(_) | Pattern::Or(_) => {}
             Pattern::Bind(id) => {
                 let ty = &self.locals[*id].ty;
                 let copied = mode != Mode::Mut && self.copyable(ty);
@@ -1454,7 +1454,7 @@ impl<'a> Checker<'a> {
             // What this leaves out is found out for each enum.
             Pattern::Any | Pattern::Is(_) | Pattern::Bind(_) | Pattern::Each { .. } | Pattern::Held(..) => {}
             Pattern::Part(_, inner) | Pattern::Several { inner, .. } => self.check_left_out(inner),
-            Pattern::Variant { values, .. } | Pattern::Tuple(values) => values.iter().for_each(|value| self.check_left_out(value)),
+            Pattern::Variant { values, .. } | Pattern::Tuple(values) | Pattern::Or(values) => values.iter().for_each(|value| self.check_left_out(value)),
             Pattern::Fields { of, fields, span } => {
                 fields.iter().for_each(|(_, value)| self.check_left_out(value));
                 if let Some(name) = cleaning_field(self.env, of, &|name| fields.iter().any(|(other, _)| other == name)) {
@@ -1585,7 +1585,7 @@ pub fn changed_part(pattern: &Pattern, body: &Expr) -> Option<Span> {
 
 pub fn binds(pattern: &Pattern, id: LocalId) -> bool {
     match pattern {
-        Pattern::Any | Pattern::Is(_) => false,
+        Pattern::Any | Pattern::Is(_) | Pattern::Or(_) => false,
         Pattern::Bind(other) => *other == id,
         Pattern::Each { values, .. } => *values == Some(id),
         Pattern::Held(_, inner) | Pattern::Part(_, inner) | Pattern::Several { inner, .. } => binds(inner, id),

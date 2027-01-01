@@ -48,21 +48,18 @@ def Parser.error(self: Parser, at: i32, message: String) -> JsonError =
     let line = before.split("\n").len()
     let start = before.findLast("\n").map(fn(at) => at + 1).or(0)
     let column = before.slice(start, at).chars().count() + 1
-    {line, column, message = "line " + line.toString() + ", column " + column.toString() + ": " + message}
+    {line, column, message = f"line {line}, column {column}: {message}"}
 
 def Parser.unexpected(self: Parser, wanted: String) -> JsonError =
     let found = match self.chars.peek():
     | None => "the end"
-    | Some(c) => "`" + c.toString() + "`"
-    self.error(self.chars.offset(), "expected " + wanted + ", found " + found)
+    | Some(c) => f"`{c}`"
+    self.error(self.chars.offset(), f"expected {wanted}, found {found}")
 
 def Parser.skip(self: mut Parser) -> () =
     while true:
         match self.chars.peek():
-        | Some(' ') => self.chars.mut.next()
-        | Some('\n') => self.chars.mut.next()
-        | Some('\r') => self.chars.mut.next()
-        | Some('\t') => self.chars.mut.next()
+        | Some(' ' | '\n' | '\r' | '\t') => self.chars.mut.next()
         | _ => return
 
 # If it comes next.
@@ -117,7 +114,7 @@ def Parser.object(self: mut Parser) -> Result[Json, JsonError] =
         if self.chars.peek() != Some('"'): return Err(self.unexpected("a key in `\"`"))
         let start = self.chars.offset()
         let key = self.mut.string()?
-        if entries.contains(key): return Err(self.error(start, "the key `" + key + "` is there already"))
+        if entries.contains(key): return Err(self.error(start, f"the key `{key}` is there already"))
         self.mut.skip()
         if not self.mut.eat(':'): return Err(self.unexpected("`:`"))
         entries[key] = self.mut.value()?
@@ -168,7 +165,7 @@ def Parser.escape(self: mut Parser, at: i32) -> Result[String, JsonError] = matc
     | Some('b') => Ok("\u{8}")
     | Some('f') => Ok("\u{c}")
     | Some('"') => Ok("\"")
-    | Some('\\') => Ok("\\")
+    | Some('\\') => Ok(r"\")
     | Some('/') => Ok("/")
     | Some('u') =>
         let half = self.mut.hex(at)?
@@ -185,7 +182,7 @@ def Parser.hex(self: mut Parser, at: i32) -> Result[u32, JsonError] =
     let code = u32(0)
     for _ in range(0, 4):
         let digit = self.chars.mut.next().map(fn(c) => "0123456789abcdef".find(c.toLower().toString()).or(-1)).or(-1)
-        if digit < 0: return Err(self.error(at, "expected four digits, as in `\\u00e9`"))
+        if digit < 0: return Err(self.error(at, r"expected four digits, as in `\u00e9`"))
         code = code * 16 + u32(digit)
     Ok(code)
 
@@ -201,7 +198,7 @@ export def type Part without copy = {value: Json, path: String}
 
 export def Json.root(self: Json) -> Part = {value = self.share, path = ""}
 
-def inside(path: String, key: String) -> String = if path.isEmpty(): key else: path + "." + key
+def inside(path: String, key: String) -> String = if path.isEmpty(): key else: f"{path}.{key}"
 
 # What is in an object with this key.
 export def Part.get(self: Part, key: String) -> Result[Part, Missing | WrongType] = match self.value:
@@ -222,7 +219,7 @@ export def Part.find(self: Part, key: String) -> Result[Option[Part], WrongType]
 
 def Part.wrong(self: Part, expected: String) -> WrongType =
     let name = if self.path.isEmpty(): "the document" else: self.path
-    {path = self.path, message = name + " should be " + expected + ", but is " + self.value.kind()}
+    {path = self.path, message = f"{name} should be {expected}, but is {self.value.kind()}"}
 
 export def Json.kind(self: Json) -> String = match self:
     | Null => "null"
@@ -244,7 +241,7 @@ export def Part.integer(self: Part) -> Result[i64, WrongType] = match self.value
 export def Part.within(self: Part, numbers: Range) -> Result[i32, WrongType] =
     let value = self.integer()?
     if value >= i64(numbers.start) and value < i64(numbers.end): return Ok(i32(value))
-    Err(self.wrong("from " + numbers.start.toString() + " to " + (i64(numbers.end) - 1).toString()))
+    Err(self.wrong(f"from {numbers.start} to {i64(numbers.end) - 1}"))
 
 export def Part.number(self: Part) -> Result[f64, WrongType] = match self.value:
     | Number(digits) => digits.text.toFloat().okOr(self.wrong("a number"))
@@ -257,7 +254,7 @@ export def Part.boolean(self: Part) -> Result[bool, WrongType] = match self.valu
 export def Part.list(self: Part) -> Result[Vec[Part], WrongType] = match self.value:
     | List(items) =>
         let parts: Vec[Part] = []
-        for item in items: parts.mut.push({value = item.share, path = self.path + "[" + parts.len().toString() + "]"})
+        for item in items: parts.mut.push({value = item.share, path = f"{self.path}[{parts.len()}]"})
         Ok(parts)
     | _ => Err(self.wrong("a list"))
 
@@ -285,7 +282,7 @@ export def Part.entries(self: Part) -> Result[Vec[(String, Part)], WrongType] = 
 export def Part.only(self: Part, keys: Vec[String]) -> Result[(), WrongType] =
     for (key, part) in self.entries()?:
         if not keys.contains(key):
-            return Err(WrongType(path = part.path, message = part.path + " has no meaning. There can be " + join(keys, ", ")))
+            return Err(WrongType(path = part.path, message = f"{part.path} has no meaning. There can be {join(keys, ", ")}"))
     Ok(())
 
 # Reading into types
@@ -337,7 +334,7 @@ def Part.variant(self: Part) -> Result[(String, Option[Part]), WrongType] = matc
     | _ => Err(self.wrong("the name of a variant, or an object with that as its only key"))
 
 def Part.valuesOf(self: Part, name: String, inner: Option[Part], count: i32) -> Result[Vec[Part], WrongType] = match inner:
-    | None => if count == 0: Ok([]) else: Err(self.wrong("an object with the key " + name + ", since that has values"))
+    | None => if count == 0: Ok([]) else: Err(self.wrong(f"an object with the key {name}, since that has values"))
     | Some(part) =>
         if count == 1: return Ok([part.share])
         if count == 0:
@@ -345,10 +342,10 @@ def Part.valuesOf(self: Part, name: String, inner: Option[Part], count: i32) -> 
             return Err(WrongType(path = part.path, message = part.path + " has no values, so it should be only its name"))
         let values = part.list()?
         if values.len() == count: return Ok(values)
-        Err(WrongType(path = part.path, message = part.path + " should have " + count.toString() + " values, but has " + values.len().toString()))
+        Err(WrongType(path = part.path, message = f"{part.path} should have {count} values, but has {values.len()}"))
 
 def Part.bounded(self: Part, least: i64, most: i64) -> Result[i64, WrongType] = match self.integer():
-    | Ok(value) => if value >= least and value <= most: Ok(value) else: Err(self.wrong("from " + least.toString() + " to " + most.toString()))
+    | Ok(value) => if value >= least and value <= most: Ok(value) else: Err(self.wrong(f"from {least} to {most}"))
     | Err(wrong) => Err(wrong)
 
 def (FromJson & Json).fromJson(part: Part) -> Result[Json, Missing | WrongType] = Ok(part.value.share)
@@ -409,7 +406,7 @@ def (ToJson & u16).toJson(self: u16) -> Json = digits(self.toString())
 def (ToJson & u32).toJson(self: u32) -> Json = digits(self.toString())
 def (ToJson & u64).toJson(self: u64) -> Json = digits(self.toString())
 def (ToJson & f64).toJson(self: f64) -> Json =
-    if self - self != 0.0: panic("JSON has no number for " + self.toString())
+    if self - self != 0.0: panic(f"JSON has no number for {self}")
     digits(self.toString())
 def (ToJson & String).toJson(self: String) -> Json = Text(self)
 def (ToJson & Option[T]).toJson(self: Option[T]) -> Json for T: ToJson = match self:
@@ -426,7 +423,7 @@ def (ToJson & Map[String, T]).toJson(self: Map[String, T]) -> Json for T: ToJson
 export def object(entries: Vec[(String, Json)]) -> Json =
     let found: Map[String, Json] = Map.new()
     for (key, value) in entries:
-        if found.contains(key): panic("the key `" + key + "` is there twice")
+        if found.contains(key): panic(f"the key `{key}` is there twice")
         found[key] = value.share
     Object(found)
 
@@ -449,29 +446,29 @@ def Json.write(self: Json, parts: mut Vec[String], line: String, step: String, s
     | Number(digits) => parts.mut.push(digits.text)
     | Text(text) => parts.mut.push(quoted(text))
     | List(items) =>
-        let before = "[" + line + step
+        let before = f"[{line}{step}"
         for item in items:
             parts.mut.push(before)
             item.write(parts.mut, line + step, step, space)
-            before = "," + line + step
+            before = f",{line}{step}"
         parts.mut.push(if items.isEmpty(): "[]" else: line + "]")
     | Object(entries) =>
         let before = "{" + line + step
         for (key, value) in entries:
-            parts.mut.push(before + quoted(key) + ":" + space)
+            parts.mut.push(f"{before}{quoted(key)}:{space}")
             value.write(parts.mut, line + step, step, space)
-            before = "," + line + step
+            before = f",{line}{step}"
         parts.mut.push(if entries.isEmpty(): "{}" else: line + "}")
 
 def quoted(text: String) -> String =
-    if not text.chars().any(fn(c) => c == '"' or c == '\\' or c < ' '): return "\"" + text + "\""
+    if not text.chars().any(fn(c) => c == '"' or c == '\\' or c < ' '): return f"\"{text}\""
     let parts = text.chars().map(fn(c) => match c:
         | '"' => "\\\""
-        | '\\' => "\\\\"
-        | '\n' => "\\n"
-        | '\t' => "\\t"
-        | '\r' => "\\r"
-        | _ => if c < ' ': "\\u00" + hexDigit(u32(c) / 16) + hexDigit(u32(c) % 16) else: c.toString())
-    "\"" + parts.give.join("") + "\""
+        | '\\' => r"\\"
+        | '\n' => r"\n"
+        | '\t' => r"\t"
+        | '\r' => r"\r"
+        | _ => if c < ' ': f"\\u00{hexDigit(u32(c) / 16)}{hexDigit(u32(c) % 16)}" else: c.toString())
+    f"\"{parts.give.join("")}\""
 
 def hexDigit(value: u32) -> String = "0123456789abcdef".slice(i32(value), i32(value) + 1)

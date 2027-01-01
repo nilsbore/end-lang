@@ -504,6 +504,7 @@ Choices made on the way, all open to change:
 - [x] `Map`, `Set` and the trait `Hash`
 - [x] Constants that are computed while compiling, and `def lazy`
 - [ ] Code that the compiler writes: `const for`, what a trait offers, and any number of arguments
+- [x] Values in texts: `f"{name} has {count:>8}"`
 
 #### Threads
 
@@ -1352,6 +1353,124 @@ What was considered for type parameters:
 - [x] 2. Defaults for parameters
 - [x] 3. The library uses them, instead of 13 functions such as `connectWithin` and `startServerWith`, which only existed to change a usual value. Limits are in the signatures now. Methods such as `request.within(limit)` stay, so that
   there is one way to say it, and so does everything that does something else, such as `copyOver`. The `args` of `command` have no default, because `command("rm -r a")` would not be an error any more. `examples/runner` and `examples/site` read their settings into types with defaults
+
+#### Values in texts
+
+**Decided (2026-12-31): a text with an `f` in front has values in it.** All of it is built.
+
+```python
+print(f"{all.len()} links, {bad} lead nowhere")
+print(f"{name:<20}{count:>9} sales{cents:>16} EUR")          # columns
+print(f"{price:.2} EUR on {year:04}-{month:02}-{day:02}")
+```
+
+It is needed all the time: around 250 lines in the library and the examples have a `" + x + "`. `padded` was written three times, before there
+were methods for that.
+
+**What is in the braces**
+
+- Any expression, also with texts in it, as in `f"{ages["Ada"]}"`. It is the same code as elsewhere: `?` and `const` work, a value is only borrowed, and mistakes are shown at their place in the text
+- It needs `ToString`, and `x` means what `print(x)` shows. A `String` is taken as it is. Each value becomes a text before the next one is looked at, from left to right, so `f"{v.len()} {v.mut.pop()}"` is fine
+- `{{` and `}}` are braces, as in Python and Rust. A `}` alone and an empty `{}` are errors. All escapes such as `\n` work outside of the braces
+- The result is an ordinary `String`. There is no type for a text that is not finished
+- It ends in its line, like every text, so there can be no block or comment in the braces
+- The first `:` that is not in brackets of its own starts the format. So an `if` or `match` needs parentheses: `f"{n} file{(if n == 1: "" else: "s")}"`. The error for a format that makes no sense says so
+- It cannot be a pattern, the name of a test, or anywhere else where the text has to be known. In a `const`, it is fine
+
+Without the `f`, nothing changes. Many texts have braces that mean something else, such as `"/users/{name}"` for `routes`, JSON and CSS. So a forgotten `f` is no error, and shows in what the program prints.
+
+**Formats**
+
+Each is short for a method, which can also be used without an `f`:
+
+| Format | Method | Example |
+|---|---|---|
+| `{x:<8}`, `{x:>8}` | `x.toString().padEnd(8)`, `padStart(8)` | `"Ada     "`, `"     Ada"` |
+| `{x:.2}` | `x.toFixed(2)`, for `f32` and `f64` | `"3.14"` |
+| `{x:02}` | `x.toDigits(2)`, for whole numbers | `"07"`, `"-07"` |
+| `{x:>8.2}` | `x.toFixed(2).padStart(8)` | `"    3.14"` |
+
+- That is all of it. `padStart` and `padEnd` have a second parameter `fill: char = ' '`. A width that is computed is not in the format: `f"{cell.padEnd(width)}"`. `examples/runner` needs that for its columns
+- `{x:8}` is an error. In Python, it puts numbers to the right and texts to the left, which nobody could say for a `T`
+- A width counts what people see as characters (`graphemes()`), and never cuts anything off. In a terminal, `中` still takes two columns, see "Texts"
+- `toDigits` counts only digits, so a `-` comes in addition. In Python, it is a part of the width. For dates and times, the digits are what matters
+- `toFixed` rounds the number that is really there, to the nearest one, and to an even digit if both are equally near: `2.675` is a little less than that, and becomes `2.67`. `-0.001` becomes `0.00`, without a `-`.
+  `inf` and `nan` stay as they are. There is always a `.` and never a comma, whatever the language of the computer is
+- A `.2` for a whole number is an error, and not `3.00`. Often it is an amount in cents, which would be wrong by a factor of 100
+- Formats are checked while compiling. For a type parameter, only a width is possible
+
+**In the compiler**
+
+- The lexer gives a token for each piece of text and each format, and ordinary ones for what is in the braces, with their places. So names in there are found, renamed and completed like all others. In the braces, lines and
+  blocks are off, as in brackets. The lexer has to remember the brackets for each text, since there can be another `f"..."` in the braces
+- The parser makes one expression with all pieces. `body.rs` checks each value against `ToString`, and writes the calls into the typed tree. It calls the methods of the library directly, so a program with a `toFixed` of its own changes nothing.
+  Nothing after that knows about it: not the borrow checker, `lower.rs`, the last form or the proofs
+- The pieces go through `joined`, which allocates the result once. `a + b + c` copies the `a` for each `+`. But it needs a `Vec`, which may cost more for two or three pieces, so measure both, and take `+` for few pieces if that is faster
+- `toFixed` has a `builtin`, `fixedText`. It is written twice, in `runtime.c` and `numbers.rs`, and both round the same. The other methods are written in End
+- `format.rs` must not touch the pieces of text, but gives the code in the braces its usual spaces. The two grammars in `editors` need rules for it, and `doc.rs` colors
+- `hints.rs` and `Parser::advice` can know what others write: `$"..."`, `s"..."`, `${x}`, and `{x:.2f}` or `{x:>8s}` with a letter at the end
+
+**What was considered**
+
+- **Every text has values in it,** as in Kotlin and Swift. Nobody could forget the `f`, but all braces in texts would need a second one, and programs that work today would change
+- **Only methods, and no formats:** `f"{price.toFixed(2)}"`. There would be nothing to learn, and an `if` would need no parentheses. But columns and amounts are what formats are for, and `:.2` is what people know from Python and Rust.
+  If the four formats turn out to be too much, they can be left out, as step 3 is separate
+- **All formats of Python,** with `^`, `+`, `,`, `e`, `x`, `%` and others. Few people know them all, and each can be a method if a program needs it
+- **A trait for formats,** as in Rust, so that a type can have its own. A method with a name says more, such as `moment.text(Local)`
+- **`{x=}`** for `x = 3`. It is good for looking for mistakes, and could be added later
+
+**Open**
+
+- `f"select * from notes where name = '{name}'"` is easier to write than before, and as wrong as with `+`. `examples/sqlite` takes values separately, but cannot refuse such a text. A function could ask for a text that is known while
+  compiling, which would need a type for that. The same goes for HTML and `escapeHtml`
+- An `Option` in braces shows `Some(3)`, as `print` does. That is rarely what somebody wants in a sentence, but an error would make `ToString` mean two things
+
+**Other texts, decided (2026-12-31):** `"""` is for several lines, and an `r` in front for texts without escapes, as in Python.
+
+- Both go together with `f`: `f"""..."""`, `rf"..."` and `rf"""..."""`. There is only the order `rf`, and no `fr`, so that all texts look the same
+- In `r"\d+"`, a `\` is a `\`. So it cannot have a `"` in it, but `r"""..."""` can. In `rf"..."`, `{{` is still a brace
+- The indentation of the last `"""` is left out of all lines, as in Swift. In Python, all spaces stay, so such texts either have too many or are not indented like the code around them. Without looking at the last line, as in Java, nobody could write a text
+  that is indented as a whole
+- A line that is indented less is an error, and so is a `"""` behind the last line. Both could mean two things
+- The formatter moves all lines of a text by the same number of spaces as the line where it starts
+- A value in braces ends in its line. With several lines, everything about blocks and columns would need rules inside of a text
+
+With `f`, it made the lexer longer by more than a third, which is why everything about texts is in a file of its own. The largest part is the combination of values with several lines, and going on after a mistake, so that a missing `"""` is a single error.
+
+**Steps**
+
+- [x] 1. `padStart`, `padEnd`, `toDigits` and `toFixed` (2026-12-31). The library and the examples use them instead of functions of their own. `toFixed` takes 0 to 100 digits, and anything else stops the program.
+  It showed a mistake: after a C library had called `setlocale`, as GTK does, `1.5` was printed as `1,5` in many countries, and `"1.5".toFloat()` was `None`
+- [x] 2. `f"..."` without formats, in the lexer, parser, checker, formatter, both grammars and `dacapo doc`. Test: errors, renaming and completion in the braces, borrowing, `?`, a text in a text, and random programs that have them.
+  Up to three parts are put together with `+`, which took 0.4 to 0.7 of the time of a list (2026-12-31). With five, both are the same
+- [x] 3. Formats. The lexer reads them, so what comes after a `:` and is none can say that an `if` needs parentheses
+- [x] `"""` and `r`, in the same places as step 2
+- [x] 4. The library and the examples use it wherever it is easier to read (2026-12-31). `"a" + x` often is, and so is a value that is a text with braces or quotes of its own. `examples/site/start.end` shows best what `"""` is for
+
+#### Arms of a `match`
+
+**Decided (2026-12-31).** An arm can have several patterns, and a condition:
+
+```python
+match event:
+    | Key('q' | 'Q') | Closed => stop()
+    | Key(c) if c.isDigit() => count(c)
+    | Key(_) | Moved(_, _) => ()
+```
+
+- A `|` was already what separates the types of an `A | B`, and `| NotFound | NoPermission =>` means the same as that. Patterns next to each other can have lines of their own, as each starts with a `|`
+- **Variables in alternatives,** as in `| A(x) | B(_, x) =>`, need the same names with the same types in each. The first version had none, and about 16 places in the library and the examples missed them. In 11 of these, the types are the same. If they are not, the variable could be
+  an `A | B`, but nobody would have written that, and it cannot work with `.mut`. That can still be added, since it only allows more
+- **The arm is there for each of them** in the program. A single one would need rules for a variable that comes from two places, and after `A(t) | B(_, t)`, what is left of the value depends on which it was. Nobody can see the difference, so that can change later. The price is a larger
+  program, and nested ones multiply. More than 64 are an error
+- A `let ... else` cannot have them, because the rest of the block would be there for each
+- **A condition starts with `if`,** as in Rust and Scala, and can be everything that an `if` takes, also with a `let`. Such an arm never counts as covering something, even for `n > 1` and `n < 2`, since the compiler does not prove things about numbers
+- **It can only read.** The arms after it rely on what the ones before have ruled out. If a condition could change the value, they would read a `B` where there is an `A` now. The rule is for all variables outside of the condition, since that is easier to
+  explain, and a condition that changes something is hard to read
+- Nothing after the type checker knows about conditions, so the proofs did not change. The value is taken apart twice for such an arm. With an `Option[String]`, that took 3 to 8 % more time than an `if` in the arm, and with numbers nothing (2026-12-31)
+
+- [x] Several patterns and conditions
+- [x] Variables in several patterns, if all have the same ones with the same types
 
 #### Functions that change what they capture
 

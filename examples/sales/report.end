@@ -1,5 +1,5 @@
 # Sums that can be made from parts of the data on their own, and put together afterwards.
-from clean import Sale, Date, two
+from clean import Sale, Date
 
 export def type Sum = {sales: i32, items: i32, cents: i64}
 def nothing: Sum = {sales = 0, items = 0, cents = 0}
@@ -42,7 +42,7 @@ def (ToString & Report).toString(self: Report) -> String =
         let (month, _) = entry
         month)
     let lines: Vec[String] = [line("Total", self.total), "", "By month"]
-    for ((year, month), sum) in months: lines.mut.push(line(year.toString() + "-" + two(month), sum))
+    for ((year, month), sum) in months: lines.mut.push(line(f"{year}-{month:02}", sum))
     lines.mut.append(section("By category", largest(self.categories, 10)))
     lines.mut.append(section("By shop", largest(self.shops, 10)))
     lines.mut.append(section("Best customers", largest(self.customers, 5)))
@@ -67,13 +67,6 @@ def entries(map: Map[K, V]) -> Vec[(K, V)] for K: type, V: type =
     found
 
 def line(name: String, sum: Sum) -> String =
-    "  " + padded(name, 20, false)
-        + padded(sum.sales.toString(), 9, true) + " sales"
-        + padded(money(sum.cents), 16, true) + " EUR"
+    f"  {name:<20}{sum.sales:>9} sales{money(sum.cents):>16} EUR"
 
-def padded(text: String, width: i32, before: bool) -> String =
-    let space = " ".repeat(width - text.graphemes().count())
-    if before: space + text
-    else: text + space
-
-export def money(cents: i64) -> String = (cents / 100).toString() + "." + two(i32(cents % 100))
+export def money(cents: i64) -> String = f"{cents / 100}.{cents % 100:02}"

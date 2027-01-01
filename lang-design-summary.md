@@ -549,7 +549,7 @@ and compiled if somebody imports them:
 from std.regex import regex, BadRegex
 
 def main() -> Result[(), BadRegex] =
-    let date = regex("(?<year>\\d{4})-(?<month>\\d\\d)")?
+    let date = regex(r"(?<year>\d{4})-(?<month>\d\d)")?
     for found in date.findAll("from 2024-03 to 2025-04").give:
         print(found.named("month").or("") + "/" + found.named("year").or(""))
     Ok(())
@@ -563,7 +563,8 @@ connection of `std.tls` is checked, what others compressed has a limit, and no p
 - `if`/`elif`/`else` and `match` are values, and so are loops with a `break x`
 - Conditions are put together with `and`, `or` and `not`, which only evaluate what they need. As in Python, `not` takes a whole comparison:
   `not a == b` is `not (a == b)`, and `not a and b` is `(not a) and b`. After a dot they are names, as in `option.or(0)`
-- `match` has to cover all cases. Patterns can be nested, and can be numbers and texts
+- `match` has to cover all cases. Patterns can be nested, and can be numbers and texts. `| 1 | 2 =>` is for both, `| Left(t) | Right(_, t) =>` needs the same variables in each, and `| n if n > 2 =>` has a condition, which can only read. If that is
+  false, the next arm is tried
 - `if let` and `while let` are for a single pattern, also together with other conditions. The `else` of a `let` has to leave the function. Without an `else`, a
   pattern cannot ignore a value that must be used, such as a `Result`. `.ok()` and `.err()` say which half does not matter
 - `let` makes a variable, which can be changed with `=`. `return` ends the function from everywhere
@@ -575,6 +576,11 @@ def describe(n: i32, unit: String) -> String = match (n, unit):
     | (0, _) => "nothing"
     | (1, "day") => "a day"
     | _ => n.toString() + " " + unit + (if n == 1: "" else: "s")
+
+def size(n: i32) -> String = match n:
+    | 0 | 1 => "small"
+    | n if n < 0 => f"{-n} too few"
+    | _ => "large"
 
 def total(lines: Vec[String]) -> Result[i64, String] =
     let Some(title) = lines.first() else: return Err("there are no lines")
@@ -599,6 +605,34 @@ def main() -> () =
     if let Some(e) = total(["Costs", "tea"]).err(): print(e)
     while let Some(line) = readLine() and line != "end": print(line)
 ```
+
+### Texts With Values in Them
+
+```python
+def summary(files: Vec[String], size: f64) -> String =
+    let count = files.len()
+    f"{count} file{(if count == 1: "" else: "s")} with {size:.1} MB: {files.items().join(", ")}"
+
+def row(name: String, count: i32, price: f64) -> String = f"{name:<20}{count:>6}{price:>10.2}"
+```
+
+With an `f` in front, there can be any expression between `{` and `}`. It is code like everywhere else, needs `ToString`, and becomes a text before the next one is
+looked at. `{{` and `}}` are braces. Without the `f`, braces mean nothing.
+
+After a `:`, there can be a format: `<20` and `>6` are for columns, `.2` for digits after the point, and `02` for zeros in front of a whole number. There are no others, since a
+method such as `moment.text(Local)` says more.
+
+```python
+def page(title: String) -> String = f"""
+    <h1>{title}</h1>
+      <p>This is indented by two spaces.</p>
+    """
+
+def number: String = r"\d+(\.\d+)?"
+```
+
+`"""` is for several lines. How far the last one is indented is left out of all of them, so a text can be indented like the code around it. With an `r`, a text has no
+escapes, and `rf` is for both.
 
 ## Constants
 

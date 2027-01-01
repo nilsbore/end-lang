@@ -19,7 +19,7 @@ def (ToString & BadDate).toString(self: BadDate) -> String = self.message
 export def isLeapYear(year: i32) -> bool = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
 
 export def daysInMonth(year: i32, month: i32) -> i32 =
-    if month < 1 or month > 12: panic("a month is from 1 to 12, not " + month.toString())
+    if month < 1 or month > 12: panic(f"a month is from 1 to 12, not {month}")
     if month == 2: if isLeapYear(year): 29 else: 28
     elif month == 4 or month == 6 or month == 9 or month == 11: 30
     else: 31
@@ -99,14 +99,10 @@ def Equal & Date
 def Order & Date
 def Hash & Date
 
-def padded(n: i32, width: i32) -> String =
-    let text = n.toString()
-    "0".repeat(width - text.len()) + text
-
 # Such as `2024-03-31`.
 def (ToString & Date).toString(self: Date) -> String =
     let (year, month, day) = self.parts()
-    padded(year, 4) + "-" + padded(month, 2) + "-" + padded(day, 2)
+    f"{year:04}-{month:02}-{day:02}"
 
 # Only digits, and exactly as many as there should be.
 def digits(text: String, start: i32, end: i32) -> Option[i32] =
@@ -119,7 +115,7 @@ def readDate(text: String) -> Option[Date] =
 
 # Only in the order of `2024-03-31`, since `03/04/2024` is another day in other countries.
 export def parseDate(text: String) -> Result[Date, BadDate] =
-    readDate(text).okOr(BadDate(message = "`" + text + "` is not a date such as `2024-03-31`"))
+    readDate(text).okOr(BadDate(message = f"`{text}` is not a date such as `2024-03-31`"))
 
 # What a calendar and a clock on the wall show, without saying where.
 export def type DateTime = {date: Date, private second_of_day: i32}
@@ -139,7 +135,7 @@ def Hash & DateTime
 
 # Such as `2024-03-31T12:00:00`.
 def (ToString & DateTime).toString(self: DateTime) -> String =
-    self.date.toString() + "T" + padded(self.hour(), 2) + ":" + padded(self.minute(), 2) + ":" + padded(self.second(), 2)
+    f"{self.date}T{self.hour():02}:{self.minute():02}:{self.second():02}"
 
 def readDateTime(text: String) -> Option[DateTime] =
     let is_like_one = text.len() == 19 and ["T", "t", " "].contains(text.get(10, 11)?) and text.get(13, 14)? == ":" and text.get(16, 17)? == ":"
@@ -148,7 +144,7 @@ def readDateTime(text: String) -> Option[DateTime] =
 
 # `2024-03-31T12:00:00`, without a time zone.
 export def parseDateTime(text: String) -> Result[DateTime, BadDate] =
-    readDateTime(text).okOr(BadDate(message = "`" + text + "` is not a time such as `2024-03-31T12:00:00`"))
+    readDateTime(text).okOr(BadDate(message = f"`{text}` is not a time such as `2024-03-31T12:00:00`"))
 
 export def type Zone =
     | Utc
@@ -200,7 +196,7 @@ def Zone.ahead(self: Zone, seconds: i64) -> i32 = match self:
     | Utc => 0
     | Local => localOffset(seconds)
     | Offset(minutes) =>
-        if minutes < -1440 or minutes > 1440: panic("a zone is not more than 1440 minutes from UTC, not " + minutes.toString())
+        if minutes < -1440 or minutes > 1440: panic(f"a zone is not more than 1440 minutes from UTC, not {minutes}")
         minutes * 60
 def localOffset(seconds: i64) -> i32 = builtin
 
@@ -228,8 +224,8 @@ export def Moment.text(self: Moment, zone: Zone) -> String =
     let ahead = zone.ahead(self.seconds) / 60
     let size = max(ahead, -ahead)
     let offset = if ahead == 0: "Z"
-    else: (if ahead < 0: "-" else: "+") + padded(size / 60, 2) + ":" + padded(size % 60, 2)
-    let fraction = padded(self.nanoseconds, 9)
+    else: f"{(if ahead < 0: "-" else: "+")}{size / 60:02}:{size % 60:02}"
+    let fraction = self.nanoseconds.toDigits(9)
     while fraction.endsWith("0"): fraction = fraction.slice(0, fraction.len() - 1)
     self.dateTime(zone).toString() + (if fraction.isEmpty(): "" else: "." + fraction) + offset
 
@@ -258,5 +254,5 @@ def readMoment(text: String) -> Option[Moment] =
 
 # A time with its zone, as in https://www.rfc-editor.org/rfc/rfc3339: `2024-03-31T12:00:00Z` or `2024-03-31T12:00:00.5+02:00`.
 export def parseMoment(text: String) -> Result[Moment, BadDate] =
-    if readDateTime(text).isSome(): return Err(BadDate(message = "`" + text + "` does not say its time zone, such as `Z` or `+02:00`"))
-    readMoment(text).okOr(BadDate(message = "`" + text + "` is not a time such as `2024-03-31T12:00:00Z`"))
+    if readDateTime(text).isSome(): return Err(BadDate(message = f"`{text}` does not say its time zone, such as `Z` or `+02:00`"))
+    readMoment(text).okOr(BadDate(message = f"`{text}` is not a time such as `2024-03-31T12:00:00Z`"))

@@ -516,7 +516,7 @@ fn first_variant(pattern: &Pattern) -> Option<(LocalId, usize)> {
     match pattern {
         Pattern::Each { variant, part: Ty::Param(part), is_first: true, .. } => Some((*variant, part.index)),
         Pattern::Held(_, inner) | Pattern::Part(_, inner) | Pattern::Several { inner, .. } => first_variant(inner),
-        Pattern::Tuple(values) | Pattern::Variant { values, .. } => values.iter().find_map(first_variant),
+        Pattern::Tuple(values) | Pattern::Variant { values, .. } | Pattern::Or(values) => values.iter().find_map(first_variant),
         Pattern::Fields { fields, .. } => fields.iter().find_map(|(_, value)| first_variant(value)),
         _ => None,
     }
@@ -724,7 +724,7 @@ impl<'a> Writer<'a> {
                 *part = part.subst(&scope.args);
                 self.pattern(inner, scope, tuples);
             }
-            Pattern::Tuple(values) => values.iter_mut().for_each(|value| self.pattern(value, scope, tuples)),
+            Pattern::Tuple(values) | Pattern::Or(values) => values.iter_mut().for_each(|value| self.pattern(value, scope, tuples)),
             Pattern::Fields { of, fields, .. } => {
                 *of = of.subst(&scope.args);
                 fields.iter_mut().for_each(|(_, value)| self.pattern(value, scope, tuples));

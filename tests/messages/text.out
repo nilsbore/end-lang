@@ -5,7 +5,7 @@ Error: this text has no `"` at its end
    │           ────┬───
    │               ╰───── here
    │
-   │ Help: For one with several lines, write `\n`
+   │ Help: For one with several lines, use `"""`
 ───╯
 
 Error: `;` has no meaning here
@@ -65,7 +65,7 @@ Error: there is no such escape sequence
     │              ─┬
     │               ╰── here
     │
-    │ Help: Those are `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\'`, `\x41` and `\u{e9}`. For a `\`, write two
+    │ Help: Those are `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\'`, `\x41` and `\u{e9}`. For a `\`, write two, or an `r` in front of the text
 ────╯
 
 Error: this number is too large
@@ -122,5 +122,108 @@ Error: tabs cannot be used for indentation
     │ ╰───── here
     │
     │ Help: Use spaces
+────╯
+
+Error: this `{` is never closed
+    ╭─[ tests/messages/text.end:32:13 ]
+    │
+ 32 │     print(f"{a + b")
+    │             ┬
+    │             ╰── here
+    │
+    │ Help: A value in a text ends in its line. For a brace in the text, write `{{`
+────╯
+
+Error: after this `:`, there is no format such as `<8`, `>8`, `.2`, `>8.2` or `02`
+    ╭─[ tests/messages/text.end:33:31 ]
+    │
+ 33 │     print(f"{n} file{if n == 1: "" else: "s"}")
+    │                               ┬
+    │                               ╰── here
+    │
+    │ Help: An `if` or `match` needs parentheses, as in `{(if a: b else: c)}`, and a brace in the text is written `{{`
+────╯
+
+Error: a column needs a side
+    ╭─[ tests/messages/text.end:36:16 ]
+    │
+ 36 │     print(f"{n:8}")
+    │                ┬
+    │                ╰── here
+    │
+    │ Help: Write `<8` for the left one, as for names, or `>8` for the right one, as for numbers
+────╯
+
+Error: a format has no letter at its end
+    ╭─[ tests/messages/text.end:37:16 ]
+    │
+ 37 │     print(f"{n:.2f}")
+    │                ─┬─
+    │                 ╰─── here
+    │
+    │ Help: Write `.2`
+────╯
+
+Error: after this `:`, there is no format such as `<8`, `>8`, `.2`, `>8.2` or `02`
+    ╭─[ tests/messages/text.end:40:25 ]
+    │
+ 40 │     print(f"body { color: red }")
+    │                         ┬
+    │                         ╰── here
+    │
+    │ Help: An `if` or `match` needs parentheses, as in `{(if a: b else: c)}`, and a brace in the text is written `{{`
+────╯
+
+Error: this `}` belongs to no `{`
+    ╭─[ tests/messages/text.end:41:15 ]
+    │
+ 41 │     print(f"a } b")
+    │               ┬
+    │               ╰── here
+    │
+    │ Help: For a brace in a text with an `f`, write `}}`
+────╯
+
+Error: this line is indented less than the `"""` at the end of the text, by which all lines are moved to the left
+    ╭─[ tests/messages/text.end:46:1 ]
+    │
+ 46 │       b
+    │ ───┬──
+    │    ╰──── here
+    │
+    │ Help: It needs at least 8 spaces
+────╯
+
+Error: this text has no `"""` at its end
+    ╭─[ tests/messages/text.end:48:11 ]
+    │
+ 48 │     print("""a
+    │           ──┬─
+    │             ╰─── here
+    │
+    │ Help: One with several lines starts in the line after the `"""`
+────╯
+
+Error: the `"""` after a text with several lines needs a line of its own
+    ╭─[ tests/messages/text.end:51:10 ]
+    │
+ 50 │     let c = """
+    │             ─┬─
+    │              ╰─── the text starts here
+ 51 │         a"""
+    │          ─┬─
+    │           ╰─── here
+    │
+    │ Help: How far it is indented is left out of all lines
+────╯
+
+Error: this text is never closed
+    ╭─[ tests/messages/text.end:57:11 ]
+    │
+ 57 │     print("""
+    │           ─┬─
+    │            ╰─── here
+    │
+    │ Help: It ends with a line that starts with `"""`
 ────╯
 

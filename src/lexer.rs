@@ -5,8 +5,11 @@
 //! produced inside brackets, or after a token that cannot end a line, such as `+`. The exception
 //! is a function without a name inside brackets, whose body can be a block.
 
+use crate::ast::Format;
 use crate::diagnostics::{Diagnostic, Span, Spanned};
 use std::fmt;
+
+mod text;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Token {
@@ -14,6 +17,14 @@ pub enum Token {
     Int(u64),
     Float(f64),
     Str(String),
+    /// `f"`, `rf"`, `f"""` or `rf"""` starts a text with values in it. Then come its parts, with `Hole` and `HoleEnd` around each value, and `TextEnd`.
+    TextStart,
+    TextPart(String),
+    TextEnd,
+    Hole,
+    /// `:>8.2` behind a value
+    Format(Format),
+    HoleEnd,
     Char(char),
     Bool(bool),
     Ident(String),
@@ -160,7 +171,11 @@ impl fmt::Display for Token {
             Token::Float(x) => return write!(f, "`{:?}`", x),
             Token::Bool(b) => return write!(f, "`{}`", b),
             Token::Ident(name) => return write!(f, "`{}`", name),
-            Token::Str(_) => return write!(f, "string"),
+            Token::Str(_) | Token::TextStart | Token::TextPart(_) => return write!(f, "string"),
+            Token::TextEnd => return write!(f, "the end of the text"),
+            Token::Format(_) => return write!(f, "a format"),
+            Token::Hole => "{",
+            Token::HoleEnd => "}",
             Token::Char(_) => return write!(f, "character"),
             Token::Newline => return write!(f, "end of line"),
             Token::Indent => return write!(f, "indented block"),
@@ -246,6 +261,7 @@ impl Token {
                 | Token::Int(_)
                 | Token::Float(_)
                 | Token::Str(_)
+                | Token::TextEnd
                 | Token::Char(_)
                 | Token::Bool(_)
                 | Token::RParen
@@ -296,7 +312,8 @@ pub fn lex(source: &str) -> Result<Vec<Spanned<Token>>, Vec<Diagnostic>> {
         indents: Vec::new(),
         brackets: Vec::new(),
         layouts: Vec::new(),
-            errors_before: 0,
+        errors_before: 0,
+        texts: 0,
     };
     lexer.run();
     if lexer.errors.is_empty() {
@@ -319,6 +336,8 @@ struct Lexer {
     layouts: Vec<(usize, usize)>,
     /// How many errors there were before this definition.
     errors_before: usize,
+    /// How many texts with values are around this place, each in a value of the one before.
+    texts: usize,
 }
 
 impl Lexer {
@@ -523,12 +542,12 @@ impl Lexer {
     }
 
     fn token(&mut self, c: char) {
-        if c.is_alphabetic() || c == '_' {
+        if self.is_text() {
+            self.text();
+        } else if c.is_alphabetic() || c == '_' {
             self.word();
         } else if c.is_ascii_digit() {
             self.number();
-        } else if c == '"' {
-            self.string();
         } else if c == '\'' {
             self.character();
         } else {
@@ -588,73 +607,6 @@ impl Lexer {
             match text.parse() {
                 Ok(value) => self.push(Token::Int(value), span),
                 Err(_) => self.error("this number is too large. The largest is that of an `u64`, 18446744073709551615", span),
-            }
-        }
-    }
-
-    /// One character of a string or character literal. `None` after reporting an error.
-    fn escaped(&mut self) -> Option<char> {
-        let start = self.pos;
-        let c = self.peek()?;
-        self.pos += 1;
-        if c != '\\' {
-            return Some(c);
-        }
-        let escape = self.peek();
-        if escape.map_or(false, |c| c != '\n') {
-            self.pos += 1;
-        }
-        let value = match escape {
-            Some('n') => Some('\n'),
-            Some('t') => Some('\t'),
-            Some('r') => Some('\r'),
-            Some('0') => Some('\0'),
-            Some(c @ ('\\' | '"' | '\'')) => Some(c),
-            // Up to 7f, since a text has characters and not bytes.
-            Some('x') => {
-                let digits: String = self.chars[self.pos..].iter().take(2).filter(|c| c.is_ascii_hexdigit()).collect();
-                self.pos += digits.len();
-                u8::from_str_radix(&digits, 16).ok().filter(|code| digits.len() == 2 && *code < 128).map(char::from)
-            }
-            Some('u') if self.peek() == Some('{') => {
-                self.pos += 1;
-                let digits = self.take_while(|c| c.is_ascii_hexdigit());
-                let closed = self.peek() == Some('}');
-                self.pos += closed as usize;
-                u32::from_str_radix(&digits, 16)
-                    .ok()
-                    .filter(|_| closed)
-                    .and_then(char::from_u32)
-            }
-            _ => None,
-        };
-        if value.is_none() {
-            let message = match escape {
-                Some('u') => "expected the number of a character, as in `\\u{e9}`",
-                Some('x') => "expected two digits up to 7f, as in `\\x41`. For others, use `\\u{...}`",
-                _ => "there is no such escape sequence. Those are `\\n`, `\\t`, `\\r`, `\\0`, `\\\\`, `\\\"`, `\\'`, `\\x41` and `\\u{e9}`. For a `\\`, write two",
-            };
-            self.error(message, start..self.pos);
-        }
-        value
-    }
-
-    fn string(&mut self) {
-        let start = self.pos;
-        self.pos += 1;
-        let mut text = String::new();
-        loop {
-            match self.peek() {
-                Some('"') => {
-                    self.pos += 1;
-                    self.push(Token::Str(text), start..self.pos);
-                    return;
-                }
-                None | Some('\n') => {
-                    self.error("this text has no `\"` at its end. For one with several lines, write `\\n`", start..self.pos);
-                    return;
-                }
-                Some(_) => text.extend(self.escaped()),
             }
         }
     }
@@ -727,6 +679,7 @@ impl Lexer {
                     ';' => ". Lines end without one",
                     '“' | '”' | '„' => ". Texts are written with `\"`",
                     '‘' | '’' | '`' => ". Characters are written with `'`, and texts with `\"`",
+                    '$' => ". A text with values in it is written `f\"{a} and {b}\"`",
                     '^' => ". Write `&`, as in `i32 & Add`",
                     '\u{a0}' => ". It looks like a space, but is one that does not break a line",
                     _ => "",
@@ -805,7 +758,7 @@ mod tests {
         assert_eq!(tokens(r#""a\n\"b\u{e9}""#)[0], Str("a\n\"b\u{e9}".into()));
         assert_eq!(tokens(r"'x' '\''")[..2], [Token::Char('x'), Token::Char('\'')]);
         assert_eq!(tokens(r##""# not a comment""##)[0], Str("# not a comment".into()));
-        assert_eq!(error("\"abc\ndef").0, "this text has no `\"` at its end. For one with several lines, write `\\n`");
+        assert_eq!(error("\"abc\ndef").0, "this text has no `\"` at its end. For one with several lines, use `\"\"\"`");
         let (message, span) = error(r#""a\qb""#);
         assert!(message.starts_with("there is no such escape sequence"));
         assert_eq!(span, 2..4);
@@ -870,5 +823,120 @@ mod tests {
     fn spans_count_characters() {
         let tokens = lex("\"é\" x").unwrap();
         assert_eq!(tokens[1].1, 4..5);
+    }
+
+    #[test]
+    fn texts_have_values_in_them() {
+        use Token::{Hole, HoleEnd, LBrace, RBrace, TextEnd, TextStart};
+        let part = |text: &str| Token::TextPart(text.to_string());
+        assert_eq!(tokens("f\"a{b}{{}}\\n\"")[..], [TextStart, part("a"), Hole, id("b"), HoleEnd, part("{}\n"), TextEnd, Newline, Eof]);
+        assert_eq!(tokens("f\"\"")[..2], [TextStart, TextEnd]);
+        // Braces, texts and other texts with values can be in a value.
+        assert_eq!(tokens("f\"{ {} }\"")[..6], [TextStart, Hole, LBrace, RBrace, HoleEnd, TextEnd]);
+        assert_eq!(tokens("f\"{\"}\"}\"")[..5], [TextStart, Hole, Str("}".to_string()), HoleEnd, TextEnd]);
+        assert_eq!(tokens("f\"{f\"{a}\"}\"")[..8], [TextStart, Hole, TextStart, Hole, id("a"), HoleEnd, TextEnd, HoleEnd]);
+        let format = |written: &str| match &tokens(&format!("f\"{{a:{}}}\"", written))[3] {
+            Token::Format(format) => format.clone(),
+            other => panic!("{:?}", other),
+        };
+        use crate::ast::{Digits, Side};
+        let of = |digits, column| Format { digits, column };
+        assert_eq!(format("<8"), of(Digits::AsTheyAre, Some((Side::Left, 8))));
+        assert_eq!(format(">12.0"), of(Digits::After(0), Some((Side::Right, 12))));
+        assert_eq!(format(".2"), of(Digits::After(2), None));
+        assert_eq!(format("012"), of(Digits::Whole(12), None));
+        // In brackets, a `:` belongs to the code.
+        assert_eq!(tokens("f\"{(if a: b else: c):02}\"").iter().filter(|token| **token == Token::Colon).count(), 2);
+        // Only an `f` alone
+        assert_eq!(tokens("if\"{\"")[..2], [Token::If, Str("{".to_string())]);
+        assert_eq!(lex("f\"é{b}\"").unwrap()[3], (id("b"), 4..5));
+        // A line can go on after it, and it can go on in brackets.
+        assert!(!tokens("a = f\"{b}\"\n    + c")[..].iter().take(8).any(|token| *token == Newline));
+    }
+
+    #[test]
+    fn mistakes_in_texts_with_values() {
+        for (source, message, span) in [
+            ("a(f\"{b\")", "this `{` is never closed. A value in a text ends in its line", 4..5),
+            ("a(f\"{b", "this `{` is never closed", 4..5),
+            ("a(f\"b\n)", "this text has no `\"` at its end", 2..5),
+            ("f\"a}\"", "this `}` belongs to no `{`", 3..4),
+            ("f\"\\{a}\"", "For a brace in a text with an `f`, write `{{`", 2..4),
+            ("f\"{ }\"", "there is no value in these braces", 2..5),
+            ("f\"{a: b}\"", "after this `:`, there is no format", 4..5),
+            ("f\"{if a: 1 else: 2}\"", "An `if` or `match` needs parentheses", 7..8),
+            ("f\"{a:}\"", "after this `:`, there is no format", 4..5),
+            ("f\"{a:8}\"", "Write `<8` for the left one, as for names, or `>8`", 5..6),
+            ("f\"{a:>8.2f}\"", "a format has no letter at its end. Write `>8.2`", 5..10),
+            ("f\"{a:>08}\"", "For whole numbers with zeros in front, write `02`", 5..8),
+            ("f\"{a:.101}\"", "a number can have 0 to 100 digits after the point", 5..9),
+            ("f\"{a:>8\"", "this `{` is never closed", 2..3),
+            ("f\"{(a}\"", "expected `)`, found `}`", 5..6),
+            ("f\"{a)}\"", "expected `}`, found `)`", 4..5),
+            ("f\"{a # b}\"", "there cannot be a comment in a text", 5..6),
+        ] {
+            let errors = lex(source).unwrap_err();
+            assert_eq!(errors.len(), 1, "{}: {:?}", source, errors);
+            assert!(errors[0].message.contains(message), "{}: {:?}", source, errors);
+            assert_eq!(errors[0].span, span, "{}", source);
+        }
+        // Whatever comes after that line is fine, also in deep ones.
+        assert_eq!(lex("def a: String = g(f\"{b\")\ndef c: i32 = 1b").unwrap_err().len(), 2);
+        assert_eq!(lex(&"f\"{".repeat(100000)).unwrap_err().len(), 1);
+    }
+
+    #[test]
+    fn texts_with_several_lines() {
+        let text = |source: &str| match &tokens(source)[..] {
+            [Str(text), Newline, Eof] => text.clone(),
+            other => panic!("{:?}", other),
+        };
+        // The indentation of the last line is left out, and so is its line break.
+        assert_eq!(text("\"\"\"\n    a\n      \"b\" \n    \"\"\""), "a\n  \"b\" ");
+        assert_eq!(text("\"\"\"\n    a\n\"\"\""), "    a");
+        assert_eq!(text("\"\"\"  \n\n  a\n \n\n  \"\"\""), "\na\n\n");
+        assert_eq!(text("\"\"\"\n  \"\"\""), "");
+        assert_eq!(text("\"\"\"\r\n  a\\n\r\n\r\n  b\r\n  \"\"\""), "a\n\n\nb");
+        // In one line, only a `"` is different.
+        assert_eq!(text("\"\"\"a \"b\" # c\"\"\""), "a \"b\" # c");
+        assert_eq!(text(r#""""\"""""#), "\"");
+        assert_eq!(text("\"\"\"\"\"\""), "");
+        // What comes after it belongs to the line where it starts.
+        assert_eq!(tokens("a\n    \"\"\"\n  x\n  \"\"\"\nb")[..], [id("a"), Newline, Indent, Str("x".to_string()), Newline, Dedent, id("b"), Newline, Eof]);
+        let part = |text: &str| Token::TextPart(text.to_string());
+        use Token::{Hole, HoleEnd, TextEnd, TextStart};
+        assert_eq!(
+            tokens("f\"\"\"\n  {a}\n   {{\"\n  {b}\n  \"\"\"")[..],
+            [TextStart, part(""), Hole, id("a"), HoleEnd, part("\n {\"\n"), Hole, id("b"), HoleEnd, part(""), TextEnd, Newline, Eof]
+        );
+    }
+
+    #[test]
+    fn texts_without_escapes() {
+        assert_eq!(tokens(r#"r"\d\" + 1"#)[..3], [Str(r"\d\".to_string()), Plus, Int(1)]);
+        assert_eq!(tokens("r\"\"\"\\\"a\"\"\"")[0], Str("\\\"a".to_string()));
+        assert_eq!(tokens("r\"\"\"\n    \\n\n    \"\"\"")[0], Str("\\n".to_string()));
+        use Token::{Hole, HoleEnd, TextEnd, TextStart};
+        assert_eq!(tokens(r#"rf"\{a}""#)[..6], [TextStart, Token::TextPart("\\".to_string()), Hole, id("a"), HoleEnd, TextEnd]);
+        assert_eq!(tokens("r + rf")[..3], [id("r"), Plus, id("rf")]);
+    }
+
+    #[test]
+    fn mistakes_in_texts_with_several_lines() {
+        for (source, message, span) in [
+            ("a = \"\"\"\n  b\ndef c", "this text is never closed. It ends with a line that starts with `\"\"\"`", 4..7),
+            ("a = \"\"\"\n  b\"\"\"\ndef c", "this text is never closed", 4..7),
+            ("a = \"\"\"b\n  \"\"\"\nc", "One with several lines starts in the line after the `\"\"\"`", 4..8),
+            ("\"\"\"\n  b\"\"\"\nc = \"\"\"\n  \"\"\"", "needs a line of its own", 7..10),
+            ("\"\"\"\n    a\n  b\n c\n    \"\"\"", "this line is indented less than the `\"\"\"` at the end of the text", 10..12),
+            ("f\"\"\"\n  {a\n  }\n  \"\"\" + 1b", "this `{` is never closed", 7..8),
+            ("f\"\"\"\n  {a b: c}\n  d}'\n  \"\"\"\ne", "after this `:`, there is no format", 11..12),
+            ("f\"{\"\"\"\n  a\n  \"\"\"}\"", "a text with several lines cannot be in the braces of another one", 3..6),
+        ] {
+            let errors = lex(source).unwrap_err();
+            assert!(errors[0].message.contains(message), "{}: {:?}", source, errors);
+            assert_eq!(errors[0].span, span, "{}", source);
+            assert!(errors.len() == 1 || source.contains("= \"\"\"\n  \"") || source.starts_with("a = \"\"\"b") || source.starts_with("f\"{"), "{}: {:?}", source, errors);
+        }
     }
 }

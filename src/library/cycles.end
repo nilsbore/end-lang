@@ -26,7 +26,7 @@ export def type Id for T: type = {private number: i64}
 
 def (Equal & Id[T]).equals(a: Id[T], b: Id[T]) -> bool for T: type = a.number == b.number
 def (Hash & Id[T]).hash(x: Id[T]) -> u64 for T: type = x.number.hash()
-def (ToString & Id[T]).toString(self: Id[T]) -> String for T: type = "#" + self.number.toString()
+def (ToString & Id[T]).toString(self: Id[T]) -> String for T: type = f"#{self.number}"
 
 # Never the same one twice.
 def uniqueNumber() -> i64 = builtin

@@ -16,8 +16,7 @@ def links(site: Site) -> (Vec[Found], Vec[Mistake]) =
             | Ok(url) => found.mut.push({page = page.source, link, url})
             | Err(e) => wrong.mut.push(mistake(page.source, 0, e.message))
         eachInline(page.blocks, fn(part) => match part:
-            | Link(_, link) => add(link)
-            | Image(_, link) => add(link)
+            | Link(_, link) | Image(_, link) => add(link)
             | _ => ())
     (found, wrong)
 
@@ -30,9 +29,9 @@ export def deadLinks(site: Site, outputs: Vec[Output]) -> Vec[Mistake] =
         if url.origin() == site.settings.url.origin():
             let name = if url.path.endsWith("/"): url.path + "index.html" else: url.path
             let part = url.fragment.map(fn(part) => fromUrlPart(part).or(part))
-            if not files.contains(name): wrong.mut.push(mistake(page, 0, "`" + link + "` leads to nothing"))
+            if not files.contains(name): wrong.mut.push(mistake(page, 0, f"`{link}` leads to nothing"))
             else: if let (Some(part), Some(ids)) = (part, ids.get(url.path)) and not ids.contains(part):
-                wrong.mut.push(mistake(page, 0, "`" + link + "` leads to a page without this heading"))
+                wrong.mut.push(mistake(page, 0, f"`{link}` leads to a page without this heading"))
     wrong
 
 # Asks other sites, each address only once and several at the same time.
@@ -47,7 +46,7 @@ export def deadLinksOutside(site: Site, client: Client) -> Vec[Mistake] =
     let problems = all.parallelMap(fn((address, _)) => problem(client, address))
     let found: Vec[Mistake] = []
     for ((_, places), problem) in all.items().zip(problems.items()): if let Some(problem) = problem:
-        found.mut.addAll(places.items().map(fn(one) => mistake(one.page, 0, "`" + one.link + "`: " + problem)))
+        found.mut.addAll(places.items().map(fn(one) => mistake(one.page, 0, f"`{one.link}`: {problem}")))
     found
 
 # Many servers do not answer a `HEAD` as they should, so only another problem counts then.

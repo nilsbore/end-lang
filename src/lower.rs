@@ -822,6 +822,15 @@ impl<'a> Lowering<'a> {
         if let Pattern::Held(_, inner) = pattern {
             self.test(inner, value, otherwise);
         }
+        if let Pattern::Or(patterns) = pattern {
+            let matched = self.new_block();
+            for (index, pattern) in patterns.iter().enumerate() {
+                let is_last = index + 1 == patterns.len();
+                let next = if is_last { matched } else { self.new_block() };
+                self.test(pattern, value, if is_last { otherwise } else { next });
+                self.end_then(End::Goto(matched), next);
+            }
+        }
         if let Pattern::Is(literal) = pattern {
             // The type of the value can be based on the one of the literal.
             let Place { local: value_, .. } = self.temporary(&literal.ty);
@@ -873,7 +882,7 @@ impl<'a> Lowering<'a> {
     fn bind(&mut self, pattern: &Pattern, value: &Place, span: &Span, exact: bool) {
         match pattern {
             Pattern::Each { .. } => unreachable!("{:?}", pattern),
-            Pattern::Any | Pattern::Is(_) => {}
+            Pattern::Any | Pattern::Is(_) | Pattern::Or(_) => {}
             Pattern::Bind(id) if self.variables[*id].holding == Holding::Pointer => {
                 self.locals[*id].kind = LocalKind::Pointer;
                 self.locals[*id].needs = vec![value.local];

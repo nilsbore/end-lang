@@ -89,8 +89,8 @@ export def type Response without copy = {
 
 # Without anything in it, such as 204 or 404. The text of an error is only its name then.
 export def Response.of(status: i32) -> Response =
-    if status < 200 or status > 599: panic(status.toString() + " is not the status of an answer")
-    let body = if status < 400: "" else: status.toString() + " " + nameOf(status) + "\n"
+    if status < 200 or status > 599: panic(f"{status} is not the status of an answer")
+    let body = if status < 400: "" else: f"{status} {nameOf(status)}\n"
     Response.bytes("text/plain; charset=utf-8", body.bytes()).withStatus(status)
 
 # `kind` is a type such as `image/png`.
@@ -170,7 +170,7 @@ export def Output.event(self: Output, name: String, text: String) -> Result[(), 
     if name.contains("\n") or name.contains("\r"): panic("the name of an event is one line")
     if self.stops(): return Err(ConnectionLost(message = "the server stops"))
     let lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    self.write("event: " + name + "\n" + lines.map(fn(line) => "data: " + line + "\n").items().join("") + "\n")
+    self.write("event: " + name + "\n" + lines.map(fn(line) => f"data: {line}\n").items().join("") + "\n")
 
 export def Response.withStatus(self: given Response, status: i32) -> Response =
     self.status = status
@@ -219,8 +219,8 @@ def nameOf(status: i32) -> String = match status:
 # Without one, the answer is 404, or 405 if there is one for another method.
 export def routes(all: given Vec[(String, String, (Request) -> Response)]) -> (Request) -> Response =
     for (method, path, _) in all:
-        if not path.startsWith("/"): panic("the route `" + path + "` has to start with a `/`")
-        if method.isEmpty() or method.toUpper() != method: panic("`" + method + "` is not a method, such as `GET`")
+        if not path.startsWith("/"): panic(f"the route `{path}` has to start with a `/`")
+        if method.isEmpty() or method.toUpper() != method: panic(f"`{method}` is not a method, such as `GET`")
     fn(request) =>
         let others: Vec[String] = []
         for (method, path, answer) in all:
@@ -251,7 +251,7 @@ def fits(route: Vec[String], path: Vec[String]) -> Option[Vec[(String, String)]]
 # directory can be reached, and names that start with a `.` are not there.
 export def fileResponse(directory: Path, name: String) -> Response =
     let parts = name.split("/")
-    if parts.any(fn(part) => part.isEmpty() or part.startsWith(".") or part.contains("\0") or part.contains("\\")): return Response.of(404)
+    if parts.any(fn(part) => part.isEmpty() or part.startsWith(".") or part.contains("\0") or part.contains(r"\")): return Response.of(404)
     let file = directory
     for part in parts: file = file / part
     if not file.isFile(): return Response.of(404)
@@ -291,8 +291,7 @@ def kindOf(extension: String) -> String = match extension:
     | "csv" => "text/csv; charset=utf-8"
     | "svg" => "image/svg+xml"
     | "png" => "image/png"
-    | "jpg" => "image/jpeg"
-    | "jpeg" => "image/jpeg"
+    | "jpg" | "jpeg" => "image/jpeg"
     | "gif" => "image/gif"
     | "webp" => "image/webp"
     | "ico" => "image/x-icon"
@@ -396,7 +395,7 @@ def converse(wire: given Wire, peer: Address, limits: Limits, answer: (Request) 
             if let Some(take) = response.takes:
                 let headers = response.headers.share
                 headers.mut.set("Connection", "Upgrade")
-                if write(("HTTP/1.1 101 Switching Protocols\r\n" + headers.text() + "\r\n").bytes()).isErr(): return
+                if write(f"HTTP/1.1 101 Switching Protocols\r\n{headers.text()}\r\n".bytes()).isErr(): return
                 # `stop` does not wait for it.
                 if waits(true): take(source.give.toWire())
                 return
@@ -513,13 +512,13 @@ def answerNewer(
     | None => connection.answerPart(id, response.body, true, limit)?
     | Some(parts) =>
         # It is an error once nobody listens any more.
-        let gone = ConnectionLost(message = peer.toString() + ": nobody needs the answer any more")
+        let gone = ConnectionLost(message = f"{peer}: nobody needs the answer any more")
         parts({send = fn(bytes) -> Result[(), Lost] =>
             if not connection.isWanted(id): return Err(gone)
             if bytes.isEmpty(): return Ok(())
             connection.answerPart(id, bytes, false, limit).mapErr(fn(e) -> Lost => match e:
                 | TimedOut(e) => e
-                | rest => ConnectionLost(message = peer.toString() + ": " + rest.message)), stops})?
+                | rest => ConnectionLost(message = f"{peer}: {rest.message}")), stops})?
         connection.answerPart(id, [], true, limit)?
     Ok(())
 
@@ -561,7 +560,7 @@ def send(
     let is_open = has_body and length.isNone() and is_old
     if has_body and length.isNone() and not is_old: headers.mut.set("Transfer-Encoding", "chunked")
     headers.mut.set("Connection", if keeps and not is_open: "keep-alive" else: "close")
-    let all = ("HTTP/1.1 " + status.toString() + " " + nameOf(status) + "\r\n" + headers.text() + "\r\n").bytes()
+    let all = f"HTTP/1.1 {status} {nameOf(status)}\r\n{headers.text()}\r\n".bytes()
     if has_body and not is_head: all.mut.extend(response.body)
     write(all)?
     match response.parts:
@@ -594,8 +593,7 @@ def hexText(number: i32) -> String =
 export def httpDate(moment: Moment) -> String =
     let time = moment.dateTime(Utc)
     let (year, month, day) = time.date.parts()
-    let two = fn(n: i32) => if n < 10: "0" + n.toString() else: n.toString()
     let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     let weekday = time.date.weekday().toString().slice(0, 3)
-    let clock = [two(time.hour()), two(time.minute()), two(time.second())].items().join(":")
-    weekday + ", " + two(day) + " " + months[month - 1] + " " + year.toString() + " " + clock + " GMT"
+    let clock = [time.hour(), time.minute(), time.second()].map(fn(n) => n.toDigits(2)).items().join(":")
+    f"{weekday}, {day:02} {months[month - 1]} {year} {clock} GMT"

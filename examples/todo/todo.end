@@ -8,7 +8,7 @@ def Equal & Todo
 export def counter(ui: Ui, label: String) -> View =
     let count = ui.state(0)
     row([
-        live(fn() => label + ": " + count.get().toString()),
+        live(fn() => f"{label}: {count.get()}"),
         button("+", fn() => count.change(fn(n) => n = n + 1)),
         when(fn() => count.get() > 2, fn() => text("that is a lot")),
     ])
@@ -17,7 +17,7 @@ export def counter(ui: Ui, label: String) -> View =
 export def stopwatch(ui: Ui) -> View =
     let tenths = ui.state(0)
     keep(every(milliseconds(100), fn() => tenths.change(fn(n) => n = n + 1)),
-        live(fn() => "Time: " + (tenths.get() / 10).toString() + "." + (tenths.get() % 10).toString()))
+        live(fn() => f"Time: {tenths.get() / 10}.{tenths.get() % 10}"))
 
 # Changes a todo that belongs to somebody else
 def todoRow(todo: Binding[Todo], remove: (i32) -> ()) -> View =
@@ -51,9 +51,9 @@ export def todoApp(ui: Ui) -> View =
     let load = fn() -> () =>
         status.set("loading")
         spawn(fn() =>
-            let found = collect(range(1, 4).map(fn(i) => "loaded " + i.toString()))
+            let found = collect(range(1, 4).map(fn(i) => f"loaded {i}"))
             for title in found: append(title)
-            status.set("loaded " + found.len().toString()))
+            status.set(f"loaded {found.len()}"))
     let shown = Binding(
         get = fn() => todos.get().filter(fn(todo) => not todo.done or not only_open.get()),
         change = todos.binding().change)

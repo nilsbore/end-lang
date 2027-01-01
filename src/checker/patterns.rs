@@ -15,13 +15,25 @@ fn plain(pattern: &Pattern) -> &Pattern {
     }
 }
 
+/// With a row for each of several alternatives in the first column.
+fn split<'p>(rows: Vec<Vec<&'p Pattern>>) -> Vec<Vec<&'p Pattern>> {
+    if !rows.iter().any(|row| matches!(plain(row[0]), Pattern::Or(_))) {
+        return rows;
+    }
+    let one = |row: Vec<&'p Pattern>| match plain(row[0]) {
+        Pattern::Or(patterns) => split(patterns.iter().map(|first| [&[first], &row[1..]].concat()).collect()),
+        _ => vec![row],
+    };
+    rows.into_iter().flat_map(one).collect()
+}
+
 /// How often it has a `variant(*values)` that can be any variant.
 pub fn of_any_variant(pattern: &Pattern) -> usize {
     match pattern {
         Pattern::Each { .. } => 1,
         Pattern::Any | Pattern::Bind(_) | Pattern::Is(_) => 0,
         Pattern::Held(_, inner) | Pattern::Part(_, inner) | Pattern::Several { inner, .. } => of_any_variant(inner),
-        Pattern::Tuple(values) | Pattern::Variant { values, .. } => values.iter().map(of_any_variant).sum(),
+        Pattern::Tuple(values) | Pattern::Variant { values, .. } | Pattern::Or(values) => values.iter().map(of_any_variant).sum(),
         Pattern::Fields { fields, .. } => fields.iter().map(|(_, value)| of_any_variant(value)).sum(),
     }
 }
@@ -91,6 +103,7 @@ fn select<'p>(rows: &[Vec<&'p Pattern>], kind: &Kind, variant: usize, values: us
                 _ => return None,
             },
             Pattern::Is(_) => unreachable!("a literal is not one of several variants"),
+            Pattern::Or(_) => unreachable!("each has a row"),
         };
         selected.extend(&row[1..]);
         Some(selected)
@@ -109,6 +122,7 @@ fn fits_all(pattern: &Pattern) -> bool {
     match plain(pattern) {
         Pattern::Fields { fields, .. } => fields.iter().all(|(_, value)| fits_all(value)),
         Pattern::Tuple(values) => values.iter().all(fits_all),
+        Pattern::Or(patterns) => patterns.iter().any(fits_all),
         Pattern::Any | Pattern::Bind(_) | Pattern::Each { .. } | Pattern::Part(..) => true,
         _ => false,
     }
@@ -165,7 +179,7 @@ impl Kind {
             Pattern::Tuple(values) => Some(Kind::Tuple(values.len())),
             Pattern::Fields { fields, .. } => Some(Kind::Fields(fields.iter().map(|(name, _)| name.clone()).collect())),
             Pattern::Is(_) => Some(Kind::Literals),
-            Pattern::Any | Pattern::Bind(_) | Pattern::Each { .. } | Pattern::Part(..) | Pattern::Held(..) => None,
+            Pattern::Any | Pattern::Bind(_) | Pattern::Each { .. } | Pattern::Part(..) | Pattern::Held(..) | Pattern::Or(_) => None,
         }
     }
 
@@ -196,6 +210,7 @@ fn uncovered(env: &Env, rows: Vec<Vec<&Pattern>>, width: usize) -> Vec<Vec<Strin
     if width == 0 {
         return if rows.is_empty() { vec![Vec::new()] } else { Vec::new() };
     }
+    let rows = split(rows);
     let Some(kind) = Kind::of_column(rows.iter().map(|row| row[0])) else {
         let rest = rows.iter().map(|row| row[1..].to_vec()).collect();
         let mut found = uncovered(env, rest, width - 1);
@@ -237,6 +252,10 @@ fn uncovered(env: &Env, rows: Vec<Vec<&Pattern>>, width: usize) -> Vec<Vec<Strin
 
 fn useful(env: &Env, rows: Vec<Vec<&Pattern>>, pattern: Vec<&Pattern>) -> bool {
     let Some(first) = pattern.first() else { return rows.is_empty() };
+    let rows = split(rows);
+    if let Pattern::Or(patterns) = plain(first) {
+        return patterns.iter().any(|first| useful(env, rows.clone(), [&[first], &pattern[1..]].concat()));
+    }
     let kind = Kind::of_column([*first].into_iter().chain(rows.iter().map(|row| row[0])));
     let of_variant = |kind: &Kind, index: usize, values: usize| {
         let selected = select(&[pattern.clone()], kind, index, values).pop();

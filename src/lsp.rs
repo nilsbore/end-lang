@@ -765,18 +765,8 @@ impl Project {
             return self.modules(file, line.rsplit(' ').next().unwrap_or_default());
         }
         // What was written so far is rarely complete. The end that gives the fewest syntax errors is used.
-        let mut open = Vec::new();
-        for c in line.chars().chain(after.chars()) {
-            match c {
-                '(' => open.push(')'),
-                '[' => open.push(']'),
-                '{' => open.push('}'),
-                ')' | ']' | '}' => drop(open.pop()),
-                _ => {}
-            }
-        }
         let marker: Vec<char> = MARKER.chars().collect();
-        let closing: String = open.into_iter().rev().collect();
+        let closing = closing(&(line.clone() + &after));
         let indent: String = line.chars().take_while(|c| *c == ' ').collect();
         let arm = format!(":\n{}| _ => pass", indent);
         let ends = ["", ": pass", &arm, " => pass", " = pass", " -> () = pass"].map(|end| format!("{}{}", closing, end));
@@ -821,6 +811,54 @@ impl Project {
         let names: BTreeSet<&str> = all.filter_map(|name| name.strip_prefix(inside)?.split('.').next()).filter(|name| !name.is_empty()).collect();
         Value::Array(names.into_iter().map(|name| json!({"label": name, "kind": 9})).collect())
     }
+}
+
+/// What ends all brackets and texts that are open at the end of a line.
+fn closing(line: &str) -> String {
+    enum Open {
+        Bracket(char),
+        Text { quote: &'static str, is_raw: bool, has_values: bool },
+    }
+    let mut open = Vec::new();
+    let mut at = 0;
+    while let Some(c) = line[at..].chars().next() {
+        let rest = &line[at..];
+        at += c.len_utf8();
+        match open.last() {
+            Some(Open::Text { quote, .. }) if rest.starts_with(quote) => {
+                at += quote.len() - 1;
+                open.pop();
+            }
+            Some(Open::Text { is_raw: false, .. }) if c == '\\' => at += line[at..].chars().next().map_or(0, char::len_utf8),
+            Some(Open::Text { has_values: true, .. }) if rest.starts_with("{{") => at += 1,
+            Some(Open::Text { has_values: true, .. }) if c == '{' => open.push(Open::Bracket('}')),
+            Some(Open::Text { .. }) => {}
+            _ => match c {
+                '"' => {
+                    let before = &line[..at - 1];
+                    let has_values = before.ends_with('f');
+                    let is_raw = before.trim_end_matches('f').ends_with('r');
+                    let quote = if rest.starts_with("\"\"\"") { "\"\"\"" } else { "\"" };
+                    at += quote.len() - 1;
+                    // Its lines come after this one.
+                    if quote.len() == 3 && line[at..].trim().is_empty() {
+                        return String::new();
+                    }
+                    open.push(Open::Text { quote, is_raw, has_values });
+                }
+                '(' => open.push(Open::Bracket(')')),
+                '[' => open.push(Open::Bracket(']')),
+                '{' => open.push(Open::Bracket('}')),
+                ')' | ']' | '}' => drop(open.pop()),
+                _ => {}
+            },
+        }
+    }
+    let ends = open.into_iter().rev().map(|open| match open {
+        Open::Bracket(close) => close.to_string(),
+        Open::Text { quote, .. } => quote.to_string(),
+    });
+    ends.collect()
 }
 
 /// What is most likely comes first.

@@ -23,7 +23,7 @@ export def directoryStore(directory: Path) -> Store = {
 }
 
 def placeOf(directory: Path, name: String) -> Result[Path, Refused] =
-    if isName(name): Ok(directory / name) else: Err(Refused(message = "`" + name + "` is no name in a store"))
+    if isName(name): Ok(directory / name) else: Err(Refused(message = f"`{name}` is no name in a store"))
 
 def write(directory: Path, name: String, bytes: Vec[u8]) -> Result[(), Refused] =
     let place = placeOf(directory, name)?
@@ -51,8 +51,7 @@ def tidy(directory: Path, before: Moment) -> Result[(), Refused] =
         # Only those that `replaceBytes` and `create` make. Everything else could belong to somebody.
         if (file.name().startsWith(".end-part-") or file.name().startsWith(".new-")) and file.isFile(): if let Some(info) = fileInfo(file).ok() and info.modified < before:
             match removeFile(file):
-            | Ok(_) => ()
-            | Err(NotFound) => ()
+            | Ok(_) | Err(NotFound) => ()
             | Err(e) => return Err(refused(e))
     Ok(())
 

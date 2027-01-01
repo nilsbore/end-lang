@@ -6,13 +6,13 @@ def main() -> Result[(), {message: String}] =
     let count = Mutex.new(0)
     let greeting = Label.new("Hello!")
     let name = Entry.new("")
-    name.onChange(fn(text) => greeting.set(if text.isEmpty(): "Hello!" else: "Hello, " + text + "!"))
+    name.onChange(fn(text) => greeting.set(if text.isEmpty(): "Hello!" else: f"Hello, {text}!"))
 
     let clicks = Label.new("Nobody has clicked yet")
     let button = Button.new("Click me")
     button.onClick(fn() =>
         count.change(fn(n) => n = n + 1)
-        clicks.set(count.get().toString() + " clicks"))
+        clicks.set(f"{count.get()} clicks"))
 
     let slow = Label.new("A task is running")
     spawn(fn() =>
@@ -25,5 +25,5 @@ def main() -> Result[(), {message: String}] =
     window.setContent(column([greeting.share, name.share, clicks.share, row([button.share, done.share]), slow.share]))
     window.show()
     untilClosed()
-    print("closed after " + count.get().toString() + " clicks")
+    print(f"closed after {count.get()} clicks")
     Ok(())

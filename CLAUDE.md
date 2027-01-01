@@ -33,6 +33,10 @@ This is **end-lang**, an experimental programming language that combines structu
    - A line that starts with an operator, `.` or the `for` of a signature continues the one before, if it is indented more
    - A `=>` at the end of a line starts a block also inside brackets. It ends at the `,` or bracket after it
    - Spans count characters, not bytes
+   - `src/lexer/text.rs` has everything about texts. For one with several lines, `find_lines` first finds its end and checks how far each line is indented. So a token can have several lines, which `columns` in `parser.rs` and `written` in `format.rs`
+     have to know. The formatter moves such lines together with the one where the text starts
+   - `f"a{b}"` is a `TextStart`, a `TextPart`, a `Hole`, the tokens of `b`, a `HoleEnd` and a `TextEnd`. So names in there have their places, like all others. `closing` in `lsp.rs` and
+     the two grammars in `editors` have to know such texts too
 
 2. **Parser** (`src/parser.rs`): Hand-written recursive descent. `parse_program(source)` is the only entry point
    - An error abandons its definition and parsing resumes at the next one
@@ -170,6 +174,11 @@ def describe(n: i32, unit: String) -> String = match (n, unit):
 
 - Patterns can be numbers, texts, characters, `true` and `false`, but no numbers with a decimal point. Something has to cover
   all other values, which the compiler checks
+- `| 1 | 2 => ...` is for both, also inside of others as in `Some(1 | 2)`, and in lines of their own
+- `| Left(t) | Right(_, t) => ...` needs the same variables with the same types in each. Then the program has the arm once for each, and nested ones multiply, up to 64. That is only possible in a `match`, `if let` and `while let`. With a condition, each pattern is tried
+  until one fits and the condition is true
+- `| Some(x) if x > 1 => ...` has a condition, which can be as long as that of an `if`, also with a `let`. If it is false, the next arm is tried. So such an arm covers nothing for sure. The condition can only read variables, but the arm itself can move or change
+  what it found, as with `match x.give` and `match x.mut`
 - Inside of brackets, there are no blocks, but an arm or `else` still belongs to the `match` or `if` above it whose column fits
 - `if` and `match` are values inside of brackets, such as arguments, elements and `(...)`. Elsewhere in an expression, they
   need parentheses
@@ -656,7 +665,7 @@ def main() -> () =
   and `toMap(pairs)` make one. `m.mut.at(key, initial)` is a value that can be changed, and is added if it is not there
 - `Set[T]`: `add`, `remove`, `contains`, `for x in set`, and `toSet(items)`
 - `String`: `split`, `splitOnce`, `lines`, `trim`, `contains`, `startsWith`, `stripPrefix`, `replace`, `repeat`, `toUpper`,
-  `toLower`, `toInt`, `toFloat`, ..., and the functions `join`, `fromChars` and `toChar(code)`. See Texts below
+  `toLower`, `padStart`, `padEnd`, `toInt`, `toFloat`, ..., and the functions `join`, `fromChars` and `toChar(code)`. See Texts below
 - `readFile`, `writeFile`, `removeFile` and the functions of `File` fail with `NotFound`, `NoPermission`, `NotText` (it is not
   valid UTF-8) or `IoError` (everything else), or only some of them. `FileError` is a name for all four. Each has a `path`, and
   a `message` that starts with it
@@ -677,6 +686,7 @@ def main() -> () =
   `Option`, `Result` and iterators have `shared()`
 - `people.first().shared()` and `collect(people.items().shared())` make a `.share` of what is only borrowed, also `people.items().map(fn(p) => (p.share, 1))`.
   A `ref` of a record is never the record itself, even if it is always copied. So `f(p).share` is needed for one of your own if `f` gives a `ref[x] Person`
+- `price.toFixed(2)` has exactly two digits after the point, `month.toDigits(2)` at least two, as in `07`, and `name.padEnd(20)` and `count.toString().padStart(9)` make columns
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
 - Implement `ToString` to print a type, `Equal` for `==`, and `Order` for `<` and `sort`. For types with fields, `def ToString & T` is enough. A key of a `Map` needs
   `Equal` and `Hash`, which can use the hash of a tuple: `(p.x, p.y).hash()`
@@ -738,7 +748,7 @@ Other parts have to be imported, so that programs without them do not need to ch
   `pool.get(id)` is an `Option`, `let x = pool.mut.at(id)` can change it, `remove(id)`, `keepReachable(roots, links)`, `merge(other.give)`, and `for (id, x) in pool`. No two ids are the same, so one
   whose value is gone, or of another pool, gives `None`. `pool.share` is a snapshot. For values in a `Mutex`, `Weak.of(mutex)` does not keep it, and
   `weak.get()` is an `Option[Mutex[T]]`. Two values that have each other through a `Mutex` are never released otherwise
-- `from std.regex import regex`: `regex("(?<year>\\d{4})")?` has `find(text)`, `findAll(text)`, `fits(text)` for a whole text, `isIn`, `replaceAll` and `split`. A match
+- `from std.regex import regex`: `regex(r"(?<year>\d{4})")?` has `find(text)`, `findAll(text)`, `fits(text)` for a whole text, `isIn`, `replaceAll` and `split`. A match
   has `text()`, `group(1)` and `named("year")`. The time is always in proportion to the text, so there are no `\1` and no looking ahead. `quoted(text)`
   is a text as a pattern
 - `from std.net import connect, listen, Udp`: a `Connection` has `readLine()?`, `read()?`, `write(text)?`, `lines()` and `within(seconds(10))`, without which it
@@ -833,6 +843,21 @@ fromUtf8(bytes)?                              # `fromUtf8Lossy(bytes)` has `\u{f
 ```
 
 - A `String` is always valid UTF-8, and a `char` is a Unicode scalar value. Everything that comes from outside is checked
+- `f"{count} files, {price.toFixed(2)} EUR"` has values in it: any expression whose type has `ToString`, also with texts in it, as in `f"{ages["Ada"]}"`. `{{` and `}}` are braces. An `if` needs
+  parentheses, as in `f"{n} file{(if n == 1: "" else: "s")}"`, since the first `:` outside of brackets starts a format. Without the `f`, braces mean nothing. It cannot be a pattern, or the name of a test
+- `f"{name:<20}{count:>9}"` makes columns, with the value on the left or right. `{price:.2}` has two digits after the point, for an `f64` or `f32`, and `{month:02}` at least two digits, for a whole number. `{price:>8.2}` is both. These are all formats,
+  and short for `padEnd`, `padStart`, `toFixed` and `toDigits`, which are for a width that is computed: `f"{cell.padEnd(width)}"`. A `-` is no digit, so `{-7:02}` is `-07`
+- With an `r` in front, a text has no escapes, as in `regex(r"\d+\.\d+")`. `rf"\d{{{n}}}"` has values too. There is no `fr`
+- `"""` is for several lines. The text starts in the next line, and how far the last `"""` is indented is left out of all lines, as in Swift. So there is no line break at the end, unless there is an empty line. In a
+  single line, `r"""a"b"""` can have a `"`. `r`, `f` and `rf` work the same, but each value in braces ends in its line
+
+```python
+def page(title: String) -> String = f"""
+    <h1>{title}</h1>
+      <p>This is indented by two spaces.</p>
+    """
+```
+
 - Positions are bytes, and `find` gives them, so they need no search. They must be at the boundary of a character
 - `chars()` is a cursor and not a list: `peek`, `offset`, `rest` and `nextBack` make small scanners easy. `toVec()` makes a list. It moves,
   since a function that got a copy would not move yours forward. `chars.share` looks ahead
@@ -1226,8 +1251,13 @@ Rules that are easy to miss:
 - In `{name}`, a field and a variable have the same place. Renaming finds such places with `short_fields` in `lsp.rs`, and writes `{title = name}`
 - `if let` becomes a `match` in the typed tree. With several conditions, it is an `ExprKind::Otherwise` with those in each other, and a `Leave` wherever one fails, so
   that there is only one `else`. A `while let` is a `while true:` in an `Otherwise`. `let ... else` is a `Destructure`
+- A `match` with conditions becomes several in `with_conditions`, each in the `else` of the one before (`ExprKind::Otherwise`). So the value is looked at several times: `again` puts what is new, and every computed index, into a variable, whose name is `MATCHED`. An arm
+  with a condition has its variables twice, first to read them for the condition, and then to take them as the arm needs it. The arms after it rely on the value being the same, which `arm_conditions` makes sure of
+- `Pattern::Or` never has variables. So only `lower.rs` and `patterns.rs` do something with it. An arm such as `A(x) | B(x)` is checked once for each pattern (`Round::Joined`, from `spread_out`), like one for each variant, and `Steps` does the same for `if let` and `while let`.
+  For editors, all of these variables are the first one (`same_names`)
 - Only a loop with a `break` is an `ExprKind::Loop`, and only one with a `continue` has a `Round` around its body. All that leaves something early has to end the variables on
   the way: `Builder::end_since` in `borrows.rs`, and `Lowering::jump`, which also keeps a `Cleanup` until there
+- `f"{a} b"` calls `shownText` of the prelude for each value, and puts the results together with `+`, or with `joined` if there are more than three parts, whichever is faster. A format calls the methods of the library, also if the type has one with the same name (`with_digits` and `formatted`). After `body.rs`, nothing knows about such texts
 - `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression
 - While a body is checked, functions without a name capture whole variables. `captures.rs` then splits them into fields
 - `Infer::seen_from` is for the code of a module: `facts` leaves out private fields of types of other modules. Every
@@ -1417,6 +1447,8 @@ Rules that are easy to miss:
 - A recursion that is too deep ends with a message and code 101. `on_signal` in `posix.c` does that, and `probe-stack` makes
   functions touch every page of the stack that they use, so that none can skip the protected page after it
 - Constants that are `lazy` are computed when first used. Each has a state of its own (`end_enter_constant`), so that a thread can compute one while others compute or wait for another
+- A C library can call `setlocale`, and then `snprintf` and `strtod` use a comma in many countries. `use_point` and `end_tryToFloat` in `runtime.c` make up for that, so everything else that
+  writes or reads numbers with a point in C has to use them. `tests/run/decimal_point` only tests something where such a country is installed
 - After the bytes of a `String` is a zero, for C. Functions of the runtime that make one shorter have to write it again
 - A `Foreign` in the runtime is a handle of C. Its lock is that of the whole that it is a part of. Several are always locked in the same order.
   The same thread can take it again, since C can call the program, which calls C. Waiting for one counts as waiting, so deadlocks are found

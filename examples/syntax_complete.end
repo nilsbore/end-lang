@@ -62,7 +62,7 @@ def trait Comparable for T: type = {
 open Printable & Person
 
 def toString(p: Person) -> String =
-    "Person(name=" + p.name + ", age=" + p.age.toString() + ")"
+    f"Person(name={p.name}, age={p.age})"
 
 close Printable & Person
 
@@ -228,7 +228,7 @@ def example3() -> i64 =
 
 # Method syntax is sugar for open/close blocks
 def Person.getDisplayName(self: Person) -> String =
-    self.name + " (" + self.age.toString() + " years old)"
+    f"{self.name} ({self.age} years old)"
 
 # Equivalent to:
 # open Person
@@ -272,7 +272,7 @@ def type RichEntity = Person & Employee & Printable & Comparable
 # Functions can work with complex intersection requirements
 def processRichEntity(entity: Person & Printable) -> String =
     # entity has both Person properties AND Printable behavior
-    "Processing: " + entity.toString() + " at " + entity.address
+    f"Processing: {entity.toString()} at {entity.address}"
 
 # ============================================================================
 # BINARY OPERATIONS AND TYPE INFERENCE
@@ -317,7 +317,7 @@ def makeAddress(city: String, code: i32) -> {city: String, code: i32} = {city, c
 # In a pattern, it takes a value apart. Other fields do not matter
 def describeAddress(address: {city: String, code: i32}) -> String = match address:
     | {code = 0} => "nowhere"
-    | {city = name, code} => name + " " + code.toString()
+    | {city = name, code} => f"{name} {code}"
 
 def cityOf(address: T) -> String for T: {city: String} =
     let {city} = address
