@@ -610,7 +610,7 @@ impl<'a> Checker<'a> {
 
     /// Whether the value of a variable belongs to somebody else, who does not want it to change. That includes functions that are lent, which are only called.
     fn only_reads(&self, id: LocalId) -> bool {
-        self.function.locals[id].kind == Kind::Borrowed || self.function.locals[id].is_lent
+        self.function.locals[id].kind == Kind::Borrowed || self.function.locals[id].kind == Kind::Pointer && self.function.locals[id].is_lent
     }
 
     /// The type of a place that can be changed. Nobody else may see what is on the way there.
@@ -716,11 +716,15 @@ impl<'a> Checker<'a> {
         match op {
             Op::Assign(target, value) => {
                 let mut loans = Vec::new();
+                let local = &self.function.locals[*target];
+                if local.is_lent && !matches!(value, Value::Closure(..)) {
+                    return Err(format!("variable {} is only for a function that is made there", target));
+                }
                 self.value(*target, value, &mut loans)?;
                 if is_owner(self.types, self.function, *target) && self.state.live.has(*target) {
                     return Err(format!("nobody releases the old value of variable {}", target));
                 }
-                if (self.function.is_given(*target) || self.function.locals[*target].is_lent) && self.function.locals[*target].kind != Kind::Owned {
+                if (self.function.is_given(*target) || local.is_lent) && local.kind != Kind::Owned {
                     return Err(format!("variable {} belongs to the caller", target));
                 }
                 self.end_loans(*target);
@@ -767,6 +771,10 @@ impl<'a> Checker<'a> {
                 if self.function.locals[*id].kind != Kind::Owned || !self.state.live.has(*id) {
                     return Err(format!("variable {} has nothing to release", id));
                 }
+                // Nobody passes a function in this way.
+                if self.function.locals[*id].is_lent && self.function.is_given(*id) {
+                    return Err(format!("the function in variable {} was not made there", id));
+                }
                 self.gone(*id);
             }
         }
@@ -807,6 +815,9 @@ impl<'a> Checker<'a> {
                 let ty = self.read(&Place::local(*id))?;
                 if self.function.locals[*id].kind != Kind::Owned {
                     return Err(format!("variable {} does not own its value", id));
+                }
+                if self.function.locals[*id].is_lent {
+                    return Err(format!("the function in variable {} cannot leave it", id));
                 }
                 self.touch(&Place::local(*id), Use::Write)?;
                 loans.extend(self.state.loans.get(id).into_iter().flatten().cloned());
@@ -998,6 +1009,10 @@ impl<'a> Checker<'a> {
                 self.apart(&changed, &read)?;
                 let captured = args.iter().filter_map(|arg| if let Arg::Mut(place) | Arg::Lend(place) = arg { Some(place.clone()) } else { None });
                 loans.extend(captured.map(|place| Loan { kind: LoanKind::Captured, place }));
+                // It is in its variable, and not on the heap. So nobody may have a copy of it, as if it changed something that nobody here knows.
+                if self.function.locals[target].is_lent {
+                    loans.push(Loan { kind: LoanKind::Captured, place: Place::local(OUTSIDE) });
+                }
             }
             Value::Borrow(_) | Value::Address(_) | Value::Call(..) => return Err(format!("variable {} cannot have such a value", target)),
         }

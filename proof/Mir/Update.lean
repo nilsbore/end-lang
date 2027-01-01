@@ -53,6 +53,8 @@ theorem settle_sound (h : Inv c extra m s) : (∀ e, m.settle = .error e → e �
 theorem release_sound (h : Inv c extra m s) {id : Nat} (n : Nat → Int) (hc : Mir.op c s (.release id) = .ok s') :
     (∀ e, m.op c n (.release id) = .error e → e ≠ .memory) ∧ ∀ m', m.op c n (.release id) = .ok m' → Inv c extra m' s' := by
   obtain ⟨hn, h₁⟩ := ok_if hc
+  obtain ⟨_, _, h₁⟩ := ok_bind h₁
+  obtain ⟨_, _, h₁⟩ := ok_bind h₁
   cases ok_pure h₁
   simp only [Bool.or_eq_true, decide_eq_true_eq, Bool.not_eq_true', not_or, ne_eq, Classical.not_not, Bool.not_eq_false, List.contains_iff_mem] at hn
   obtain ⟨v, hv⟩ := h.some_ id hn.2

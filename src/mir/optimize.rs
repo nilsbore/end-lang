@@ -28,6 +28,96 @@ pub fn simplify(types: &Types, function: &mut Function) -> Checked<()> {
     Ok(())
 }
 
+/// Find the variables with functions that are made there, and then only lent, as in `list.any(fn(x) => x == y)`. These functions need no place on the heap.
+/// That goes by what others do with it, and they say in their signature if they can keep a function. This has to run before `annotate`.
+pub fn lend(types: &Types, function: &mut Function) {
+    let is_function = |function: &Function, id: LocalId| {
+        let local = &function.locals[id];
+        local.kind == Kind::Owned && !local.is_lent && matches!(types.shape(local.ty), Shape::Func(_)) && !function.is_given(id) && id != function.result
+    };
+    let is_closure = |statement: &Statement| matches!(&statement.op, Op::Assign(_, Value::Closure(_, _, args)) if !args.is_empty());
+    if !function.blocks.iter().any(|block| block.statements.iter().any(is_closure)) {
+        return;
+    }
+    make_in_place(function, &is_closure);
+
+    // What is known about a variable, until something else is done with it.
+    let mut fits: Vec<bool> = (0..function.locals.len()).map(|id| is_function(function, id)).collect();
+    let (mut is_made, mut always_changes, mut is_captured) = (vec![false; fits.len()], vec![true; fits.len()], vec![false; fits.len()]);
+    for block in &function.blocks {
+        for statement in &block.statements {
+            let mut times = Vec::new();
+            uses(&statement.op, &mut |id| if fits[id] { times.push(id) });
+            if let Op::Assign(id, value) = &statement.op {
+                match value {
+                    Value::Closure(_, _, args) if !args.is_empty() => {
+                        is_made[*id] = true;
+                        always_changes[*id] &= args.iter().any(|arg| matches!(arg, Arg::Mut(_) | Arg::Lend(_)));
+                    }
+                    _ => fits[*id] = false,
+                }
+            }
+            let (args, captures) = match &statement.op {
+                Op::Assign(_, Value::Call(_, _, args)) => (&args[..], false),
+                Op::Assign(_, Value::Closure(_, _, args)) => (&args[..], true),
+                _ => (&[][..], false),
+            };
+            for id in &times {
+                // Nobody gets the same one twice.
+                let lent = args.iter().filter(|arg| matches!(arg, Arg::Lend(place) if place.local == *id && place.path.is_empty())).count();
+                fits[*id] &= lent == 1 && times.iter().filter(|other| *other == id).count() == 1;
+                is_captured[*id] |= captures;
+            }
+        }
+        end_uses(&block.end, &mut |id| fits[id] = false);
+    }
+    for (id, local) in function.locals.iter_mut().enumerate() {
+        // While another function has one that changes something, nobody else uses it. For others, that is not so.
+        local.is_lent |= fits[id] && is_made[id] && (always_changes[id] || !is_captured[id]);
+    }
+}
+
+/// A function that is made and then moved to a variable is made there.
+fn make_in_place(function: &mut Function, is_closure: &dyn Fn(&Statement) -> bool) {
+    let mut mentioned = vec![0; function.locals.len()];
+    let count = |op: &Op, each: &mut dyn FnMut(LocalId)| {
+        uses(op, each);
+        if let Op::Assign(id, _) | Op::Release(id) = op {
+            each(*id);
+        }
+    };
+    for block in &function.blocks {
+        block.statements.iter().for_each(|statement| count(&statement.op, &mut |id| mentioned[id] += 1));
+        end_uses(&block.end, &mut |id| mentioned[id] += 1);
+    }
+    for block in &mut function.blocks {
+        let mut at = 0;
+        while at < block.statements.len() {
+            let statement = &block.statements[at];
+            let (made, is_new) = match &statement.op {
+                // Only where it is made, and where it leaves.
+                Op::Assign(id, _) if is_closure(statement) => (*id, mentioned[*id] == 2 && *id != function.result),
+                _ => (0, false),
+            };
+            at += 1;
+            if !is_new {
+                continue;
+            }
+            let moved = block.statements[at..].iter().position(|later| matches!(&later.op, Op::Assign(_, Value::Use(Operand::Move(id))) if *id == made));
+            let Some(moved) = moved.map(|moved| at + moved) else { continue };
+            let Op::Assign(to, _) = block.statements[moved].op else { unreachable!("it was found above") };
+            let mut is_between = false;
+            block.statements[at - 1..moved].iter().for_each(|other| count(&other.op, &mut |id| is_between |= id == to));
+            if !is_between {
+                block.statements.remove(moved);
+                if let Op::Assign(id, _) = &mut block.statements[at - 1].op {
+                    *id = to;
+                }
+            }
+        }
+    }
+}
+
 /// The variables that a place mentions.
 pub fn in_place(place: &Place, each: &mut dyn FnMut(LocalId)) {
     each(place.local);

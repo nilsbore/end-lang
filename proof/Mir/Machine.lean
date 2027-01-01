@@ -448,8 +448,8 @@ def value (m : Mem) (n : Nat → Int) (id : Nat) : Value → Run (Mem × V)
   -- The function, and then everything that it has captured.
   | .closure symbol args => do
     let (m, vs) ← m.pass c n true args
-    -- One that changes something cannot be copied, so nobody counts its owners.
-    if args.all (·.isOwn) then pure (let (m, a) := m.alloc (.cons (.code symbol) (.ofList vs)); (m, .ref a))
+    -- One that changes something cannot be copied, and neither can one that is made to be lent. So nobody counts their owners.
+    if args.all (·.isOwn) && !(c.var id).isLent then pure (let (m, a) := m.alloc (.cons (.code symbol) (.ofList vs)); (m, .ref a))
     else pure (m, .cons (.code symbol) (.ofList vs))
   | .length place => do let _ ← m.read c place; pure (m, .num (n 0))
   | .boxed v => do
