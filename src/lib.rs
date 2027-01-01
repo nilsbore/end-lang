@@ -12,6 +12,7 @@ mod codegen;
 mod diagnostics;
 mod doc;
 mod format;
+mod generator;
 mod graph;
 mod hints;
 mod ir;
@@ -357,11 +358,6 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
         std::mem::forget((checked, sources));
         std::mem::forget(programs);
         return if mistakes.is_empty() { Ok(ExitCode::SUCCESS) } else { Err(mistakes.into()) };
-    }
-
-    let generators = checked.generators();
-    if !generators.is_empty() {
-        return Err(generators.into());
     }
 
     let tests: Vec<FuncId> = match options.action {

@@ -271,6 +271,8 @@ struct Maker {
     count: usize,
     /// How many loops there are around the next statement.
     loops: usize,
+    /// Trees that the function gets, with their code. Only for a generator.
+    params: Vec<(String, String, Value)>,
 }
 
 impl Maker {
@@ -1139,7 +1141,7 @@ impl Maker {
 
     /// The statements of a function. It uses two kinds of values more than others, so that they meet.
     fn case(&mut self) -> Vec<Statement> {
-        self.names = Names::default();
+        self.names = Names { values: self.params.iter().map(|(name, _, _)| (name.clone(), T)).collect(), ..Names::default() };
         let first = self.random.pick(&KINDS);
         let kinds = [first, self.random.pick(&KINDS.iter().copied().filter(|kind| *kind != first).collect::<Vec<_>>())];
         let mut made = Vec::new();
@@ -1332,29 +1334,70 @@ struct Program {
     size: usize,
 }
 
+/// Every other function gives with `yield` what the others print.
+fn is_generator(index: usize) -> bool {
+    index % 2 == 1
+}
+
+fn yielding(line: &str) -> String {
+    let code = line.trim_start();
+    match code.strip_prefix("print(").and_then(|rest| rest.strip_suffix(')')) {
+        Some(value) => format!("{}yield ({}).toString()", &line[..line.len() - code.len()], value),
+        None => line.to_string(),
+    }
+}
+
 fn make(seed: u64, path: &Path) -> Result<Program, String> {
-    let mut maker = Maker { random: Random(seed), names: Names::default(), count: 0, loops: 0 };
-    let cases: Vec<_> = (0..CASES).map(|_| maker.case()).collect();
+    let mut maker = Maker { random: Random(seed), names: Names::default(), count: 0, loops: 0, params: Vec::new() };
+    let cases: Vec<(Vec<Statement>, _)> = (0..CASES).map(|index| {
+        let names = if is_generator(index) { vec!["lent", "own"] } else { Vec::new() };
+        maker.params = names.into_iter().map(|name| {
+            let (text, value) = maker.literal(T, 0);
+            (format!("{}{}", name, index), text, value)
+        }).collect();
+        (maker.case(), std::mem::take(&mut maker.params))
+    }).collect();
     let mut rejected = HashSet::new();
     loop {
         let mut lines: Vec<_> = LIBRARY.lines().map(|line| (line.to_string(), 0)).collect();
-        for (index, case) in cases.iter().enumerate() {
-            lines.push((format!("def case{}() -> () =", index), 0));
+        for (index, (case, params)) in cases.iter().enumerate() {
+            let head = match &params[..] {
+                [(lent, ..), (own, ..)] => format!("def case{}({}: Tree, {}: given Tree) -> Iterate[String] =", index, lent, own),
+                _ => format!("def case{}() -> () =", index),
+            };
+            let first = lines.len();
+            lines.push((head, 0));
             lines.push((format!("    print(\"case {}\")", index), 0));
             write(case, 1, &rejected, &mut lines);
+            if is_generator(index) {
+                lines[first..].iter_mut().for_each(|(line, _)| *line = yielding(line));
+            }
         }
         lines.push(("def main() -> () =".to_string(), 0));
-        lines.extend((0..CASES).map(|index| (format!("    case{}()", index), 0)));
+        for (index, (_, params)) in cases.iter().enumerate() {
+            let [(lent, lent_code, _), (own, own_code, _)] = &params[..] else {
+                lines.push((format!("    case{}()", index), 0));
+                continue;
+            };
+            lines.extend([(format!("    let {} = {}", lent, lent_code), 0), (format!("    let {} = {}", own, own_code), 0)]);
+            let call = format!("case{}({}, {}.share)", index, lent, own);
+            lines.push((if index % 4 == 1 { format!("    for line in {}: print(line)", call) } else { format!("    printAhead({})", call) }, 0));
+            lines.push((format!("    print(sumT({}) + sumT({}))", lent, own), 0));
+        }
         let source: String = lines.iter().map(|(line, _)| format!("{}\n", line)).collect();
         fs::write(path, &source).unwrap();
 
         let output = compiler().args(["check", "--error-format=short"]).arg(path).output().unwrap();
         if output.status.success() {
             let mut world = World::default();
-            for (index, case) in cases.iter().enumerate() {
+            for (index, (case, params)) in cases.iter().enumerate() {
                 world.printed.push(format!("case {}", index));
                 world.slots.clear();
+                params.iter().for_each(|(name, _, value)| world.set(name, value.clone()));
                 run(case, &rejected, &mut world);
+                if !params.is_empty() {
+                    world.print(params.iter().map(|(_, _, value)| value.sum()).sum());
+                }
             }
             let size = lines.iter().filter(|(_, id)| *id != 0).count();
             return Ok(Program { source, expected: world.printed, size });

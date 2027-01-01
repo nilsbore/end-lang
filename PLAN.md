@@ -1680,10 +1680,13 @@ sums(list).filter(fn(x) => x > 2).take(3)
 - Values that borrow from the generator's own variables, or a `given` parameter. That is the rule for results, and what `next` of `Iterate` promises
 - A generator that contains itself. The one inside goes on the heap: `let inner: dyn Iterate[i32] = walk(kid).dyn`
 
-**How it is compiled** (not done)
+**How it is compiled**
 
 - A pass over the graph of `ir.rs` cuts the function at each `yield` into an ordinary `next(self: mut State)`. So the last form, its checker, the proof, the interpreter and `emit.rs` stay as they are
-- The state is a value on the stack, like a record: a number for where to go on, and a slot for each variable that is still needed after some `yield`. A slot is an `Option` if there is a time when it has no value
+- The state is a value on the stack, a tuple: a number for where to go on, and a slot for each variable that is still needed after some `yield`. A slot is an `Option`, as the caller can release the state at any time. Only numbers, `bool` and `char` always have some value
+- The checker of the last form forgets the case of an `Option` when somebody changes it, or the function returns. So `next` looks at it again after that, which LLVM leaves out where it is clear. In return, there is no new rule, and nothing to prove again
+- What is only borrowed becomes another owner if it has to stay until after a `yield`. Nothing changes it in the meantime, so nobody can tell
+- Nothing can be moved out of a slot without leaving a hole. So a value that is given away has two owners for a moment
 - **Variables stay in the state while `next` runs,** and are not moved out and back. Measured with states written by hand, with `--release`:
 
 | | State machine | For comparison |
@@ -1693,16 +1696,18 @@ sums(list).filter(fn(x) => x > 2).take(3)
 | the same, where they are, with an `Option` for each | 108 ms | |
 | the same, without an `Option` | 81 ms | |
 
+What the compiler makes is as fast: 306 ms for the numbers, and 85 ms for the lists
+
 - A `.share` of a record or `Array` in the state copies its bytes, as everywhere. So does borrowing one as a parameter
 - If a generator is released early, it releases what is in its slots, the last variable first, because of a `Cleanup`
 - Later: variables that are never needed at the same time could have the same place
 
 **They do not replace `Collection`.** That can go back to an element and change it. A tree with 350,000 nodes, in ms: a function that calls itself 2, an iterator with a stack of its own 4, `Collection` with paths 20, and a generator that calls itself through `dyn` 30, as it has one
-allocation for each node, and each value goes up through all levels. With a stack in a variable, a generator should be as fast as the iterator, and needs no type.
+allocation for each node, and each value goes up through all levels. With a list in a variable, a generator is as fast as the iterator, and needs no type.
 
-- [x] 1. Syntax, types, borrowing, and everything that is refused. `check` knows generators, and `build` says that they cannot be compiled yet
-- [ ] 2. Compile them. Tests with valgrind, and random programs that compare a generator with the same loop that fills a `Vec`. `Program::known` has to give the state as the type, which `endless_results` only knows roughly: it looks at all variables, and not only at those that are kept.
-  Until then, a constant that needs a generator has no value, which `check` does not say, or calls a size that depends on itself
+- [x] 1. Syntax, types, borrowing, and everything that is refused
+- [x] 2. Compile them. `tests/run/generators.end` and `generator_owners.end` have most of what there is, and every other function of the random programs is one now. The checker in Lean accepts them too
+- [ ] `endless_results` looks at all variables of a generator, and not only at those that are kept. So `let inner = walk(kid)` is an error, also if only `inner.give.dyn` is there after the next `yield`
 - [ ] 3. Write some of the library with them, such as `walk` of `std.files`, and see if it gets nicer. Most of these give a `Result` around the iterator, so that needs hidden types inside of others first
 - Later, if somebody needs it: methods of a trait that give an `Iterate`, such as `taken` of `CollectionGive`, where each implementation has a type of its own. Then a loop over a tree could be a generator too. Also all values of another generator without going through each level, as C++ has it
 

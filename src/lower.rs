@@ -7,6 +7,7 @@ use crate::checker::permissions::{copyable, declared, is_mut, passing, value_pas
 use crate::checker::typed::{self, Expr, ExprKind, Holding, Pattern};
 use crate::checker::types::*;
 use crate::diagnostics::Span;
+use crate::generator;
 use crate::ir::*;
 use crate::release::release;
 use std::collections::HashMap;
@@ -19,6 +20,13 @@ pub fn lower(env: &Env, func: Option<&FuncDef>, result: &Ty, body: &typed::Body)
         Passing::Mut => LocalKind::Pointer,
     };
     let params = func.iter().flat_map(|func| func.params.iter().map(kind));
+    if let Some(item) = &body.yields {
+        let params: Vec<LocalKind> = params.collect();
+        let option = Ty::Named(env.prelude_type("Option").expect("the prelude has it"), vec![item.clone()]);
+        // It has all of its arguments itself.
+        let next = lower_body(env, vec![LocalKind::Owned; params.len()], Vec::new(), false, &option, body);
+        return generator::split(env, next, &params, result);
+    }
     let gives_mut = func.map_or(false, |func| is_mut(&func.result_permission));
     lower_body(env, params.collect(), Vec::new(), gives_mut, result, body)
 }
@@ -62,6 +70,7 @@ fn lower_body(
         variables: &body.locals,
         gives: &body.gives,
         gives_mut,
+        is_generator: body.yields.is_some(),
         locals,
         renamed: HashMap::new(),
         blocks: vec![Block::default()],
@@ -77,8 +86,12 @@ fn lower_body(
     if !builtin {
         lowering.own_changed_params(&body.value);
         (0..params.len()).for_each(|id| lowering.keep(id));
-        lowering.store(&body.value, Place::local(RESULT));
+        match &body.yields {
+            None => lowering.store(&body.value, Place::local(RESULT)),
+            Some(_) => lowering.effect(&body.value),
+        }
         lowering.end_kept(0);
+        lowering.done(&body.value.span);
         lowering.end(End::Return);
     }
     let Lowering { mut locals, blocks, closures, .. } = lowering;
@@ -97,8 +110,10 @@ fn lower_body(
         }
     }
     let params = params.len();
-    let mut function = Function { locals, params, blocks, builtin, captures, closures };
-    release(&mut function);
+    let mut function = Function { locals, params, blocks, builtin, captures, closures, generator: None };
+    if body.yields.is_none() {
+        release(&mut function);
+    }
     function
 }
 
@@ -132,6 +147,8 @@ struct Lowering<'a> {
     gives: &'a typed::Gives,
     /// The function gives a pointer.
     gives_mut: bool,
+    /// The function gives values with `yield`, and nothing at its end.
+    is_generator: bool,
     locals: Vec<LocalDef>,
     /// Borrowed parameters that are assigned to, and the variables that replace them.
     renamed: HashMap<LocalId, LocalId>,
@@ -394,6 +411,13 @@ impl<'a> Lowering<'a> {
         self.end_kept(outside);
         self.kept = kept;
         self.end(End::Goto(to));
+    }
+
+    /// A generator has nothing more to give.
+    fn done(&mut self, span: &Span) {
+        if self.is_generator {
+            self.assign(Place::local(self.result), Value::Variant(0, Vec::new()), span);
+        }
     }
 
     /// Evaluate an expression and ignore its value.
@@ -688,7 +712,12 @@ impl<'a> Lowering<'a> {
                 }
                 self.assign(variable, Value::Use(Operand::Place(new, Mode::Copy)), span);
             }
-            ExprKind::Yield(_) => unreachable!("nobody asks for the code of a generator yet"),
+            ExprKind::Yield(value) => {
+                let value = self.operand(value, Mode::Copy, &[]);
+                self.assign(Place::local(self.result), Value::Variant(1, vec![value]), span);
+                let next = self.new_block();
+                self.end_then(End::Yield(next), next);
+            }
             ExprKind::Return(value) => {
                 if let Some(value) = value {
                     self.store(value, Place::local(self.result));
@@ -696,6 +725,7 @@ impl<'a> Lowering<'a> {
                 let kept = self.kept.clone();
                 self.end_kept(0);
                 self.kept = kept;
+                self.done(span);
                 self.end(End::Return);
             }
             ExprKind::If(condition, then, otherwise) => {

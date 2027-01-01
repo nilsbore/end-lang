@@ -1,9 +1,0 @@
-# error: 2: functions with a `yield` can be checked, but not compiled yet
-def count(n: i32) -> Iterate[i32] =
-    let i = 0
-    while i < n:
-        yield i
-        i += 1
-
-def main() -> () =
-    for x in count(3): print(x)

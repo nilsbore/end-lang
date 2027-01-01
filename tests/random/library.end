@@ -185,3 +185,13 @@ def behindEither(t: given Tree, kept: mut Vec[Tree]) -> Tree =
     let _ = cap(old.total() + now.total())
     kept.mut.push(old.give.back())
     now.give.back()
+# Another owner of a generator goes on by itself, and nobody sees what it changes.
+def printAhead(it: given Iterate[String]) -> () =
+    let count = 0
+    while let Some(line) = it.mut.next():
+        print(line)
+        count += 1
+        if count % 3 == 1:
+            let other = it.share
+            let _ = other.mut.next()
+            let _ = other.mut.next()

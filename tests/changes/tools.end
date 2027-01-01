@@ -40,6 +40,15 @@ export def wrapped(n: i32) -> Show =
     let inside = (inside, spare(3))
     inside
 
+# The type of these has all variables that are needed after a `yield`.
+export def steps(n: i32) -> Iterate[i32] =
+    let by = spare(3)
+    for i in range(0, n): yield i * by
+    yield by
+export def again(x: T) -> Iterate[T] for T: type =
+    let count = spare(3)
+    for i in range(0, count): yield x.share
+
 def spare(n: i32) -> i32 = n - 1
 
 export def twice(f: (T) -> T, x: T) -> T for T: type = f(f(x))

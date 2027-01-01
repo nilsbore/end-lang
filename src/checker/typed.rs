@@ -60,14 +60,6 @@ impl Checked<'_> {
         assert!(errors.is_empty(), "this was right before: {:?}", errors);
         Cow::Owned(body)
     }
-
-    /// An error for each function with a `yield`, since there is no code for them yet. Files do not include the library.
-    pub fn generators(&self) -> Vec<(usize, Diagnostic)> {
-        let bodies = self.modules.iter().enumerate().flat_map(|(module, checked)| checked.funcs.iter().enumerate().map(move |(index, body)| (FuncId { module, index }, body)));
-        let found = bodies.filter(|(_, body)| body.yields.is_some());
-        let message = "functions with a `yield` can be checked, but not compiled yet";
-        found.map(|(id, _)| (id.module - 1, Diagnostic::new(message, self.env.func(id).span.clone()))).collect()
-    }
 }
 
 /// Bodies are in the order of their definitions in the interface.

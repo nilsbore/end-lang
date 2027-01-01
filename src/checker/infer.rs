@@ -780,7 +780,8 @@ impl<'a> Infer<'a> {
 
     /// What is known about the result of a function that is only `-> Show`.
     pub fn hidden_bound(&self, id: FuncId, args: &[Ty]) -> Bound {
-        self.env.func(id).hides.as_ref().map(|bound| bound.subst(args)).unwrap_or_default()
+        let bound = self.env.func(id).hides.as_ref().map(|bound| bound.subst(args)).unwrap_or_default();
+        if self.erased { bound.erased() } else { bound }
     }
 
     /// Parameters are borrowed anyway. So an `(A) -> B` can be called with a `ref A`, which is the same when a program runs.
