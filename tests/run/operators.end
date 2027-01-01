@@ -1,0 +1,49 @@
+# Operators are traits, also for numbers in generic code
+# exit: 101
+
+def type Vec2 = {x: f64, y: f64}
+def ToString & Vec2
+def (Add & Vec2).add(self: Vec2, other: Vec2) -> Vec2 = {x = self.x + other.x, y = self.y + other.y}
+def (Subtract & Vec2).subtract(self: Vec2, other: Vec2) -> Vec2 = {x = self.x - other.x, y = self.y - other.y}
+def (Multiply[f64] & Vec2).multiply(self: Vec2, by: f64) -> Vec2 = {x = self.x * by, y = self.y * by}
+def (Multiply[Vec2, f64] & Vec2).multiply(self: Vec2, other: Vec2) -> f64 = self.x * other.x + self.y * other.y
+# A type of this module is enough for a built-in one
+def (Multiply[Vec2, Vec2] & f64).multiply(self: f64, other: Vec2) -> Vec2 = other * self
+
+# Values that move
+def type Bag without copy = {items: Vec[String]}
+def (Add & Bag).add(self: Bag, other: Bag) -> Bag =
+    let items = self.items.share
+    items.mut.extend(other.items)
+    {items}
+def (Divide[i32, Vec[Bag]] & Bag).divide(self: Bag, size: i32) -> Vec[Bag] =
+    collect(range(0, (self.items.len() + size - 1) / size)).map(fn(i) => Bag(items = self.items.slice(i * size, min((i + 1) * size, self.items.len()))))
+def (Remainder & Bag).remainder(self: Bag, other: Bag) -> Bag = {items = self.items.filter(fn(item) => not other.items.contains(item))}
+
+def sum(all: Vec[T], zero: T) -> T for T: Add =
+    let result = zero.share
+    for x in all: result = result + x
+    result
+def polynomial(x: T, a: T, b: T) -> T for T: Add & Subtract & Multiply = x * x * a - x * b + x
+def split(a: T, b: T) -> (T, T) for T: Divide & Remainder = (a / b, a % b)
+def same(a: T, b: T) -> (bool, bool) for T: Equal = (a == b, a != b)
+def scaled(all: Vec[T], by: S) -> Vec[R] for T: Multiply[S, R], S: type, R: type = all.map(fn(x) => x * by)
+def after(start: T, all: Vec[S]) -> T for T: Add[S], S: type = all.fold(start.share, fn(at, x) => at + x)
+
+def main() -> () =
+    let (a, b) = (Vec2(x = 1.0, y = 2.0), Vec2(x = 3.0, y = 5.0))
+    print(a + b, b - a, a * 2.0, a * b, 2.0 * a, 2 * a, a * 3)
+    let all = Bag(items = ["a", "b"]) + {items = ["c"]}
+    print(all.items, (all / 2).map(fn(bag) => bag.items.len()), (all % Bag(items = ["b"])).items)
+    print(sum([1, 2, 3], 0), sum([1.5, 2.0], 0.0), sum(["a", "b"], "-"), sum([a, b], a), sum([all.share], {items = ["x"]}).items)
+    print(sum([u8(200), 55], 0), sum([seconds(1), minutes(1)], seconds(0)))
+    print(polynomial(3, 2, 4), polynomial(0.5, 2.0, 4.0), polynomial(i64(-3), 2, 4))
+    print(split(17, 5), split(-17, 5), split(u64(0xffff_ffff_ffff_ffff), 10), split(7.5, 2.0))
+    print(same(1, 1), same("a", "b"), same('c', 'c'), same(0.0 / 0.0, 0.0 / 0.0), same(true, false))
+    print(scaled([a, b], 2.0), scaled([a, b], a), scaled([1, 2], 3))
+    print(path("a") / "b" / "c", after(seconds(1), [seconds(2), seconds(3)]), (seconds(3) - seconds(1)) * 2 / 4)
+    let first: Array[i32, 2] = [1, 2]
+    let second: Array[i32, 1] = [3]
+    print((first + second).toVec(), 1.add(2), "a".add("b"), const sum([1, 2], 3), const polynomial(3, 2, 4))
+    # Also stops the program in generic code
+    print(sum([u8(200), 56], 0))

@@ -211,7 +211,7 @@ Error: `==` cannot be applied to `Person` and `Person`
     │           ──────────────────────────────┬──────────────────────────────
     │                                         ╰──────────────────────────────── here
     │
-    │ Help: It calls a method `equals`, which `Person` does not have. Write `def Equal & Person` to compare all parts
+    │ Help: It needs the trait `Equal`, which `Person` does not implement. Write `def Equal & Person` to compare all parts
 ────╯
 
 Error: this function has 2 parameters, but it is called with 1 value

@@ -7,7 +7,8 @@ use super::emit::{passed_on, size, ClosureId, Instance, ModuleWriter, Signature,
 use super::layout::{Kind as LayoutKind, Layout};
 use crate::checker::infer::{Implementation, Infer};
 use crate::checker::permissions::{value_passing, Passing};
-use crate::checker::types::{FuncId, TraitId, TraitRef, Ty};
+use crate::ast::BinaryOp;
+use crate::checker::types::{FuncId, Prim, TraitId, TraitRef, Ty};
 use crate::diagnostics::Span;
 use crate::ir;
 use crate::mir::*;
@@ -761,7 +762,25 @@ impl Builder<'_, '_> {
         Ok((if is_panic { Callee::Panic } else { Callee::Func(symbol, signature.is_placed) }, signature))
     }
 
+    /// What generic code does with an operator, if the type turns out to be a number or the like. That is a single instruction, and no call.
+    fn operator(&mut self, target: LocalId, callee: &ir::Callee, args: &[ir::Argument]) -> Result<bool, String> {
+        let (ir::Callee::Member { trait_, ty, .. }, [ir::Argument::Value(left), ir::Argument::Value(right)]) = (callee, args) else { return Ok(false) };
+        let ty = self.known(ty);
+        let (Ty::Prim(_), Some(op)) = (&ty, self.module.program.env.operator(trait_.id)) else { return Ok(false) };
+        let result = if op == BinaryOp::Eq { Ty::Prim(Prim::Bool) } else { ty.clone() };
+        let found = self.types().get(self.locals[target].ty).ty.clone();
+        if found != result || trait_.args.iter().any(|arg| self.known(arg) != ty) {
+            return Ok(false);
+        }
+        let value = Value::Binary(self.input(left)?, op, self.input(right)?);
+        self.assign(target, value);
+        Ok(true)
+    }
+
     fn call(&mut self, target: LocalId, callee: &ir::Callee, args: &[ir::Argument]) -> Result<(), String> {
+        if self.operator(target, callee, args)? {
+            return Ok(());
+        }
         // A function that is a value is lent to itself, as its first argument.
         let mut passed = Vec::new();
         let (callee, signature) = match callee {

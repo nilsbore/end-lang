@@ -1495,7 +1495,9 @@ fn add_owner(
         }
         return Some(Owner::Type(target));
     };
-    if module != trait_.id.module && home != Some(module) {
+    // `Multiply[Vec2, Vec2] & f64` is for `2.0 * v`, and belongs to `Vec2`.
+    let is_own = |ty: &Ty| matches!(ty, Ty::Named(id, _) if id.module == module);
+    if module != trait_.id.module && home != Some(module) && !trait_.args.iter().any(is_own) {
         return error(resolver, "either the trait or the type must be defined in this module");
     }
     if target.any(&mut |ty| matches!(ty, Ty::Sum(..))) {

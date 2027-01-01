@@ -167,7 +167,7 @@ export def Moment.ofUnix(seconds: i64) -> Moment =
     {seconds, nanoseconds = 0}
 export def Moment.toUnix(self: Moment) -> i64 = self.seconds
 
-export def Moment.add(self: Moment, time: Duration) -> Moment =
+def (Add[Duration] & Moment).add(self: Moment, time: Duration) -> Moment =
     let whole = floor(time.toSeconds())
     let rest = self.nanoseconds + i32(floor((time.toSeconds() - whole) * 1000000000.0 + 0.5))
     let moment = Moment.ofUnix(self.seconds + i64(whole) + i64(rest / 1000000000))
@@ -183,7 +183,7 @@ export def Moment.earlier(self: Moment, time: Duration) -> Moment =
     start
 
 # The time between them, or nothing if `earlier` is the later one.
-export def Moment.subtract(self: Moment, earlier: Moment) -> Duration =
+def (Subtract[Moment, Duration] & Moment).subtract(self: Moment, earlier: Moment) -> Duration =
     if self < earlier: return seconds(0)
     seconds(f64(self.seconds - earlier.seconds) + f64(self.nanoseconds - earlier.nanoseconds) / 1000000000.0)
 

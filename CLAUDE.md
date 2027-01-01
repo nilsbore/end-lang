@@ -326,6 +326,19 @@ def MustUse & Change                               # there is nothing to write
 
 - `def Trait & Type` says that a type has a trait. If that has methods, the type takes those that the trait offers, see below. No type has a trait without being told
 
+### Operators
+
+```python
+def (Add & Vec2).add(self: Vec2, other: Vec2) -> Vec2 = {x = self.x + other.x, y = self.y + other.y}
+def (Multiply[f64] & Vec2).multiply(self: Vec2, by: f64) -> Vec2 = ...            # v * 2.0
+def (Multiply[Vec2, Vec2] & f64).multiply(self: f64, other: Vec2) -> Vec2 = ...   # 2.0 * v
+def (Subtract[Instant, Duration] & Instant).subtract(...) -> Duration = ...       # the other side, and then the result
+def sum(all: Vec[T], zero: T) -> T for T: Add = ...
+```
+
+- The traits are `Add`, `Subtract`, `Multiply`, `Divide` and `Remainder`, and `Equal` and `Order` for comparisons. Only these count: a method that is called `add` does not give a type a `+`
+- Numbers have all of them, and a `String` has `Add`. Two numbers still need the same type
+
 ### What a Trait Offers
 
 ```python
@@ -1046,7 +1059,7 @@ before they appear. The output does not depend on the number of threads.
 ### Rules
 
 - A module sees its own names, its imports, then the prelude. Importing an enum also brings its variants
-- Trait implementations apply everywhere, exported or not. Each must be in the module of the trait or the type
+- Trait implementations apply everywhere, exported or not. Each must be in the module of the trait or the type, or of a type that is an argument of the trait, as in `Multiply[Vec2, Vec2] & f64`
 - Methods without a trait must be in the module of their type, and are private unless exported
 
 ### Important Implementation Details
@@ -1225,8 +1238,8 @@ Rules that are easy to miss:
 - Integer literals can become any number type, also `f64`. Undecided ones become `i32` and `f64`
 - `and`, `or` and `not` are words, and there are no `&&`, `||` and `!`. `not` takes a whole comparison, as in Python (`NOT` in `parser.rs`),
   so `a == not b` needs parentheses. After a dot, they are names, as in `option.or(0)` (`member_name`)
-- `a + b` on types that are not built in calls the method `add`. The others are `subtract`, `multiply`,
-  `divide` and `remainder`. `==` calls `equals`, and `<` calls `compare`
+- `a + b` on types that are not built in calls the method of the trait `Add` of the prelude (`operator_call`), and no other method with that name. Built-in types never get there, but have the traits for generic code, where `operator` in `build.rs`
+  makes the instruction of a call once the type is known. A literal on the left becomes the type that has the operator, as in `2 * v`
 - The parser cannot tell `v[i]` from type arguments. A `QualifiedIdent` with one is an index if it names a variable
 - All elements of a `Vec` count as the same place for borrows, because an index is only known when the program runs
 - `mut (A) -> B` is `Ty::Held(Hold::Mut, Func)`. `Infer::solve` refuses it, so it is never a type argument

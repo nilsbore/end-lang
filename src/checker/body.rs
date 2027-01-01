@@ -3146,34 +3146,32 @@ impl<'a> BodyChecker<'a> {
             let right = Box::new(self.check(right, &bool_));
             return Expr { kind: ExprKind::Binary(left, op, right), ty: bool_, span: span.clone() };
         }
-        let (symbol, method) = match op {
-            BinaryOp::Add => ("+", Some("add")),
-            BinaryOp::Sub => ("-", Some("subtract")),
-            BinaryOp::Mul => ("*", Some("multiply")),
-            BinaryOp::Div => ("/", Some("divide")),
-            BinaryOp::Rem => ("%", Some("remainder")),
-            BinaryOp::Eq => ("==", Some("equals")),
-            BinaryOp::NotEq => ("!=", Some("equals")),
-            BinaryOp::Less => ("<", Some("compare")),
-            BinaryOp::LessEq => ("<=", Some("compare")),
-            BinaryOp::Greater => (">", Some("compare")),
-            BinaryOp::GreaterEq => (">=", Some("compare")),
+        // For everything that is not built in, `a + b` is `a.add(b)` of the trait `Add`.
+        let (symbol, trait_name, method) = match op {
+            BinaryOp::Add => ("+", "Add", "add"),
+            BinaryOp::Sub => ("-", "Subtract", "subtract"),
+            BinaryOp::Mul => ("*", "Multiply", "multiply"),
+            BinaryOp::Div => ("/", "Divide", "divide"),
+            BinaryOp::Rem => ("%", "Remainder", "remainder"),
+            BinaryOp::Eq => ("==", "Equal", "equals"),
+            BinaryOp::NotEq => ("!=", "Equal", "equals"),
+            BinaryOp::Less => ("<", "Order", "compare"),
+            BinaryOp::LessEq => ("<=", "Order", "compare"),
+            BinaryOp::Greater => (">", "Order", "compare"),
+            BinaryOp::GreaterEq => (">=", "Order", "compare"),
             BinaryOp::And | BinaryOp::Or => unreachable!("handled above"),
             BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::ShiftLeft | BinaryOp::ShiftRight => unreachable!("they are methods"),
         };
+        let trait_ = self.env.prelude_trait(trait_name).expect("the prelude has it");
         let left = self.expr(left, None);
         if left.ty.has_error() {
             self.expr(right, None);
             return error_expr(span);
         }
         let left_type = self.operand_type(&left.ty);
-        if let (None, Some(method)) = (&left_type, method) {
-            // `a + b` is `a.add(b)` for everything that is not built in.
-            if self.infer.open_kind(&left.ty).is_none() && self.has_method(&left.ty, method) {
-                let name = (method.to_string(), span.clone());
-                let value = self.method_call(left, &name, &[(None, right.clone())], span, None);
-                return self.compared(value, op, span);
-            }
+        if left_type.is_none() && self.infer.open_kind(&left.ty).is_none() && self.has_trait(&left.ty, trait_, method) {
+            let value = self.operator_call(left, trait_, method, &[(None, right.clone())], span);
+            return self.compared(value, op, span);
         }
         let is_arithmetic = matches!(
             op,
@@ -3181,16 +3179,14 @@ impl<'a> BodyChecker<'a> {
         );
         let right_type = self.type_of(right);
         // `2.0 * v`, when it is implemented for `f64`.
-        if let (Some(method), None, None) =
-            (method, self.operand_type(&right_type), self.infer.open_kind(&right_type))
-        {
-            if !right_type.has_error() && self.has_method(&left.ty, method) {
-                let name = (method.to_string(), span.clone());
+        if let (None, None) = (self.operand_type(&right_type), self.infer.open_kind(&right_type)) {
+            let is_possible = left_type.is_some() && self.has_trait_for(&left.ty, trait_, &right_type);
+            if !right_type.has_error() && is_possible {
                 let args = [(None, right.clone())];
                 if let Some(value) = self.checked.remove(&(right as *const _)) {
                     self.checked.insert(&args[0].1, value);
                 }
-                let value = self.method_call(left, &name, &args, span, None);
+                let value = self.operator_call(left, trait_, method, &args, span);
                 return self.compared(value, op, span);
             }
         }
@@ -3227,13 +3223,17 @@ impl<'a> BodyChecker<'a> {
             }
             let is_explained = message.contains(". ");
             let is_known = self.infer.open_kind(&left.ty) != Some(Kind::Any);
-            if let (Some(method), None, false, true) = (method, self.operand_type(&left.ty), is_explained, is_known) {
-                message += &format!(". It calls a method `{}`, which `{}` does not have", method, a);
-                let trait_ = if method == "equals" { "Equal" } else { "Order" };
-                if let (Some(id), false) = (self.env.prelude_trait(trait_), is_arithmetic) {
-                    let trait_ = TraitRef { id, args: Vec::new() };
-                    message += &self.infer.missing_in_tuple(&left.ty, &trait_);
-                    message += &self.infer.how_to_implement(&left.ty, &trait_);
+            if let (None, false, true) = (self.operand_type(&left.ty), is_explained, is_known) {
+                message += &format!(". It needs the trait `{}`, which `{}` does not implement", trait_name, a);
+                self.infer.default_literals(&right.ty);
+                let sides = [&right.ty, &left.ty];
+                let args = self.env.trait_(trait_).generics[1..].iter().zip(sides).map(|(_, ty)| self.infer.resolve(ty).unheld().clone()).collect();
+                let trait_ = TraitRef { id: trait_, args };
+                message += &self.infer.missing_in_tuple(&left.ty, &trait_);
+                message += &self.infer.how_to_implement(&left.ty, &trait_);
+                let own = self.env.lookup(self.module, trait_name);
+                if own.is_some() && own != Some(Symbol::Trait(trait_.id)) {
+                    message += &format!(". Only the `{0}` of the library counts for that, and this module has another `{0}`", trait_name);
                 }
             }
             if !message.contains(". ") {
@@ -4737,11 +4737,24 @@ impl<'a> BodyChecker<'a> {
             }
         }
         let traits = self.env.traits_with.get(name).cloned().unwrap_or_default();
+        self.find_trait_method(&ty, traits, name, args, skipped, hint)
+    }
+
+    /// The method with this name in one of these traits
+    fn find_trait_method(
+        &mut self,
+        ty: &Ty,
+        traits: Vec<TraitId>,
+        name: &str,
+        args: &Args,
+        skipped: usize,
+        hint: Option<&Ty>,
+    ) -> Result<Option<Method>, String> {
         let mut found = Vec::new();
         for id in traits {
             let extra = self.env.trait_(id).generics.len().saturating_sub(1);
             let trait_ = TraitRef { id, args: (0..extra).map(|_| self.infer.fresh_any()).collect() };
-            let ways = self.infer.implementations(&ty, &trait_, 0);
+            let ways = self.infer.implementations(ty, &trait_, 0);
             if !ways.is_empty() {
                 found.push((trait_, ways));
             }
@@ -4755,7 +4768,7 @@ impl<'a> BodyChecker<'a> {
                 found.iter().map(|(trait_, _)| format!("`{}`", self.env.trait_(trait_.id).name)).collect();
             return Err(format!(
                 "`{}` has several methods `{}`, from the traits {}",
-                self.show(&ty),
+                self.show(ty),
                 name,
                 names.join(" and ")
             ));
@@ -4767,19 +4780,19 @@ impl<'a> BodyChecker<'a> {
             // have when nothing else decides.
             for (step, (hint, defaults)) in [(None, false), (hint, false), (hint, true)].into_iter().enumerate() {
                 let fits = |way: &&Implementation| {
-                    self.accepts(&ty, &trait_, way, name, &types, skipped, hint, defaults)
+                    self.accepts(ty, &trait_, way, name, &types, skipped, hint, defaults)
                 };
                 let fitting: Vec<_> = ways.iter().filter(fits).cloned().collect();
                 if !fitting.is_empty() {
                     ways = fitting;
                 } else if step == 0 {
-                    let message = self.infer.several_ways(&ty, &trait_, &ways);
+                    let message = self.infer.several_ways(ty, &trait_, &ways);
                     return Err(message + ". None of them takes these arguments");
                 }
             }
         }
         if ways.len() > 1 {
-            let mut message = self.infer.several_ways(&ty, &trait_, &ways);
+            let mut message = self.infer.several_ways(ty, &trait_, &ways);
             if !trait_.args.is_empty() {
                 message += ". Nothing here tells which one is meant";
             }
@@ -4832,6 +4845,50 @@ impl<'a> BodyChecker<'a> {
                 && args.iter().all(|arg| params.next().map_or(false, |param| infer.coerce(arg, &param.ty.subst(&all))))
                 && hint.map_or(true, |hint| infer.coerce(&result.subst(&all), hint))
         })
+    }
+
+    fn has_trait(&mut self, ty: &Ty, trait_: TraitId, method: &str) -> bool {
+        self.infer.default_literals(ty);
+        let ty = self.infer.resolve(ty);
+        !matches!(self.find_trait_method(&ty, vec![trait_], method, &[], 0, None), Ok(None))
+    }
+
+    /// Whether a built-in type has an operator with this on the other side, as in `2.0 * v`.
+    fn has_trait_for(&mut self, ty: &Ty, trait_: TraitId, other: &Ty) -> bool {
+        let others = self.env.trait_(trait_).generics.len().saturating_sub(2);
+        let args = std::iter::once(other.clone()).chain((0..others).map(|_| self.infer.fresh_any())).collect();
+        let (ty, trait_) = (self.infer.resolve(ty), TraitRef { id: trait_, args });
+        if self.env.trait_(trait_.id).generics.len() == 1 {
+            return false;
+        }
+        let Some(kind) = self.infer.open_kind(&ty) else { return !self.infer.implementations(&ty, &trait_, 0).is_empty() };
+        // A literal becomes the type that it usually has, or else the only one that works, as in `2 * v`.
+        let ints = [32, 64, 8, 16].into_iter().flat_map(|bits| [Prim::Int(bits, true), Prim::Int(bits, false)]);
+        let usual = if kind == Kind::Int { Prim::Int(32, true) } else { Prim::Float(64) };
+        let all = [Prim::Float(64), Prim::Float(32)].into_iter().chain(ints.filter(|_| kind == Kind::Int));
+        let fitting: Vec<Ty> = all.map(Ty::Prim).filter(|ty| !self.infer.implementations(ty, &trait_, 0).is_empty()).collect();
+        let usual = Ty::Prim(usual);
+        match &fitting[..] {
+            _ if fitting.contains(&usual) => self.infer.unify(&ty, &usual),
+            [only] => self.infer.unify(&ty, only),
+            _ => false,
+        }
+    }
+
+    /// `a + b`, where `a` has the trait `Add`
+    fn operator_call(&mut self, left: Expr, trait_: TraitId, method: &str, args: &Args, span: &Span) -> Expr {
+        let ty = left.ty.clone();
+        self.infer.default_literals(&ty);
+        let resolved = self.infer.resolve(&ty);
+        let name = (method.to_string(), span.clone());
+        match self.find_trait_method(&resolved, vec![trait_], method, args, 1, None) {
+            Ok(Some(method)) => self.call_method(method, &ty, Some(left), &name, args, span, None),
+            Ok(None) => unreachable!("it was found before"),
+            Err(message) => {
+                self.infer_args(args);
+                self.failed(message, span)
+            }
+        }
     }
 
     fn has_method(&mut self, ty: &Ty, name: &str) -> bool {

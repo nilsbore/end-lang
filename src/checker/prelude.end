@@ -70,6 +70,81 @@ export def type Field for T: type = {name: String, position: i32, hasDefault: bo
 # `| variant(*values) => ...` has the values as a tuple.
 export def type Variant for T: type = {name: String, position: i32, private of_compiler: ()}
 
+# `a + b` needs this, and a method with the same name is not enough. For two values of the same type that give a third, `def (Add & Vec2).add(self: Vec2, other: Vec2) -> Vec2`
+# is all. Otherwise, the arguments say what is on the other side, and what comes out: `Subtract[Instant, Duration] & Instant`.
+export def trait Add for T: type, Other: type = T, Sum: type = T = {
+    add: (T, Other) -> Sum,
+}
+
+export def trait Subtract for T: type, Other: type = T, Difference: type = T = {
+    subtract: (T, Other) -> Difference,
+}
+
+export def trait Multiply for T: type, Other: type = T, Product: type = T = {
+    multiply: (T, Other) -> Product,
+}
+
+export def trait Divide for T: type, Other: type = T, Quotient: type = T = {
+    divide: (T, Other) -> Quotient,
+}
+
+export def trait Remainder for T: type, Other: type = T, Rest: type = T = {
+    remainder: (T, Other) -> Rest,
+}
+
+# So generic code can use them too. Where the type is known, an operator is a single instruction.
+def (Add & i8).add(self: i8, other: i8) -> i8 = self + other
+def (Add & i16).add(self: i16, other: i16) -> i16 = self + other
+def (Add & i32).add(self: i32, other: i32) -> i32 = self + other
+def (Add & i64).add(self: i64, other: i64) -> i64 = self + other
+def (Add & u8).add(self: u8, other: u8) -> u8 = self + other
+def (Add & u16).add(self: u16, other: u16) -> u16 = self + other
+def (Add & u32).add(self: u32, other: u32) -> u32 = self + other
+def (Add & u64).add(self: u64, other: u64) -> u64 = self + other
+def (Add & f32).add(self: f32, other: f32) -> f32 = self + other
+def (Add & f64).add(self: f64, other: f64) -> f64 = self + other
+def (Subtract & i8).subtract(self: i8, other: i8) -> i8 = self - other
+def (Subtract & i16).subtract(self: i16, other: i16) -> i16 = self - other
+def (Subtract & i32).subtract(self: i32, other: i32) -> i32 = self - other
+def (Subtract & i64).subtract(self: i64, other: i64) -> i64 = self - other
+def (Subtract & u8).subtract(self: u8, other: u8) -> u8 = self - other
+def (Subtract & u16).subtract(self: u16, other: u16) -> u16 = self - other
+def (Subtract & u32).subtract(self: u32, other: u32) -> u32 = self - other
+def (Subtract & u64).subtract(self: u64, other: u64) -> u64 = self - other
+def (Subtract & f32).subtract(self: f32, other: f32) -> f32 = self - other
+def (Subtract & f64).subtract(self: f64, other: f64) -> f64 = self - other
+def (Multiply & i8).multiply(self: i8, other: i8) -> i8 = self * other
+def (Multiply & i16).multiply(self: i16, other: i16) -> i16 = self * other
+def (Multiply & i32).multiply(self: i32, other: i32) -> i32 = self * other
+def (Multiply & i64).multiply(self: i64, other: i64) -> i64 = self * other
+def (Multiply & u8).multiply(self: u8, other: u8) -> u8 = self * other
+def (Multiply & u16).multiply(self: u16, other: u16) -> u16 = self * other
+def (Multiply & u32).multiply(self: u32, other: u32) -> u32 = self * other
+def (Multiply & u64).multiply(self: u64, other: u64) -> u64 = self * other
+def (Multiply & f32).multiply(self: f32, other: f32) -> f32 = self * other
+def (Multiply & f64).multiply(self: f64, other: f64) -> f64 = self * other
+def (Divide & i8).divide(self: i8, other: i8) -> i8 = self / other
+def (Divide & i16).divide(self: i16, other: i16) -> i16 = self / other
+def (Divide & i32).divide(self: i32, other: i32) -> i32 = self / other
+def (Divide & i64).divide(self: i64, other: i64) -> i64 = self / other
+def (Divide & u8).divide(self: u8, other: u8) -> u8 = self / other
+def (Divide & u16).divide(self: u16, other: u16) -> u16 = self / other
+def (Divide & u32).divide(self: u32, other: u32) -> u32 = self / other
+def (Divide & u64).divide(self: u64, other: u64) -> u64 = self / other
+def (Divide & f32).divide(self: f32, other: f32) -> f32 = self / other
+def (Divide & f64).divide(self: f64, other: f64) -> f64 = self / other
+def (Remainder & i8).remainder(self: i8, other: i8) -> i8 = self % other
+def (Remainder & i16).remainder(self: i16, other: i16) -> i16 = self % other
+def (Remainder & i32).remainder(self: i32, other: i32) -> i32 = self % other
+def (Remainder & i64).remainder(self: i64, other: i64) -> i64 = self % other
+def (Remainder & u8).remainder(self: u8, other: u8) -> u8 = self % other
+def (Remainder & u16).remainder(self: u16, other: u16) -> u16 = self % other
+def (Remainder & u32).remainder(self: u32, other: u32) -> u32 = self % other
+def (Remainder & u64).remainder(self: u64, other: u64) -> u64 = self % other
+def (Remainder & f32).remainder(self: f32, other: f32) -> f32 = self % other
+def (Remainder & f64).remainder(self: f64, other: f64) -> f64 = self % other
+def (Add & String).add(self: String, other: String) -> String = self + other
+
 # `a == b` and `a != b` for types that are not built in call this. `def Equal & Color` without more compares all parts.
 export def trait Equal for T: type = {
     equals: (T, T) -> bool,
@@ -964,7 +1039,7 @@ export def Array[T, N].with(self: Array[T, N], item: T) -> Array[T, N + 1] for T
     Array.build(fn(i) => if i < N: self[i].share else: item.share)
 
 # Both, one after the other: `a + b`
-export def Array[T, N].add(self: Array[T, N], other: Array[T, M]) -> Array[T, N + M] for T: type, N: size, M: size =
+def (Add[Array[T, M], Array[T, N + M]] & Array[T, N]).add(self: Array[T, N], other: Array[T, M]) -> Array[T, N + M] for T: type, N: size, M: size =
     Array.build(fn(i) => if i < N: self[i].share else: other[i - N].share)
 
 # There always is one, since this is only for arrays that have at least one element.
@@ -1701,7 +1776,7 @@ def rootLength(text: String) -> i32 =
     else: 0
 
 # Something in this directory, also if `name` starts with a `/`. There is always exactly one `/` between them.
-export def Path.divide(self: Path, name: String) -> Path =
+def (Divide[String] & Path).divide(self: Path, name: String) -> Path =
     let rest = withSlashes(name)
     while rest.startsWith("/"): rest = rest.slice(1, rest.len())
     if self.text.isEmpty() or rest.isEmpty() or self.text.endsWith("/"): {text = self.text + rest}
@@ -1969,12 +2044,12 @@ def durationOf(count: f64, unit: f64) -> Duration =
 export def Duration.toSeconds(self: Duration) -> f64 = f64(self.nanoseconds) / 1000000000.0
 export def Duration.toMilliseconds(self: Duration) -> f64 = f64(self.nanoseconds) / 1000000.0
 
-export def Duration.add(self: Duration, other: Duration) -> Duration = {nanoseconds = self.nanoseconds + other.nanoseconds}
+def (Add & Duration).add(self: Duration, other: Duration) -> Duration = {nanoseconds = self.nanoseconds + other.nanoseconds}
 
 # What is left, or nothing if `other` is longer. So `limit - start.elapsed()` can be used to wait.
-export def Duration.subtract(self: Duration, other: Duration) -> Duration = {nanoseconds = max(self.nanoseconds - other.nanoseconds, 0)}
-export def Duration.multiply(self: Duration, times: f64) -> Duration = seconds(self.toSeconds() * times)
-export def Duration.divide(self: Duration, parts: f64) -> Duration = seconds(self.toSeconds() / parts)
+def (Subtract & Duration).subtract(self: Duration, other: Duration) -> Duration = {nanoseconds = max(self.nanoseconds - other.nanoseconds, 0)}
+def (Multiply[f64] & Duration).multiply(self: Duration, times: f64) -> Duration = seconds(self.toSeconds() * times)
+def (Divide[f64] & Duration).divide(self: Duration, parts: f64) -> Duration = seconds(self.toSeconds() / parts)
 
 def Equal & Duration
 def (Order & Duration).compare(a: Duration, b: Duration) -> i32 = a.nanoseconds.compare(b.nanoseconds)
@@ -2009,9 +2084,9 @@ def clock() -> i64 = builtin
 export def Instant.elapsed(self: Instant) -> Duration = Instant.now() - self
 
 # The time between them, or nothing if `earlier` is the later one.
-export def Instant.subtract(self: Instant, earlier: Instant) -> Duration =
+def (Subtract[Instant, Duration] & Instant).subtract(self: Instant, earlier: Instant) -> Duration =
     {nanoseconds = max(self.nanoseconds - earlier.nanoseconds, 0)}
-export def Instant.add(self: Instant, duration: Duration) -> Instant = {nanoseconds = self.nanoseconds + duration.nanoseconds}
+def (Add[Duration] & Instant).add(self: Instant, duration: Duration) -> Instant = {nanoseconds = self.nanoseconds + duration.nanoseconds}
 
 def Equal & Instant
 def (Order & Instant).compare(a: Instant, b: Instant) -> i32 = a.nanoseconds.compare(b.nanoseconds)

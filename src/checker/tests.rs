@@ -63,7 +63,6 @@ def type Person = {name: String, age: i32}
 def type Pet = {name: String, age: i32}
 def type Option for T: type = | None | Some(T)
 def trait Show for T: type = {show: (T) -> String}
-def trait Add for T: type = {add: (T, T) -> T}
 open Show & Person
 def show(p: Person) -> String = p.name
 close Show & Person
@@ -133,12 +132,16 @@ def type V = {x: i32}
 open Add & V
 def add(a: V, b: V) -> V = V(x = a.x + b.x)
 close Add & V
-def V.multiply(self: V, by: i32) -> V = V(x = self.x * by)
+def (Multiply[i32] & V).multiply(self: V, by: i32) -> V = V(x = self.x * by)
+def V.divide(self: V, by: i32) -> V = self
 ";
     accepts_with_common(&format!("{}def f(a: V) -> V = a + a * 2 + a", vector));
     accepts_with_common("def double(x: T) -> T for T: Add = x + x");
-    rejects_with_common(&format!("{}def f(a: V) -> V = a - a", vector), "calls a method `subtract`");
-    rejects_with_common("def double(x: T) -> T for T: Show = x + x", "calls a method `add`");
+    rejects_with_common(&format!("{}def f(a: V) -> V = a - a", vector), "needs the trait `Subtract`, which `V` does not implement. Write `def (Subtract & V).subtract(a: V, b: V) -> V = ...`");
+    // A method with that name is not enough.
+    rejects_with_common(&format!("{}def f(a: V) -> V = a / 2", vector), "Write `def (Divide[i32] & V).divide(a: V, b: i32) -> V = ...`");
+    rejects_with_common(&format!("{}def f(a: V) -> bool = a == a", vector), "needs the trait `Equal`");
+    rejects_with_common("def double(x: T) -> T for T: Show = x + x", "needs the trait `Add`, which `T` does not implement. Write `for T: Show & Add`");
 }
 
 // Structure and names
@@ -453,7 +456,7 @@ def sum(a: T, b: T) -> T for T: Add = a.add(b)
     // `sum` promises to return a `Student`, but adding gives a `Person`.
     rejects_with_common(
         &format!("{}def f(s: Student) -> Student = sum(s, s)", student),
-        "`Student` does not implement `Add`. `Person` does",
+        "`Student` does not implement `Add`, only `Add & Person`",
     );
 }
 
@@ -678,7 +681,7 @@ def largest(v: Vec[T]) -> Option[ref T] for T: Order =
     Some(best)
 ",
     );
-    rejects("def type P = {x: i32}\ndef f(a: P, b: P) -> bool = a == b", "It calls a method `equals`, which `P` does not have");
+    rejects("def type P = {x: i32}\ndef f(a: P, b: P) -> bool = a == b", "It needs the trait `Equal`, which `P` does not implement");
 }
 
 #[test]
@@ -1445,7 +1448,7 @@ fn what_tuples_can_do() {
     accepts("def f() -> bool = (1, 2, 3, 4, 5, 6, 7, 8, 9) == (1, 2, 3, 4, 5, 6, 7, 8, 9)");
     for (code, message) in [
         ("print((1, 2, 3, fn() => 1))".to_string(), "does not implement `ToString`, because value 4 is `() -> i32`"),
-        ("print((1, 2, 3, fn() => 1) < (1, 2, 3, fn() => 2))".to_string(), "does not have, because value 4 is `() -> i32`"),
+        ("print((1, 2, 3, fn() => 1) < (1, 2, 3, fn() => 2))".to_string(), "`Order`, which `(i32, i32, i32, () -> i32)` does not implement, because value 4 is `() -> i32`"),
         ("[(1, fn() => 1)].mut.sort()".to_string(), "`Order`, because value 2 is `() -> i32`"),
         ("print((1, 2, 3, 4) == (1, 2, 3))".to_string(), "expected `(i32, i32, i32, i32)`"),
     ] {
@@ -1849,7 +1852,6 @@ def (Iterate[i32] & Countdown).next(self: Countdown) -> Option[i32] = None
 def trait Into for A: type, B: type = {into: (A) -> B}
 def (Into[i32] & Countdown).into(a: Countdown) -> i32 = 1
 def (Into[String] & Countdown).into(a: Countdown) -> String = \"\"
-def trait Multiply for A: type, B: type, C: type = {multiply: (A, B) -> C}
 def (Multiply[f64, Countdown] & Countdown).multiply(a: Countdown, b: f64) -> Countdown = a
 def (Multiply[Countdown, f64] & Countdown).multiply(a: Countdown, b: Countdown) -> f64 = 1.0
 def (Multiply[Countdown, bool] & f64).multiply(a: f64, b: Countdown) -> bool = true

@@ -91,37 +91,34 @@ def screen_print(t: T) -> () =
 
 close ScreenPrint & T
 
-def trait Add for T: type = {
-    add: (T, T) -> T,
-}
-
-def trait Multiply for T: type = {
-    multiply: (T, T) -> T,
-}
-
+# `a + b` is for everything with the trait `Add` of the library
 def double(a: T) -> T for T: Add =
-    return a.add(a)
+    return a + a
 
-open Add & i32
+def type Money = {cents: i32}
 
-def add(a: i32, b: i32) -> i32 =
-    a + b
+open Add & Money
 
-close Add & i32
+def add(a: Money, b: Money) -> Money =
+    {cents = a.cents + b.cents}
 
-# type of i32 is now i32 & Add, so it is a subtype of i32 and Add
+close Add & Money
 
-def (Add & Vec[T]).add(a: Vec[T], b: Vec[T]) -> Vec[T] for T: Add =
+# type of Money is now Money & Add, so it is a subtype of Money and Add
+
+def type Row for T: type without copy = {cells: Vec[T]}
+
+def (Add & Row[T]).add(a: Row[T], b: Row[T]) -> Row[T] for T: Add =
     let c: Vec[T] = []
-    for i in range(0, a.len()):
-        c.mut.push(a[i].add(b[i]))
-    return c
+    for i in range(0, a.cells.len()):
+        c.mut.push(a.cells[i] + b.cells[i])
+    return {cells = c}
 
 # is equivalent to
 #
-# open Add & Vec[T] for T: Add
-# def add(a: Vec[T], b: Vec[T]) -> Vec[T] = ...
-# close Add & Vec[T]
+# open Add & Row[T] for T: Add
+# def add(a: Row[T], b: Row[T]) -> Row[T] = ...
+# close Add & Row[T]
 
 def Person.changeAddress(self: mut Person, address: String) -> () =
     self.address = address

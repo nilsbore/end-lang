@@ -1,6 +1,6 @@
 //! Types and definitions after names have been resolved.
 
-use crate::ast::{is_default, PartsKind, Permission, PermissionKind, Place};
+use crate::ast::{is_default, BinaryOp, PartsKind, Permission, PermissionKind, Place};
 use super::index::Index;
 use crate::diagnostics::Span;
 use std::cmp::Ordering;
@@ -1056,6 +1056,22 @@ impl Env {
         let prelude = &self.modules[PRELUDE];
         let shared = || prelude.scope.get(name).filter(|_| prelude.exported.contains(name));
         self.modules[module].scope.get(name).or_else(shared).copied()
+    }
+
+    /// The operator that a trait of the prelude is for, such as `Add`. Not for `Order`, which gives a number.
+    pub fn operator(&self, id: TraitId) -> Option<BinaryOp> {
+        if id.module != PRELUDE {
+            return None;
+        }
+        Some(match &self.trait_(id).name[..] {
+            "Add" => BinaryOp::Add,
+            "Subtract" => BinaryOp::Sub,
+            "Multiply" => BinaryOp::Mul,
+            "Divide" => BinaryOp::Div,
+            "Remainder" => BinaryOp::Rem,
+            "Equal" => BinaryOp::Eq,
+            _ => return None,
+        })
     }
 
     pub fn prelude_trait(&self, name: &str) -> Option<TraitId> {

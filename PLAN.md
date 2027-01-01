@@ -353,7 +353,7 @@ other. Existing modules keep working unchanged.
   even though layout information crosses the boundary.
 - **Trait implementations are always global**, whether or not the `open` is exported. Otherwise a type's
   traits would depend on who is asking. The orphan rule keeps this manageable: an implementation must
-  live in the module of the trait or of the type, so those are the only places to look.
+  live in the module of the trait, of the type, or of an argument of the trait, so those are the only places to look.
 - **Methods without a trait** (`def Person.greet`) must be in the type's own module.
 - **Constants are compile-time expressions** at first, so there is no initialization order between modules.
 
@@ -406,7 +406,7 @@ not handle the new syntax: it rejects `return`, unary operators and permissions.
 
 Choices made on the way, all open to change:
 
-- `a + b` calls the method `add` for types that are not built in, whichever trait it comes from.
+- `a + b` calls the method `add` for types that are not built in, whichever trait it comes from. Since 2027-01-01, it has to be the trait `Add`, see Operators as traits.
 - A free function is never called as a method: `x.f()` needs `f` in an `open` block or `def Type.f`.
 - Capitalized names in patterns must be variants, so that a typo does not match everything.
 - Traits have one type parameter. Traits like `Into[U]` need a design for selecting implementations.
@@ -1531,8 +1531,10 @@ def trait AddInPlace for T: type, Other: type = T = {addInPlace: (mut T, Other) 
 Steps:
 
 - [x] 1. Defaults for type parameters of types and traits
-- [ ] 2. The five traits, and `==` and `<` only through theirs
+- [x] 2. The five traits, and `==` and `<` only through theirs. `Multiply[Vec2, Vec2] & f64` is for `2.0 * v`, so an implementation can now also be in the module of a type that is an argument of the trait. In generic code, an operator of a
+  number was a call at first, which made a sum of products four times slower. Now `build.rs` makes the instruction of it
 - [ ] 3. `+=` and the others
+- [ ] The prelude gets larger: 51 implementations for numbers and texts, which add 2 to 3 ms to the 18 ms of checking any program. Its interface could be kept in the cache
 
 About the defaults:
 
