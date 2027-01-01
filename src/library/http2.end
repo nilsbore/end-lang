@@ -310,7 +310,7 @@ def numberIn(bytes: Vec[u8], start: i32, count: i32) -> i64 =
     for i in range(start, start + count): number = number * 256 + i64(bytes[i])
     number
 
-def has(flags: i32, flag: i32) -> bool = flags / flag % 2 == 1
+def has(flags: i32, flag: i32) -> bool = flags.bitAnd(flag) != 0
 
 # The connection is over.
 def Protocol.fail(self: mut Protocol, code: i32, what: String) -> () =

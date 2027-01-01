@@ -1865,6 +1865,18 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 let value = self.number(&value, *from, *to, span);
                 self.store(&value, &address, &ty);
             }
+            mir::Value::Count(input) => {
+                let value = self.input(function, input)?.0;
+                let Ty::Prim(Prim::Int(bits, _)) = ty.ty else { unreachable!("{:?}", ty.name) };
+                let is_too_far = self.value(format!("icmp uge i32 {}, {}", value, bits));
+                self.panic_if(&is_too_far, super::numbers::SHIFT_TOO_FAR, span);
+                let value = match bits {
+                    64 => self.value(format!("zext i32 {} to i64", value)),
+                    32 => value,
+                    _ => self.value(format!("trunc i32 {} to i{}", value, bits)),
+                };
+                self.store(&value, &address, &ty);
+            }
             mir::Value::Not(input) => {
                 let value = self.input(function, input)?.0;
                 let value = self.value(format!("xor i1 {}, true", value));
@@ -2182,6 +2194,21 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             BinaryOp::Greater => comparison("gt", "ogt"),
             BinaryOp::GreaterEq => comparison("ge", "oge"),
             BinaryOp::And | BinaryOp::Or => unreachable!("lowered to branches"),
+            BinaryOp::BitAnd => return Ok(self.value(format!("and {} {}, {}", ty, a, b))),
+            BinaryOp::BitOr => return Ok(self.value(format!("or {} {}, {}", ty, a, b))),
+            BinaryOp::BitXor => return Ok(self.value(format!("xor {} {}, {}", ty, a, b))),
+            BinaryOp::ShiftLeft | BinaryOp::ShiftRight => {
+                let Prim::Int(bits, signed) = prim else { unreachable!("{:?}", prim) };
+                // Also if it is negative
+                let is_too_far = self.value(format!("icmp uge {} {}, {}", ty, b, bits));
+                self.panic_if(&is_too_far, super::numbers::SHIFT_TOO_FAR, span);
+                let op = match op {
+                    BinaryOp::ShiftLeft => "shl",
+                    _ if signed => "ashr",
+                    _ => "lshr",
+                };
+                return Ok(self.value(format!("{} {} {}, {}", op, ty, a, b)));
+            }
             BinaryOp::Add if prim == Prim::String => {
                 self.module.runtime("ptr @end_string_add(ptr, ptr)");
                 return Ok(self.value(format!("call ptr @end_string_add(ptr {}, ptr {})", a, b)));

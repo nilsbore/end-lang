@@ -196,7 +196,7 @@ def value (types : Types) (words : List String) : Read Value := do
   | "binary" :: op :: rest =>
     let op ← match op with
       | "add" => pure (.arithmetic true)
-      | "sub" | "mul" | "div" | "rem" => pure (.arithmetic false)
+      | "sub" | "mul" | "div" | "rem" | "and" | "or" | "xor" | "shl" | "shr" => pure (.arithmetic false)
       | "eq" | "ne" | "lt" | "le" | "gt" | "ge" => pure Operator.comparison
       | _ => throw s!"there is no operator `{op}`"
     match splitAt "," rest with

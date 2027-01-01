@@ -295,11 +295,16 @@ impl Printer<'_> {
                     BinaryOp::LessEq => "le",
                     BinaryOp::Greater => "gt",
                     BinaryOp::GreaterEq => "ge",
+                    BinaryOp::BitAnd => "and",
+                    BinaryOp::BitOr => "or",
+                    BinaryOp::BitXor => "xor",
+                    BinaryOp::ShiftLeft => "shl",
+                    BinaryOp::ShiftRight => "shr",
                     BinaryOp::And | BinaryOp::Or => unreachable!("lowered to branches"),
                 };
                 format!("binary {} {} , {}", op, self.input(left), self.input(right))
             }
-            Value::Convert(input) => format!("convert {}", self.input(input)),
+            Value::Convert(input) | Value::Count(input) => format!("convert {}", self.input(input)),
             Value::Length(place) => format!("length {}", self.place(place)),
             Value::Record(items) => format!("record {}", self.operands(items)),
             Value::Case(case, items) => format!("case {} {}", case, self.operands(items)),

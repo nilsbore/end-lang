@@ -121,7 +121,7 @@
         { "name": "constant.language.end", "match": "\\b(?:true|false)\\b" }
       ]
     },
-    "number": { "name": "constant.numeric.end", "match": "\\b\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?\\b" },
+    "number": { "name": "constant.numeric.end", "match": "\\b(?:0x[0-9A-Fa-f_]+|0b[01_]+|0o[0-7_]+|\\d[\\d_]*(?:\\.\\d[\\d_]*)?(?:[eE][+-]?\\d+)?)\\b" },
     "type": {
       "patterns": [
         { "name": "support.type.end", "match": "\\b(?:bool|char|String|[iu](?:8|16|32|64)|f(?:32|64)|type|size)\\b" },

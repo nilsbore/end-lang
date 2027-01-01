@@ -34,6 +34,8 @@ fn narrow(prim: Prim, value: i128) -> Option<i64> {
     is_inside.then_some(value as i64)
 }
 
+pub const SHIFT_TOO_FAR: &str = "a number can only be shifted by fewer bits than it has";
+
 const OVERFLOW: Wrong = Wrong::Stops("integer overflow");
 
 pub fn compares(op: BinaryOp, order: Option<Ordering>) -> Option<bool> {
@@ -71,6 +73,24 @@ pub fn arithmetic(prim: Prim, a: i128, op: BinaryOp, b: i128) -> Result<i128, Wr
             let quotient = narrow(prim, a / b).map(i128::from);
             if op == BinaryOp::Div { quotient.map(|_| a / b) } else { quotient.map(|_| a % b) }
         }
+        BinaryOp::BitAnd => Some(a & b),
+        BinaryOp::BitOr => Some(a | b),
+        BinaryOp::BitXor => Some(a ^ b),
+        BinaryOp::ShiftLeft | BinaryOp::ShiftRight => {
+            let Prim::Int(bits, signed) = prim else { return Err(Wrong::Stops("this is no arithmetic")) };
+            if b < 0 || b >= bits as i128 {
+                return Err(Wrong::Stops(SHIFT_TOO_FAR));
+            }
+            Some(match op {
+                BinaryOp::ShiftRight => a >> b,
+                // What does not fit any more is gone.
+                _ => {
+                    let size = 1i128 << bits;
+                    let kept = (a << b).rem_euclid(size);
+                    if signed && kept >= size / 2 { kept - size } else { kept }
+                }
+            })
+        }
         _ => return Err(Wrong::Stops("this is no arithmetic")),
     };
     result.filter(|value| fits(prim, *value)).ok_or(OVERFLOW)
@@ -100,6 +120,11 @@ pub fn float(bits: u8, a: f64, op: BinaryOp, b: f64) -> f64 {
 /// From a whole number or a character.
 pub fn convert(from: Prim, to: Prim, value: i64) -> Result<i64, Wrong> {
     narrow(to, wide(from, value)).ok_or(Wrong::DoesNotFit(to))
+}
+
+/// How far a number of this type is shifted
+pub fn count(to: Prim, value: i64) -> Result<i64, Wrong> {
+    narrow(to, value.into()).ok_or(Wrong::Stops(SHIFT_TOO_FAR))
 }
 
 pub fn to_float(from: Prim, bits: u8, value: i64) -> f64 {
@@ -169,6 +194,13 @@ mod tests {
         assert_eq!(binary(U64, -1, BinaryOp::Div, 1), Ok(-1));
         assert_eq!(binary(I32, i32::MIN as i64, BinaryOp::Rem, -1), Err(OVERFLOW));
         assert_eq!(binary(I32, -7, BinaryOp::Rem, 2), Ok(-1));
+        assert_eq!(binary(I32, 1, BinaryOp::ShiftLeft, 31), Ok(i32::MIN as i64));
+        assert_eq!(binary(U64, -1, BinaryOp::ShiftLeft, 63), Ok(i64::MIN));
+        assert_eq!(binary(U64, -1, BinaryOp::ShiftRight, 63), Ok(1));
+        assert_eq!(binary(I32, -5, BinaryOp::ShiftRight, 1), Ok(-3));
+        assert_eq!(binary(Prim::Int(8, false), 0xf0, BinaryOp::ShiftLeft, 1), Ok(0xe0));
+        assert_eq!(binary(I32, 1, BinaryOp::ShiftLeft, 32), Err(Wrong::Stops(SHIFT_TOO_FAR)));
+        assert_eq!(binary(I32, 1, BinaryOp::ShiftRight, -1), Err(Wrong::Stops(SHIFT_TOO_FAR)));
         assert_eq!(negate(Prim::Int(8, true), -128), Err(OVERFLOW));
         assert_eq!(convert(I32, Prim::Char, 0xD800), Err(Wrong::DoesNotFit(Prim::Char)));
         assert_eq!(convert(U64, I32, -1), Err(Wrong::DoesNotFit(I32)));

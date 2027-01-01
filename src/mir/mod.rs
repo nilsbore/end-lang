@@ -177,6 +177,8 @@ pub enum Value {
     Binary(Input, BinaryOp, Input),
     /// Between numbers. Stops the program if the result does not fit.
     Convert(Input),
+    /// The same for how far a number is shifted, which has another message.
+    Count(Input),
     /// Of a `Vec`.
     Length(Place),
     /// These three can also make a box or `Vec` around what they build.

@@ -87,22 +87,19 @@ def pong: i32 = 10
 
 def frame(outgoing: mut Outgoing, is_client: bool, kind: i32, bytes: Vec[u8]) -> Vec[u8] =
     let count = bytes.len()
-    let mask = if is_client: 128 else: 0
-    let frame = [u8(128 + kind)]
+    let mask = if is_client: 0x80 else: 0
+    let frame = [u8(0x80 + kind)]
     if count < 126: frame.mut.push(u8(mask + count))
     elif count < 65536: frame.mut.extend([u8(mask + 126), u8(count / 256), u8(count % 256)])
     else:
         frame.mut.push(u8(mask + 127))
-        let factor = i64(72057594037927936)
-        while factor > 0:
-            frame.mut.push(u8(i64(count) / factor % 256))
-            factor = factor / 256
+        for place in range(0, 8): frame.mut.push(u8(i64(count).shiftRight(56 - 8 * place).bitAnd(0xff)))
     if not is_client:
         frame.mut.extend(bytes)
         return frame
-    let key = outgoing.random.mut.next() / 4294967296
-    for factor in [u64(16777216), 65536, 256, 1]: frame.mut.push(u8(key / factor % 256))
-    frame.mut.extend(masked(bytes, u32(key)))
+    let key = u32(outgoing.random.mut.next().shiftRight(32))
+    for place in range(0, 4): frame.mut.push(u8(key.shiftRight(24 - 8 * place).bitAnd(0xff)))
+    frame.mut.extend(masked(bytes, key))
     frame
 
 def WebSocket.put(self: WebSocket, kind: i32, bytes: Vec[u8]) -> Result[(), Lost] = self.outgoing.change(fn(outgoing) -> Result[(), Lost] =>
@@ -185,21 +182,21 @@ def WebSocket.next(self: WebSocket, incoming: mut Incoming) -> Result[Option[Mes
         if incoming.is_over: return Ok(None)
         let start = self.take(incoming.mut, 2)?
         let (first, second) = (i32(start[0]), i32(start[1]))
-        let (is_last, kind, is_masked) = (first >= 128, first % 16, second >= 128)
-        if first / 16 % 8 != 0: return Err(self.fail(incoming.mut, 1002, "a bit without a meaning"))
+        let (is_last, kind, is_masked) = (first.bitAnd(0x80) != 0, first.bitAnd(0x0f), second.bitAnd(0x80) != 0)
+        if first.bitAnd(0x70) != 0: return Err(self.fail(incoming.mut, 1002, "a bit without a meaning"))
         if is_masked == self.is_client: return Err(self.fail(incoming.mut, 1002, "a frame with a wrong mask"))
-        let size = i64(second % 128)
+        let size = i64(second.bitAnd(0x7f))
         if kind >= 8 and (not is_last or size > 125): return Err(self.fail(incoming.mut, 1002, "a large frame of the protocol itself"))
         if size > 125:
             size = 0
-            for byte in self.take(incoming.mut, if second % 128 == 126: 2 else: 8)?:
+            for byte in self.take(incoming.mut, if second.bitAnd(0x7f) == 126: 2 else: 8)?:
                 # Larger than anything that is allowed
                 if size > 1000000000000: return Err(self.fail(incoming.mut, 1009, "a message is too large"))
                 size = size * 256 + i64(byte)
         if size + i64(incoming.parts.len()) > i64(self.most) and kind < 8: return Err(self.fail(incoming.mut, 1009, "a message is too large"))
         let key = u32(0)
         if is_masked:
-            for byte in self.take(incoming.mut, 4)?: key = key * 256 + u32(byte)
+            for byte in self.take(incoming.mut, 4)?: key = key.shiftLeft(8).bitOr(u32(byte))
         let bytes = self.take(incoming.mut, i32(size))?.give
         if is_masked: bytes = masked(bytes, key)
         if kind == goodbye: return self.ended(incoming.mut, bytes)

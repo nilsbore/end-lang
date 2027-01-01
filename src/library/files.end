@@ -81,14 +81,14 @@ def (ToString & BadPermissions).toString(self: BadPermissions) -> String = self.
 # Such as `rw-r--r--`, or `644` as for `chmod`.
 export def parsePermissions(text: String) -> Result[Permissions, BadPermissions] =
     if text.len() == 3 and text.chars().all(fn(c) => c >= '0' and c <= '7'): return Ok(ofMode(text.chars().fold(0, fn(mode, c) => mode * 8 + i32(c) - i32('0'))))
-    let permissions = ofMode(text.chars().fold(0, fn(mode, c) => mode % 512 * 2 + (if c == '-': 0 else: 1)))
+    let permissions = ofMode(text.chars().fold(0, fn(mode, c) => mode.bitAnd(0o777) * 2 + (if c == '-': 0 else: 1)))
     if permissions.toString() == text: return Ok(permissions)
     Err({message = f"`{text}` should look like `rw-r--r--` or `644`"})
 
 # The nine bits that systems have for it
 def ofMode(mode: i32) -> Permissions =
-    let access = fn(bits: i32) => Access(read = bits / 4 % 2 == 1, write = bits / 2 % 2 == 1, execute = bits % 2 == 1)
-    {owner = access(mode / 64), group = access(mode / 8), others = access(mode)}
+    let access = fn(bits: i32) => Access(read = bits.bitAnd(4) != 0, write = bits.bitAnd(2) != 0, execute = bits.bitAnd(1) != 0)
+    {owner = access(mode.shiftRight(6)), group = access(mode.shiftRight(3)), others = access(mode)}
 
 def modeOf(permissions: Permissions) -> i32 =
     let bits = fn(access: Access) => (if access.read: 4 else: 0) + (if access.write: 2 else: 0) + (if access.execute: 1 else: 0)

@@ -4261,3 +4261,17 @@ fn arms_have_the_same_variables_in_several_places() {
     accepts(&many(6));
     rejects(&many(7), "what this arm does would be there 128 times in the program");
 }
+
+#[test]
+fn numbers_have_bits() {
+    accepts("def f(a: u8, n: i32) -> u8 = a.bitAnd(0x0f).bitOr(0b1).bitXor(a).bitNot().shiftLeft(n).shiftRight(1)");
+    accepts("def f(all: Vec[i64]) -> Vec[i64] = all.map(fn(x) => x.bitNot())");
+    rejects("def f(a: u8) -> u8 = a.bitAnd(0x100)", "`256` does not fit in `u8`");
+    rejects("def f(a: u8, b: i32) -> u8 = a.bitAnd(b)", "expected `u8`, found `i32`");
+    rejects("def f(a: u8, b: u8) -> u8 = a.shiftLeft(b)", "expected `i32`, found `u8`");
+    rejects("def f(a: f64) -> f64 = a.bitNot()", "`f64` has no method `bitNot`");
+    rejects("def f(a: i32) -> () =\n    a.shiftLeft(1)\n    ()", "nothing is done with that");
+    rejects("def f(a: i32) -> i32 = a.xor(1)", "Did you mean `bitXor(...)`?");
+    // Somebody else can have a method with the same name.
+    accepts("def type Set8 = {bits: u8}\ndef Set8.bitAnd(self: Set8, other: Set8) -> Set8 = {bits = self.bits.bitAnd(other.bits)}");
+}

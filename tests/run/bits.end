@@ -1,0 +1,45 @@
+# The bits of numbers, and numbers that are written in another base
+from std.random import Random
+
+def type Flags = u8
+def mask: u32 = u32(0xff).bitOr(0x0f00)
+def all: Array[i32, 0x4] = [0xff, 0b1010, 0o755, 0x7fff_ffff]
+
+def kind(n: i32) -> String = match n:
+    | 0x0a | 0b1111 => "known"
+    | -0x01 => "minus one"
+    | _ => "other"
+
+# With arithmetic, as a check
+def slow(a: u32, b: u32) -> (u32, u32, u32) =
+    let (left, right, place, both, one) = (i64(a), i64(b), i64(1), i64(0), i64(0))
+    for _ in range(0, 32):
+        let (x, y) = (left % 2, right % 2)
+        both = both + x * y * place
+        one = one + (x + y) % 2 * place
+        left = left / 2
+        right = right / 2
+        place = place * 2
+    (u32(both), u32(both + one), u32(one))
+
+def main() -> () =
+    print(all.toVec(), mask, u64(0xFFFF_FFFF_FFFF_FFFF).shiftRight(60))
+    print([10, 15, -1, 2].map(kind))
+    print(12.bitAnd(10), 12.bitOr(10), 12.bitXor(10), 12.bitNot(), (-1).bitAnd(0xff), (-5).shiftRight(1), (-5).shiftRight(31))
+    print(u8(0xf0).bitNot(), u8(0xf0).shiftLeft(1), u8(0xf0).shiftRight(4), u16(1).bitNot(), u32(0).bitNot(), u64(0).bitNot(), i8(0x55).bitNot(), i8(1).shiftLeft(7), i16(-2).shiftRight(1), i64(1).shiftLeft(63))
+    print(1.shiftLeft(31), 3.shiftLeft(31), u32(1).shiftLeft(31), 5.shiftLeft(0), 5.shiftRight(0))
+    let flags: Flags = 0b0110
+    print(flags.bitAnd(0b0010) != 0, flags.bitOr(1), [1, 2, 4, 8].map(fn(x) => x.bitAnd(6)))
+    let random = Random.seeded(3)
+    for _ in range(0, 300):
+        let (a, b) = (random.mut.within(range(0, 0x7fffffff)), random.mut.within(range(0, 0x7fffffff)))
+        let (x, y) = (u32(a) * 2 + u32(b % 2), u32(b) * 2 + u32(a % 2))
+        let n = a % 32
+        let places = pow(2.0, f64(n))
+        assertEqual((x.bitAnd(y), x.bitOr(y), x.bitXor(y)), slow(x, y))
+        assertEqual(x.shiftRight(n), u32(floor(f64(x) / places)))
+        assertEqual(x.shiftLeft(n), x.bitAnd(u32(0xffffffff).shiftRight(n)) * u32(places))
+        assertEqual(x.shiftLeft(n).shiftRight(n).shiftLeft(n), x.shiftLeft(n))
+        assertEqual(x.bitNot().bitNot(), x)
+        assertEqual((-a).bitNot(), a - 1)
+    print("fine")

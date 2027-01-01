@@ -676,6 +676,7 @@ impl Builder<'_, '_> {
                 }
             }
             ir::Value::Convert(operand) => Value::Convert(self.input(operand)?),
+            ir::Value::Count(operand) => Value::Count(self.input(operand)?),
             ir::Value::Not(operand) => Value::Not(self.input(operand)?),
             ir::Value::Negate(operand) => Value::Negate(self.input(operand)?),
             ir::Value::Binary(left, op, right) => Value::Binary(self.input(left)?, *op, self.input(right)?),

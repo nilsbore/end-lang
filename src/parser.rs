@@ -180,7 +180,11 @@ impl Parser {
             ("`=>`", _, Token::Comma | Token::Or | Token::OrOr) if self.is_in_arm() => "For several patterns, write `| a | b => ...`".to_string(),
             ("`=>`", _, Token::Ident(word)) if word == "when" => "A condition starts with `if`".to_string(),
             ("`=>`", _, Token::Colon) if self.is_in_arm() => "What an arm does comes after a `=>`".to_string(),
-            (_, _, Token::AndAnd | Token::Amp) => "Write `and`".to_string(),
+            (_, _, Token::AndAnd) => "Write `and`".to_string(),
+            (_, _, Token::Amp) => "Write `and` for conditions, and `a.bitAnd(b)` for the bits of numbers".to_string(),
+            ("an expression", Some(Token::Less), Token::Less | Token::LessEq) => "To move the bits of a number, write `a.shiftLeft(b)`".to_string(),
+            ("an expression", Some(Token::Greater), Token::Greater | Token::GreaterEq) => "To move the bits of a number, write `a.shiftRight(b)`".to_string(),
+            ("`,` or `)`" | "end of line" | "`:`", Some(before), Token::Pipe) if ends_value(before) => "Write `or` for conditions, and `a.bitOr(b)` for the bits of numbers".to_string(),
             (_, _, Token::OrOr) => "Write `or`".to_string(),
             (_, _, Token::Bang) => "Write `not`".to_string(),
             ("a definition", _, Token::Slash) => "A comment starts with `#`".to_string(),
@@ -2031,6 +2035,10 @@ impl Parser {
     }
 }
 
+fn ends_value(token: &Token) -> bool {
+    matches!(token, Token::Ident(_) | Token::Int(_) | Token::RParen | Token::RBracket)
+}
+
 /// `a | b`, where `a` can be several already.
 fn either(a: Pattern, b: Pattern) -> Pattern {
     let span = a.span().start..b.span().end;
@@ -2302,7 +2310,7 @@ mod tests {
             ("def Equal & A = 1", "expected `.`"),
             ("def Equal & A.equals(a: A, b: A) -> bool = true", "a method of `Equal & A` needs parentheses around it. Write `def (Equal & A).equals(...)`"),
             ("def (Equal & A.equals(a: A, b: A) -> bool = true", "this `(` is never closed"),
-            ("def Equal^A", "`^` has no meaning here. Write `&`, as in `i32 & Add`"),
+            ("def Equal^A", "`^` has no meaning here. Types are put together with `&`, as in `i32 & Add`"),
             ("def A", "expected `(` or `:` after the name"),
             ("def A[i32]", "expected `.`"),
         ] {
@@ -2579,7 +2587,13 @@ def localHelper() -> i32 = 42
         assert!(error("def x: bool = -not b").starts_with("`not` would take everything"));
         assert_eq!(error("def x: bool = a && b"), "expected end of line, found `&&`. Write `and` @ &&");
         assert_eq!(error("def x: bool = a || b"), "expected end of line, found `||`. Write `or` @ ||");
-        assert_eq!(error("def x: bool = a & b"), "expected end of line, found `&`. Write `and` @ &");
+        assert_eq!(error("def x: bool = a & b"), "expected end of line, found `&`. Write `and` for conditions, and `a.bitAnd(b)` for the bits of numbers @ &");
+        assert!(error("def x: i32 = a | b").contains("`a.bitOr(b)` for the bits"));
+        assert!(error("def x: i32 = (a | b)").contains("`a.bitOr(b)` for the bits"));
+        assert!(error("def x: i32 = a << b").contains("write `a.shiftLeft(b)`"));
+        assert!(error("def x: i32 = a >> b").contains("write `a.shiftRight(b)`"));
+        assert!(error("def x: i32 = a ^ b").contains("there is `a.bitXor(b)`"));
+        assert!(error("def x: i32 = ~a").contains("there is `a.bitNot()`"));
         assert_eq!(error("def x: bool = !b"), "expected an expression, found `!`. Write `not` @ !");
     }
 

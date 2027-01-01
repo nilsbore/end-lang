@@ -951,7 +951,7 @@ impl<'a> Checker<'a> {
                 self.plain(input)?;
                 is("i1")?;
             }
-            Value::Convert(input) => {
+            Value::Convert(input) | Value::Count(input) => {
                 self.plain(input)?;
                 if !matches!(shape, Shape::Plain(_)) {
                     return Err("this is no number".to_string());

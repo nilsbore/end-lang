@@ -601,9 +601,15 @@ impl<'a> Lowering<'a> {
                 self.assign(target, Value::Use(Operand::Place(both, Mode::Copy)), span);
             }
             ExprKind::Binary(left, op, right) => {
-                let left = self.exact(left, &[&**right]);
-                let right = self.exact(right, &[]);
-                self.assign(target, Value::Binary(left, *op, right), span);
+                let (number, left) = (&left.ty, self.exact(left, &[&**right]));
+                let mut operand = self.exact(right, &[]);
+                // How far something is shifted is always an `i32`, and here, both have the same type.
+                if matches!(op, BinaryOp::ShiftLeft | BinaryOp::ShiftRight) && right.ty != *number {
+                    let count = self.temporary(number);
+                    self.assign(count.clone(), Value::Count(operand), span);
+                    operand = Operand::Place(count, Mode::Copy);
+                }
+                self.assign(target, Value::Binary(left, *op, operand), span);
             }
             ExprKind::Call(..) if expr.ty == Ty::Never => {
                 let value = self.call_value(expr);
