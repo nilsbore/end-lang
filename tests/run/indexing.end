@@ -72,6 +72,8 @@ def grids() -> () =
     g[key] = g.cells.len()
     exchange(g.mut, (0, 0), (1, 2))
     print(g.cells, total(g, [(0, 0), (0, 1), (1, 2)]))
+    [1, 2].each(fn(n) => g[(0, 0)] += n)
+    print(g[(0, 0)])
     let log: Vec[String] = []
     g[(once(log.mut, 1), once(log.mut, 2))] += 5
     print(log, g[(1, 2)])

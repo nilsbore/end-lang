@@ -2230,9 +2230,9 @@ impl<'a> BodyChecker<'a> {
     }
 
     fn implements_index(&mut self, ty: &Ty) -> bool {
-        ["Index", "IndexMut"].iter().any(|name| {
+        [("Index", "elementAt"), ("IndexMut", "changeElementAt")].iter().any(|(name, method)| {
             let trait_ = self.env.prelude_trait(name).expect("the prelude has it");
-            self.has_trait(ty, trait_, "")
+            self.has_trait(ty, trait_, method)
         })
     }
 
