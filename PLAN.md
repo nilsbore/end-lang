@@ -1751,6 +1751,18 @@ sums(list).filter(fn(x) => x > 2).take(3)
 What the compiler makes is as fast: 306 ms for the numbers, and 85 ms for the lists
 
 - A `.share` of a record or `Array` in the state copies its bytes, as everywhere. So does borrowing one as a parameter
+- **Made faster on 2027-01-02.** One that goes through another one was 2.6 times as slow as a plain loop. What helped, in this order:
+  - `next` is always inlined up to 40 steps, which most have fewer than. LLVM did not do that by itself. It also has to be there: one that is not generic was only compiled in its own module
+  - A smaller state. Loops had a variable that says if they go on, and `for x in it.give` had two slots for the same iterator. A `yield` at the end of a loop goes on where the start does, so both have the same number now
+  - `next` of `range` was not inlined either, as it is a function of the library without type parameters. It got the address of the state, which therefore had to be in the memory. Now, modules can read small functions of the library. That helps all programs: JSON is 10 % faster
+
+  | In ms | Before | Now | `filter` and `map` of the library | A loop |
+  |---|---|---|---|---|
+  | `filter` and `map` as generators, with a division for each | 1600 | 626 | | 623 |
+  | The same with almost nothing to do (`benches/generators.end`) | 4442 | 938 | 800 (1372 before) | 496 |
+  | Two that go through words, where each has an owner more | 126 | 116 | | 97 |
+
+  It takes 1 to 3 % longer to compile, and programs are not larger
 - If a generator is released early, it releases what is in its slots, the last variable first, because of a `Cleanup`
 - Later: variables that are never needed at the same time could have the same place
 

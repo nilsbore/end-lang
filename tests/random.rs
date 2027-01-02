@@ -182,7 +182,12 @@ enum Slot {
 struct World {
     slots: HashMap<String, Slot>,
     printed: Vec<String>,
+    /// Of all loops so far. A loop can add to the list that the one around it goes through the next time, and so on.
+    rounds: usize,
 }
+
+/// More than any program that is not about to fill the memory
+const MOST_ROUNDS: usize = 20000;
 
 impl World {
     /// Where a place is, without variables that point somewhere else.
@@ -1081,6 +1086,10 @@ impl Maker {
                     let before = world.get(&value);
                     if is_loop {
                         for item in before.parts {
+                            world.rounds += 1;
+                            if world.rounds > MOST_ROUNDS {
+                                return;
+                            }
                             world.change(&changed).grow();
                             world.print(item.sum());
                         }
@@ -1288,6 +1297,10 @@ fn run(statements: &[Statement], rejected: &HashSet<usize>, world: &mut World) -
 /// One round after the other, each of which first says if there is one.
 fn rounds(inner: &[Statement], rejected: &HashSet<usize>, world: &mut World, mut start: impl FnMut(&mut World) -> bool) -> Next {
     while start(world) {
+        world.rounds += 1;
+        if world.rounds > MOST_ROUNDS {
+            return Next::Return;
+        }
         match run(inner, rejected, world) {
             Next::GoOn | Next::Continue => {}
             Next::Break => break,
@@ -1428,6 +1441,10 @@ fn make(seed: u64, path: &Path) -> Result<Program, String> {
                 if !params.is_empty() {
                     world.print(params.iter().map(|(_, _, value)| value.sum()).sum());
                 }
+            }
+            if world.rounds > MOST_ROUNDS {
+                println!("seed {}: this would take too long, so there is another one", seed);
+                return make(seed + (1 << 40), path);
             }
             let size = lines.iter().filter(|(_, id)| *id != 0).count();
             return Ok(Program { source, expected: world.printed, size });

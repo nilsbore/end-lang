@@ -1378,7 +1378,7 @@ Rules that are easy to miss:
 - A function with a `yield` (`Func::has_yield`) is a generator. Its `typed::Body` has the type of its values in `yields`, and no `hidden`, and the body itself gives nothing. `BodyChecker::yielded` says if a `yield` or `?` belongs to it. In `borrows.rs`, a value leaves
   like a result, and at the `Event::Pause` after that, nobody may still need a `mut`.
 - `src/generator.rs` makes two graphs from one with a `yield`, after `lower.rs`: the function itself, which makes a state, and in `Function::generator` the `next` that goes on with it (`Instance::Next`). The state is a tuple with a number for where to go on, and a slot for each variable
-  that is still needed after some `yield`. `next` uses these where they are. So nothing after that knows about generators, and the checker of the last form finds mistakes in there. What was only borrowed becomes another owner if it is in a slot. The type stays a `Ty::Hidden` in code generation, and only `Program::slots` knows what is in it
+  that is still needed after some `yield`. `next` uses these where they are. So nothing after that knows about generators, and the checker of the last form finds mistakes in there. What was only borrowed becomes another owner if it is in a slot. To keep the state small, `decide_flags` takes out the variables that say if a loop goes on, `take_params` lets a loop use the slot of a parameter that it takes over, and `share_numbers` gives each `yield` that goes on at the same place the same number. The type stays a `Ty::Hidden` in code generation, and only `Program::slots` knows what is in it
 - `x?` becomes a `let` and a `match` with a `return` in the typed tree. So a function can end in the middle of an expression
 - While a body is checked, functions without a name capture whole variables. `captures.rs` then splits them into fields
 - `Infer::seen_from` is for the code of a module: `facts` leaves out private fields of types of other modules. Every
@@ -1481,7 +1481,7 @@ Rules that are easy to miss:
   refers to. With `(ref T)`, it can be from both. `Inside` in `borrows.rs` checks implementations for that, and calls rely on it. To
   the checker, what a parameter refers to is a loan that `is_outside`
 - A `ref` of a tuple is the tuple itself if all of its parts are always copied, such as `(String, ref Tree)`
-- Small functions of the library that are not generic cannot be inlined into programs, since each module is compiled on its own
+- Each module is compiled on its own. So that LLVM can inline small functions of the library, modules that call one have a copy of it that is only there to be read (`is_small` in `emit.rs`, `available_externally`). The `next` of a generator is copied like a generic function, and always inlined if it is small (`SMALL_NEXT`)
 - `x.f()` finds a field, then a method of the type, then a trait method. A free function `f(x)` is not a method
 - Functions between `open` and `close` belong to that block, and are not free functions. Without a `close` the
   block lasts until the end of the file

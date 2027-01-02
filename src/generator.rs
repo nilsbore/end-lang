@@ -10,6 +10,7 @@
 
 use crate::checker::types::{Env, Prim, Ty};
 use crate::ir::*;
+use crate::lower::reachable;
 use crate::release::{liveness, place_releases, release, settle, Live, Tracked};
 use std::collections::{BTreeSet, HashMap};
 
@@ -53,6 +54,7 @@ fn zero(ty: &Ty) -> Option<Constant> {
 /// `body` is a `next` that still has its variables, whose first ones are the parameters of the function, and all of these own their values. Nothing
 /// has decided yet when they are released. `params` says how the function gets them, and `state` is the type of its result.
 pub fn split(env: &Env, mut body: Function, params: &[LocalKind], state: &Ty) -> Function {
+    decide_flags(&mut body);
     settle(&mut body);
     body.params = 0;
     let (_, kept) = live_at_yields(&body);
@@ -72,6 +74,7 @@ pub fn split(env: &Env, mut body: Function, params: &[LocalKind], state: &Ty) ->
         }
     }
     place_releases(&mut body);
+    let from = take_params(env, &mut body, params.len());
 
     let (live, kept) = live_at_yields(&body);
     // If the state is released early, the last variable goes first, as at the end of a block.
@@ -83,10 +86,225 @@ pub fn split(env: &Env, mut body: Function, params: &[LocalKind], state: &Ty) ->
         if zero(ty).is_some() { ty.clone() } else { Ty::Named(option, vec![ty.clone()]) }
     }).collect();
 
-    let made = make(&body, params, state, &kept, &types);
+    let made = make(&body, params, state, &kept, &types, &from);
     let slots = kept.iter().enumerate().map(|(slot, id)| (*id, Slot { at: slot + 1, ty: types[slot].clone(), is_option: zero(&body.locals[*id].ty).is_none() })).collect();
+    share_numbers(&mut body);
     let next = Splitter::split(body, slots, &live, state);
     Function { generator: Some(Box::new(Generator { next, slots: types })), ..made }
+}
+
+/// A loop has a variable that says if it goes on, which would be in the state and looked at in every round. Mostly, it is clear at each place where the loop
+/// ends or starts what is in it, so that they can go to the right block themselves.
+fn decide_flags(body: &mut Function) {
+    read_constants(body);
+    // Those that only ever get `true` or `false`
+    let mut is_flag: Vec<bool> = body.locals.iter().map(|local| local.ty == Ty::Prim(Prim::Bool) && local.kind == LocalKind::Owned).collect();
+    (0..body.params).for_each(|id| is_flag[id] = false);
+    let result = body.result();
+    is_flag[result] = false;
+    for statement in body.blocks.iter().flat_map(|block| &block.statements) {
+        if let Statement::Assign { target, value, .. } = statement {
+            is_flag[target.local] &= matches!(value, Value::Use(Operand::Constant(Constant::Bool(_), _)));
+            value.parts().1.into_iter().for_each(|place| is_flag[place.local] = false);
+        }
+    }
+    let flags: Vec<LocalId> = (0..is_flag.len()).filter(|id| is_flag[*id]).collect();
+    for flag in flags {
+        let given = |block: &Block| {
+            block.statements.iter().rev().find_map(|statement| match statement {
+                Statement::Assign { target, value: Value::Use(Operand::Constant(Constant::Bool(value), _)), .. } if target.local == flag => Some(*value),
+                _ => None,
+            })
+        };
+        // Where control goes from this block, if the flag is this.
+        let after = |blocks: &[Block], mut target: BlockId, value: bool| {
+            for _ in 0..blocks.len() {
+                let block = &blocks[target];
+                target = match &block.end {
+                    _ if !block.statements.is_empty() => break,
+                    End::Goto(next) => *next,
+                    End::Branch(Operand::Place(place, _), yes, no) if place.local == flag => if value { *yes } else { *no },
+                    _ => break,
+                };
+            }
+            target
+        };
+        for index in 0..body.blocks.len() {
+            if let (Some(value), End::Goto(target)) = (given(&body.blocks[index]), &body.blocks[index].end) {
+                body.blocks[index].end = End::Goto(after(&body.blocks, *target, value));
+            }
+        }
+        body.blocks = reachable(std::mem::take(&mut body.blocks));
+        // What it can be at the start of each block: `false`, `true`
+        let mut can_be = vec![[false; 2]; body.blocks.len()];
+        let mut is_seen = vec![false; body.blocks.len()];
+        let mut work = vec![0];
+        while let Some(index) = work.pop() {
+            let block = &body.blocks[index];
+            let values = given(block).map_or(can_be[index], |value| [!value, value]);
+            for target in block.end.targets() {
+                let new = [can_be[target][0] | values[0], can_be[target][1] | values[1]];
+                if new != can_be[target] || !std::mem::replace(&mut is_seen[target], true) {
+                    can_be[target] = new;
+                    work.push(target);
+                }
+            }
+        }
+        for (index, block) in body.blocks.iter_mut().enumerate() {
+            let value = given(block).or(if let [no, true] = can_be[index] { (!no).then_some(true) } else { can_be[index][0].then_some(false) });
+            if let (End::Branch(Operand::Place(place, _), yes, no), Some(value)) = (&block.end, value) {
+                if place.local == flag {
+                    block.end = End::Goto(if value { *yes } else { *no });
+                }
+            }
+        }
+        body.blocks = reachable(std::mem::take(&mut body.blocks));
+        let is_read = body.blocks.iter().any(|block| {
+            let in_statement = |statement: &Statement| matches!(statement, Statement::Assign { value, .. } if value.parts().0.into_iter().any(|operand| reads(operand, flag)));
+            block.statements.iter().any(in_statement) || matches!(&block.end, End::Branch(condition, ..) if reads(condition, flag))
+        });
+        if !is_read {
+            let sets = |statement: &Statement| matches!(statement, Statement::Assign { target, .. } if target.local == flag);
+            body.blocks.iter_mut().for_each(|block| block.statements.retain(|statement| !sets(statement)));
+        }
+    }
+}
+
+/// Temporary variables that are only set once, to `true` or `false`, are not needed.
+fn read_constants(body: &mut Function) {
+    let mut found: Vec<Vec<Option<bool>>> = vec![Vec::new(); body.locals.len()];
+    for statement in body.blocks.iter().flat_map(|block| &block.statements) {
+        if let Statement::Assign { target, value, .. } = statement {
+            found[target.local].push(match value {
+                Value::Use(Operand::Constant(Constant::Bool(value), _)) => Some(*value),
+                _ => None,
+            });
+            value.parts().1.into_iter().for_each(|place| found[place.local].push(None));
+        }
+    }
+    let result = body.result();
+    let known = |id: LocalId| match found[id][..] {
+        [Some(value)] if id >= body.params && id != result && body.locals[id].name.is_empty() && body.locals[id].kind == LocalKind::Owned => Some(value),
+        _ => None,
+    };
+    let known: Vec<Option<bool>> = (0..body.locals.len()).map(known).collect();
+    let replace = |operand: &mut Operand| {
+        if let Operand::Place(place, _) = operand {
+            if let Some(value) = known[place.local] {
+                *operand = Operand::Constant(Constant::Bool(value), Ty::Prim(Prim::Bool));
+            }
+        }
+    };
+    for block in &mut body.blocks {
+        block.statements.retain(|statement| !matches!(statement, Statement::Assign { target, .. } if known[target.local].is_some()));
+        for statement in &mut block.statements {
+            if let Statement::Assign { value, .. } = statement {
+                value.parts_mut().0.into_iter().for_each(replace);
+            }
+        }
+        if let End::Branch(condition, ..) = &mut block.end {
+            replace(condition);
+        }
+    }
+}
+
+fn reads(operand: &Operand, id: LocalId) -> bool {
+    matches!(operand, Operand::Place(place, _) if place.local == id)
+}
+
+/// In `for x in it.give`, the loop has a variable of its own, which gets the parameter. They never have a value at the same time, so a single slot is enough, and
+/// the value is there from the start. Gives the parameter for each such variable.
+///
+/// Not if a program can tell when it is released: a generator that never started releases its parameters, and the last one goes first.
+fn take_params(env: &Env, body: &mut Function, params: usize) -> HashMap<LocalId, LocalId> {
+    let mut assigned = vec![0; body.locals.len()];
+    for statement in body.blocks.iter().flat_map(|block| &block.statements) {
+        if let Statement::Assign { target, .. } = statement {
+            assigned[target.local] += usize::from(target.path.is_empty());
+        }
+    }
+    let mut from = HashMap::new();
+    let result = body.result();
+    for index in 0..body.blocks.len() {
+        let mut at = 0;
+        while at < body.blocks[index].statements.len() {
+            let found = match &body.blocks[index].statements[at] {
+                Statement::Assign { target, value: Value::Use(Operand::Place(source, Mode::Move)), .. } if target.path.is_empty() && source.path.is_empty() => Some((target.local, source.local)),
+                _ => None,
+            };
+            let is_same = |(new, param): &(LocalId, LocalId)| {
+                let (new, param) = (*new, *param);
+                let kinds = (body.locals[new].kind, body.locals[param].kind);
+                param < params && new >= params && new != result && assigned[new] == 1 && assigned[param] == 0
+                    && kinds == (LocalKind::Owned, LocalKind::Owned) && body.locals[new].ty == body.locals[param].ty && !env.is_kept(&body.locals[param].ty)
+            };
+            let Some((new, param)) = found.filter(is_same) else {
+                at += 1;
+                continue;
+            };
+            body.blocks[index].statements.remove(at);
+            rename(body, param, new);
+            from.insert(new, param);
+        }
+    }
+    from
+}
+
+/// A `yield` at the end of a loop often goes on where the start does, or another one. Then they can have the same number.
+fn share_numbers(body: &mut Function) {
+    let targets: Vec<BlockId> = (0..body.blocks.len()).map(|index| first_work(&body.blocks, index)).collect();
+    for block in &mut body.blocks {
+        if let End::Yield(target) = &mut block.end {
+            *target = targets[*target];
+        }
+    }
+}
+
+/// Where something happens, from this block on.
+fn first_work(blocks: &[Block], mut index: BlockId) -> BlockId {
+    for _ in 0..blocks.len() {
+        match &blocks[index] {
+            Block { statements, end: End::Goto(next) } if statements.iter().all(|statement| matches!(statement, Statement::Keep(_) | Statement::Give(_))) => index = *next,
+            _ => break,
+        }
+    }
+    index
+}
+
+/// Every use of one variable becomes one of another.
+fn rename(body: &mut Function, old: LocalId, new: LocalId) {
+    let id = |id: &mut LocalId| if *id == old { *id = new };
+    let place = |place: &mut Place| {
+        id(&mut place.local);
+        for step in &mut place.path {
+            if let Step::Element(index, _) = step {
+                if let Operand::Place(at, _) = &mut **index {
+                    id(&mut at.local);
+                }
+            }
+        }
+    };
+    let operand = |operand: &mut Operand| if let Operand::Place(at, _) = operand { place(at) };
+    body.locals.iter_mut().flat_map(|local| &mut local.needs).for_each(id);
+    for block in &mut body.blocks {
+        for statement in &mut block.statements {
+            match statement {
+                Statement::Assign { target, value, .. } => {
+                    place(target);
+                    let (operands, places) = value.parts_mut();
+                    operands.into_iter().for_each(operand);
+                    places.into_iter().for_each(place);
+                }
+                Statement::Release(at) => place(at),
+                Statement::Keep(at) | Statement::Give(at) => id(at),
+            }
+        }
+        match &mut block.end {
+            End::Branch(condition, ..) => operand(condition),
+            End::IsVariant(at, ..) | End::IsType(at, ..) => place(at),
+            End::Goto(_) | End::Return | End::Yield(_) | End::Unreachable => {}
+        }
+    }
 }
 
 /// What is live at the start of each block, and what is at the start or after some `yield`.
@@ -101,13 +319,13 @@ fn live_at_yields(body: &Function) -> (Vec<Live>, BTreeSet<LocalId>) {
 }
 
 /// The function itself, which only puts its arguments into a new state.
-fn make(body: &Function, params: &[LocalKind], state: &Ty, kept: &[LocalId], types: &[Ty]) -> Function {
+fn make(body: &Function, params: &[LocalKind], state: &Ty, kept: &[LocalId], types: &[Ty], from: &HashMap<LocalId, LocalId>) -> Function {
     let span = 0..0;
     let mut locals: Vec<LocalDef> = body.locals[..params.len()].iter().zip(params).map(|(local, kind)| LocalDef { kind: *kind, needs: Vec::new(), ..local.clone() }).collect();
     let mut statements = Vec::new();
     let mut items = vec![number(0)];
     for (id, ty) in kept.iter().zip(types) {
-        let param = (*id < params.len()).then(|| Operand::Place(Place::local(*id), Mode::Copy));
+        let param = from.get(id).copied().or((*id < params.len()).then_some(*id)).map(|id| Operand::Place(Place::local(id), Mode::Copy));
         items.push(match (zero(ty), param) {
             (Some(_), Some(param)) => param,
             (Some(constant), None) => Operand::Constant(constant, ty.clone()),
@@ -164,7 +382,7 @@ impl Splitter {
         let mut locals = vec![LocalDef { name: "state".to_string(), ..LocalDef::new(state.clone(), LocalKind::Pointer) }];
         locals.extend(body.locals.into_iter().map(|local| LocalDef { needs: Vec::new(), ..local }));
         let result_def = locals.pop().expect("there is a result");
-        let mut splitter = Splitter { slots, locals, result, blocks: Vec::new(), current: 0, resumed: vec![0] };
+        let mut splitter = Splitter { slots, locals, result, blocks: Vec::new(), current: 0, resumed: vec![first_work(&body.blocks, 0)] };
         splitter.blocks.resize_with(body.blocks.len() + 1, Block::default);
         for (index, block) in body.blocks.into_iter().enumerate() {
             splitter.current = index + 1;
@@ -303,8 +521,13 @@ impl Splitter {
             End::IsVariant(place, ..) | End::IsType(place, ..) => *place = self.place(place.clone()),
             End::Goto(_) | End::Unreachable => {}
             End::Yield(target) => {
-                self.replace(Place::local(STATE).then(Step::Item(0)), number(self.resumed.len() as i128));
-                self.resumed.push(*target - 1);
+                let target = *target - 1;
+                let known = self.resumed.iter().position(|other| *other == target);
+                let at = known.unwrap_or_else(|| {
+                    self.resumed.push(target);
+                    self.resumed.len() - 1
+                });
+                self.replace(Place::local(STATE).then(Step::Item(0)), number(at as i128));
                 end = End::Return;
             }
             End::Return => self.replace(Place::local(STATE).then(Step::Item(0)), number(DONE)),

@@ -118,7 +118,7 @@ fn lower_body(
 }
 
 /// Drop the blocks that follow a `return`, and renumber the others.
-fn reachable(mut blocks: Vec<Block>) -> Vec<Block> {
+pub fn reachable(mut blocks: Vec<Block>) -> Vec<Block> {
     let mut numbers = vec![None; blocks.len()];
     let mut order = Vec::new();
     let mut stack = vec![0];

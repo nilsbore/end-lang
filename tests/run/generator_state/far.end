@@ -1,0 +1,7 @@
+# From another module, which has its own copy of `next`
+export def upto(n: i32) -> Iterate[i32] = for i in range(0, n): yield i
+export def longer(words: given Vec[String]) -> Iterate[String] = for w in words.give:
+    let count = 0
+    w.chars().toVec().each(fn(_) => count += 1)
+    if count > least(): yield w.give
+def least() -> i32 = 1

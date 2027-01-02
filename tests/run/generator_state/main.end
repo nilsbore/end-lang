@@ -1,0 +1,64 @@
+# What a generator remembers: parameters that a loop takes over, and loops that know when they end
+from far import upto, longer
+
+def type Loud without copy = {name: String, cleanup: Cleanup}
+def loud(name: String) -> Loud = {name, cleanup = onRelease(fn() => print("end of", name))}
+# An iterator that tells when it is gone
+def type Told without copy = {left: i32, loud: Loud}
+def (Iterate[i32] & Told).next(self: mut Told) -> Option[i32] =
+    if self.left == 0: return None
+    self.left -= 1
+    Some(self.left)
+
+# The loop has the iterator, and not the parameter any more
+def taken(a: given Loud, it: given Told, b: given Loud) -> Iterate[String] =
+    yield a.name
+    for x in it.give: yield x.toString()
+    yield b.name
+def again(it: given Iterate[T], n: i32) -> Iterate[T] for T: type =
+    let kept = it.give
+    let first = true
+    for i in range(0, n):
+        if not first: yield kept.mut.next()?
+        first = false
+    while let Some(x) = kept.mut.next(): yield x.give
+# Only on some paths
+def perhaps(it: given Iterate[i32], b: bool) -> Iterate[i32] =
+    if b: for x in it.give: yield x
+    else: yield -1
+# Flags of the program, which are not always clear
+def flags(all: Vec[i32]) -> Iterate[String] =
+    let isOdd = false
+    let goes = true
+    let isSecond = false
+    while goes:
+        for x in all:
+            if x == 0: break
+            if x < 0: continue
+            isOdd = x % 2 == 1
+            yield (if isOdd: "odd" else: "even")
+        else:
+            yield "all"
+        if isSecond: goes = false
+        isSecond = true
+        yield goes.toString()
+def nested(n: i32) -> Iterate[(i32, i32)] =
+    for a in upto(n): for b in upto(a): if a != b: yield (a, b)
+
+def main() -> () =
+    let it = taken(loud("a"), Told(left = 2, loud = loud("it")), loud("b"))
+    while let Some(text) = it.mut.next(): print(text)
+    print("done")
+    let early = taken(loud("c"), Told(left = 2, loud = loud("early")), loud("d"))
+    print(early.mut.next(), early.mut.next())
+    let _ = early.give
+    print("left")
+    let never = taken(loud("e"), Told(left = 1, loud = loud("never")), loud("f"))
+    let _ = never.give
+    let one = again(["x", "y", "z"].items(), 2)
+    print(one.mut.next())
+    let other = one.share
+    print(collect(one.give), collect(other.give))
+    print(collect(perhaps([1, 2].items(), true)), collect(perhaps([1, 2].items(), false)))
+    print(collect(flags([1, 2, -1, 3, 0])), collect(flags([2])))
+    print(collect(nested(3)), collect(longer(["a", "bc", "def"])), collect(again(upto(3), 0)))
