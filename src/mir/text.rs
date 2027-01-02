@@ -300,6 +300,12 @@ impl Printer<'_> {
                     BinaryOp::BitXor => "xor",
                     BinaryOp::ShiftLeft => "shl",
                     BinaryOp::ShiftRight => "shr",
+                    BinaryOp::WrappingAdd => "wrapping_add",
+                    BinaryOp::WrappingSub => "wrapping_sub",
+                    BinaryOp::WrappingMul => "wrapping_mul",
+                    BinaryOp::AddOverflows => "add_overflows",
+                    BinaryOp::SubOverflows => "sub_overflows",
+                    BinaryOp::MulOverflows => "mul_overflows",
                     BinaryOp::And | BinaryOp::Or => unreachable!("lowered to branches"),
                 };
                 format!("binary {} {} , {}", op, self.input(left), self.input(right))

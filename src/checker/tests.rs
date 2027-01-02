@@ -4320,6 +4320,23 @@ fn what_a_call_lends_can_be_assigned_to() {
 }
 
 #[test]
+fn arithmetic_that_may_not_fit() {
+    accepts("def f(a: u32, b: u32) -> u32 = a.wrappingAdd(b).wrappingSubtract(1).wrappingMultiply(16777619).saturatingAdd(b).saturatingSubtract(1).saturatingMultiply(2)");
+    accepts("def f(a: i64, b: i64) -> Option[i64] = Some(a.checkedAdd(b)?.checkedSubtract(1)?.checkedMultiply(2)?)");
+    rejects("def f(a: u8) -> u8 = a.wrappingAdd(256)", "`256` does not fit in `u8`");
+    rejects("def f(a: u8, b: i32) -> Option[u8] = a.checkedAdd(b)", "expected `u8`, found `i32`");
+    rejects("def f(a: i32) -> i32 = a.checkedAdd(1)", "expected `i32`, found `Option[i32]`");
+    rejects("def f(a: f64) -> f64 = a.wrappingAdd(1.0)", "`f64` has no method `wrappingAdd`");
+    for method in ["wrappingAdd", "checkedAdd", "saturatingAdd"] {
+        rejects(&format!("def f(a: i32) -> () =\n    a.{}(1)\n    ()", method), "nothing is done with that");
+    }
+    rejects("def f(a: i32) -> i32 = a.wrapping_mul(1)", "Did you mean `wrappingMultiply(...)`?");
+    // Only the library has these.
+    rejects("def f(a: i32) -> bool = addOverflows(a, 1)", "`addOverflows`");
+    accepts("def addOverflows(a: i32, b: i32) -> i32 = a + b\ndef f(a: i32) -> i32 = addOverflows(a, 1)");
+}
+
+#[test]
 fn numbers_have_bits() {
     accepts("def f(a: u8, n: i32) -> u8 = a.bitAnd(0x0f).bitOr(0b1).bitXor(a).bitNot().shiftLeft(n).shiftRight(1)");
     accepts("def f(all: Vec[i64]) -> Vec[i64] = all.map(fn(x) => x.bitNot())");

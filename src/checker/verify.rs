@@ -230,7 +230,8 @@ impl<'a> Verifier<'a> {
                 self.gives(right, if is_shift { &count } else { operand });
                 assert!(matches!(operand, Ty::Prim(_) | Ty::Never), "{:?}", expr);
                 match op {
-                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem | BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::ShiftLeft | BinaryOp::ShiftRight => {
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem | BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::ShiftLeft | BinaryOp::ShiftRight
+                    | BinaryOp::WrappingAdd | BinaryOp::WrappingSub | BinaryOp::WrappingMul => {
                         self.equal(operand, ty)
                     }
                     BinaryOp::And | BinaryOp::Or => {

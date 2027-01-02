@@ -3761,6 +3761,8 @@ impl<'a> BodyChecker<'a> {
             BinaryOp::GreaterEq => (">=", "Order", "compare"),
             BinaryOp::And | BinaryOp::Or => unreachable!("handled above"),
             BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::ShiftLeft | BinaryOp::ShiftRight => unreachable!("they are methods"),
+            BinaryOp::WrappingAdd | BinaryOp::WrappingSub | BinaryOp::WrappingMul => unreachable!("they are methods"),
+            BinaryOp::AddOverflows | BinaryOp::SubOverflows | BinaryOp::MulOverflows => unreachable!("only the prelude has them"),
         };
         let trait_ = self.env.prelude_trait(trait_name).expect("the prelude has it");
         let left = self.expr(left, None);
@@ -8882,9 +8884,16 @@ fn write_bits(env: &Env, body: &mut typed::Body) {
             "bitXor" | "bitNot" => BinaryOp::BitXor,
             "shiftLeft" => BinaryOp::ShiftLeft,
             "shiftRight" => BinaryOp::ShiftRight,
+            "wrappingAdd" => BinaryOp::WrappingAdd,
+            "wrappingSubtract" => BinaryOp::WrappingSub,
+            "wrappingMultiply" => BinaryOp::WrappingMul,
+            "addOverflows" => BinaryOp::AddOverflows,
+            "subtractOverflows" => BinaryOp::SubOverflows,
+            "multiplyOverflows" => BinaryOp::MulOverflows,
             _ => return,
         };
-        let ty = def.params[0].ty.clone();
+        // Some are written once for all numbers, so only the argument has the type.
+        let ty = args[0].1.ty.clone();
         let Ty::Prim(Prim::Int(bits, signed)) = ty else { return };
         let span = expr.span.clone();
         let of_type = |kind| Expr { kind, ty: ty.clone(), span: span.clone() };

@@ -411,6 +411,88 @@ export def u64.bitNot(self: u64) -> u64 & MustUse = self.bitNot()
 export def u64.shiftLeft(self: u64, count: i32) -> u64 & MustUse = self.shiftLeft(count)
 export def u64.shiftRight(self: u64, count: i32) -> u64 & MustUse = self.shiftRight(count)
 
+# What `+`, `-` and `*` do if the result does not fit is to stop the program. These are for when that can happen without a mistake, such as in a hash,
+# or with numbers that somebody else has sent. Those with `wrapping` are single instructions, like those for bits.
+# Without the bits that have no place, as in `hash.wrappingMultiply(16777619)`: `u8(255).wrappingAdd(1)` is 0.
+export def i8.wrappingAdd(self: i8, other: i8) -> i8 & MustUse = self.wrappingAdd(other)
+export def i8.wrappingSubtract(self: i8, other: i8) -> i8 & MustUse = self.wrappingSubtract(other)
+export def i8.wrappingMultiply(self: i8, other: i8) -> i8 & MustUse = self.wrappingMultiply(other)
+# `None` if the result does not fit, as in `count.checkedMultiply(size).okOr(TooLarge())?`
+export def i8.checkedAdd(self: i8, other: i8) -> Option[i8] & MustUse = if addOverflows(self, other): None else: Some(self.wrappingAdd(other))
+export def i8.checkedSubtract(self: i8, other: i8) -> Option[i8] & MustUse = if subtractOverflows(self, other): None else: Some(self.wrappingSubtract(other))
+export def i8.checkedMultiply(self: i8, other: i8) -> Option[i8] & MustUse = if multiplyOverflows(self, other): None else: Some(self.wrappingMultiply(other))
+# The nearest number that fits: `i8(100).saturatingAdd(100)` is 127, and `u8(3).saturatingSubtract(5)` is 0.
+export def i8.saturatingAdd(self: i8, other: i8) -> i8 & MustUse = if not addOverflows(self, other): self.wrappingAdd(other) elif other < 0: -128 else: 127
+export def i8.saturatingSubtract(self: i8, other: i8) -> i8 & MustUse = if not subtractOverflows(self, other): self.wrappingSubtract(other) elif other < 0: 127 else: -128
+export def i8.saturatingMultiply(self: i8, other: i8) -> i8 & MustUse = if not multiplyOverflows(self, other): self.wrappingMultiply(other) elif (self < 0) == (other < 0): 127 else: -128
+export def i16.wrappingAdd(self: i16, other: i16) -> i16 & MustUse = self.wrappingAdd(other)
+export def i16.wrappingSubtract(self: i16, other: i16) -> i16 & MustUse = self.wrappingSubtract(other)
+export def i16.wrappingMultiply(self: i16, other: i16) -> i16 & MustUse = self.wrappingMultiply(other)
+export def i16.checkedAdd(self: i16, other: i16) -> Option[i16] & MustUse = if addOverflows(self, other): None else: Some(self.wrappingAdd(other))
+export def i16.checkedSubtract(self: i16, other: i16) -> Option[i16] & MustUse = if subtractOverflows(self, other): None else: Some(self.wrappingSubtract(other))
+export def i16.checkedMultiply(self: i16, other: i16) -> Option[i16] & MustUse = if multiplyOverflows(self, other): None else: Some(self.wrappingMultiply(other))
+export def i16.saturatingAdd(self: i16, other: i16) -> i16 & MustUse = if not addOverflows(self, other): self.wrappingAdd(other) elif other < 0: -32768 else: 32767
+export def i16.saturatingSubtract(self: i16, other: i16) -> i16 & MustUse = if not subtractOverflows(self, other): self.wrappingSubtract(other) elif other < 0: 32767 else: -32768
+export def i16.saturatingMultiply(self: i16, other: i16) -> i16 & MustUse = if not multiplyOverflows(self, other): self.wrappingMultiply(other) elif (self < 0) == (other < 0): 32767 else: -32768
+export def i32.wrappingAdd(self: i32, other: i32) -> i32 & MustUse = self.wrappingAdd(other)
+export def i32.wrappingSubtract(self: i32, other: i32) -> i32 & MustUse = self.wrappingSubtract(other)
+export def i32.wrappingMultiply(self: i32, other: i32) -> i32 & MustUse = self.wrappingMultiply(other)
+export def i32.checkedAdd(self: i32, other: i32) -> Option[i32] & MustUse = if addOverflows(self, other): None else: Some(self.wrappingAdd(other))
+export def i32.checkedSubtract(self: i32, other: i32) -> Option[i32] & MustUse = if subtractOverflows(self, other): None else: Some(self.wrappingSubtract(other))
+export def i32.checkedMultiply(self: i32, other: i32) -> Option[i32] & MustUse = if multiplyOverflows(self, other): None else: Some(self.wrappingMultiply(other))
+export def i32.saturatingAdd(self: i32, other: i32) -> i32 & MustUse = if not addOverflows(self, other): self.wrappingAdd(other) elif other < 0: -2147483648 else: 2147483647
+export def i32.saturatingSubtract(self: i32, other: i32) -> i32 & MustUse = if not subtractOverflows(self, other): self.wrappingSubtract(other) elif other < 0: 2147483647 else: -2147483648
+export def i32.saturatingMultiply(self: i32, other: i32) -> i32 & MustUse = if not multiplyOverflows(self, other): self.wrappingMultiply(other) elif (self < 0) == (other < 0): 2147483647 else: -2147483648
+export def i64.wrappingAdd(self: i64, other: i64) -> i64 & MustUse = self.wrappingAdd(other)
+export def i64.wrappingSubtract(self: i64, other: i64) -> i64 & MustUse = self.wrappingSubtract(other)
+export def i64.wrappingMultiply(self: i64, other: i64) -> i64 & MustUse = self.wrappingMultiply(other)
+export def i64.checkedAdd(self: i64, other: i64) -> Option[i64] & MustUse = if addOverflows(self, other): None else: Some(self.wrappingAdd(other))
+export def i64.checkedSubtract(self: i64, other: i64) -> Option[i64] & MustUse = if subtractOverflows(self, other): None else: Some(self.wrappingSubtract(other))
+export def i64.checkedMultiply(self: i64, other: i64) -> Option[i64] & MustUse = if multiplyOverflows(self, other): None else: Some(self.wrappingMultiply(other))
+export def i64.saturatingAdd(self: i64, other: i64) -> i64 & MustUse = if not addOverflows(self, other): self.wrappingAdd(other) elif other < 0: -9223372036854775808 else: 9223372036854775807
+export def i64.saturatingSubtract(self: i64, other: i64) -> i64 & MustUse = if not subtractOverflows(self, other): self.wrappingSubtract(other) elif other < 0: 9223372036854775807 else: -9223372036854775808
+export def i64.saturatingMultiply(self: i64, other: i64) -> i64 & MustUse = if not multiplyOverflows(self, other): self.wrappingMultiply(other) elif (self < 0) == (other < 0): 9223372036854775807 else: -9223372036854775808
+export def u8.wrappingAdd(self: u8, other: u8) -> u8 & MustUse = self.wrappingAdd(other)
+export def u8.wrappingSubtract(self: u8, other: u8) -> u8 & MustUse = self.wrappingSubtract(other)
+export def u8.wrappingMultiply(self: u8, other: u8) -> u8 & MustUse = self.wrappingMultiply(other)
+export def u8.checkedAdd(self: u8, other: u8) -> Option[u8] & MustUse = if addOverflows(self, other): None else: Some(self.wrappingAdd(other))
+export def u8.checkedSubtract(self: u8, other: u8) -> Option[u8] & MustUse = if subtractOverflows(self, other): None else: Some(self.wrappingSubtract(other))
+export def u8.checkedMultiply(self: u8, other: u8) -> Option[u8] & MustUse = if multiplyOverflows(self, other): None else: Some(self.wrappingMultiply(other))
+export def u8.saturatingAdd(self: u8, other: u8) -> u8 & MustUse = if not addOverflows(self, other): self.wrappingAdd(other) else: 255
+export def u8.saturatingSubtract(self: u8, other: u8) -> u8 & MustUse = if not subtractOverflows(self, other): self.wrappingSubtract(other) else: 0
+export def u8.saturatingMultiply(self: u8, other: u8) -> u8 & MustUse = if not multiplyOverflows(self, other): self.wrappingMultiply(other) else: 255
+export def u16.wrappingAdd(self: u16, other: u16) -> u16 & MustUse = self.wrappingAdd(other)
+export def u16.wrappingSubtract(self: u16, other: u16) -> u16 & MustUse = self.wrappingSubtract(other)
+export def u16.wrappingMultiply(self: u16, other: u16) -> u16 & MustUse = self.wrappingMultiply(other)
+export def u16.checkedAdd(self: u16, other: u16) -> Option[u16] & MustUse = if addOverflows(self, other): None else: Some(self.wrappingAdd(other))
+export def u16.checkedSubtract(self: u16, other: u16) -> Option[u16] & MustUse = if subtractOverflows(self, other): None else: Some(self.wrappingSubtract(other))
+export def u16.checkedMultiply(self: u16, other: u16) -> Option[u16] & MustUse = if multiplyOverflows(self, other): None else: Some(self.wrappingMultiply(other))
+export def u16.saturatingAdd(self: u16, other: u16) -> u16 & MustUse = if not addOverflows(self, other): self.wrappingAdd(other) else: 65535
+export def u16.saturatingSubtract(self: u16, other: u16) -> u16 & MustUse = if not subtractOverflows(self, other): self.wrappingSubtract(other) else: 0
+export def u16.saturatingMultiply(self: u16, other: u16) -> u16 & MustUse = if not multiplyOverflows(self, other): self.wrappingMultiply(other) else: 65535
+export def u32.wrappingAdd(self: u32, other: u32) -> u32 & MustUse = self.wrappingAdd(other)
+export def u32.wrappingSubtract(self: u32, other: u32) -> u32 & MustUse = self.wrappingSubtract(other)
+export def u32.wrappingMultiply(self: u32, other: u32) -> u32 & MustUse = self.wrappingMultiply(other)
+export def u32.checkedAdd(self: u32, other: u32) -> Option[u32] & MustUse = if addOverflows(self, other): None else: Some(self.wrappingAdd(other))
+export def u32.checkedSubtract(self: u32, other: u32) -> Option[u32] & MustUse = if subtractOverflows(self, other): None else: Some(self.wrappingSubtract(other))
+export def u32.checkedMultiply(self: u32, other: u32) -> Option[u32] & MustUse = if multiplyOverflows(self, other): None else: Some(self.wrappingMultiply(other))
+export def u32.saturatingAdd(self: u32, other: u32) -> u32 & MustUse = if not addOverflows(self, other): self.wrappingAdd(other) else: 4294967295
+export def u32.saturatingSubtract(self: u32, other: u32) -> u32 & MustUse = if not subtractOverflows(self, other): self.wrappingSubtract(other) else: 0
+export def u32.saturatingMultiply(self: u32, other: u32) -> u32 & MustUse = if not multiplyOverflows(self, other): self.wrappingMultiply(other) else: 4294967295
+export def u64.wrappingAdd(self: u64, other: u64) -> u64 & MustUse = self.wrappingAdd(other)
+export def u64.wrappingSubtract(self: u64, other: u64) -> u64 & MustUse = self.wrappingSubtract(other)
+export def u64.wrappingMultiply(self: u64, other: u64) -> u64 & MustUse = self.wrappingMultiply(other)
+export def u64.checkedAdd(self: u64, other: u64) -> Option[u64] & MustUse = if addOverflows(self, other): None else: Some(self.wrappingAdd(other))
+export def u64.checkedSubtract(self: u64, other: u64) -> Option[u64] & MustUse = if subtractOverflows(self, other): None else: Some(self.wrappingSubtract(other))
+export def u64.checkedMultiply(self: u64, other: u64) -> Option[u64] & MustUse = if multiplyOverflows(self, other): None else: Some(self.wrappingMultiply(other))
+export def u64.saturatingAdd(self: u64, other: u64) -> u64 & MustUse = if not addOverflows(self, other): self.wrappingAdd(other) else: 18446744073709551615
+export def u64.saturatingSubtract(self: u64, other: u64) -> u64 & MustUse = if not subtractOverflows(self, other): self.wrappingSubtract(other) else: 0
+export def u64.saturatingMultiply(self: u64, other: u64) -> u64 & MustUse = if not multiplyOverflows(self, other): self.wrappingMultiply(other) else: 18446744073709551615
+# If the result does not fit. Also a single instruction, for every whole number.
+def addOverflows(a: T, b: T) -> bool for T: type = addOverflows(a, b)
+def subtractOverflows(a: T, b: T) -> bool for T: type = subtractOverflows(a, b)
+def multiplyOverflows(a: T, b: T) -> bool for T: type = multiplyOverflows(a, b)
+
 # With zeros in front until there are this many digits, such as `07`. A `-` is no digit, so it comes in addition.
 export def i8.toDigits(self: i8, digits: i32) -> String & MustUse = withZeros(self.toString(), digits)
 export def i16.toDigits(self: i16, digits: i32) -> String & MustUse = withZeros(self.toString(), digits)
