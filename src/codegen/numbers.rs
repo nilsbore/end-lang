@@ -56,6 +56,9 @@ pub fn binary(prim: Prim, a: i64, op: BinaryOp, b: i64) -> Result<i64, Wrong> {
     if let Some(found) = compares(op, Some(a.cmp(&b))) {
         return Ok(found as i64);
     }
+    if let (BinaryOp::AddOverflows | BinaryOp::SubOverflows | BinaryOp::MulOverflows, Some(plain)) = (op, op.plain()) {
+        return Ok(arithmetic(prim, a, plain, b).is_err() as i64);
+    }
     arithmetic(prim, a, op, b).map(|value| value as i64)
 }
 
@@ -84,16 +87,28 @@ pub fn arithmetic(prim: Prim, a: i128, op: BinaryOp, b: i128) -> Result<i128, Wr
             Some(match op {
                 BinaryOp::ShiftRight => a >> b,
                 // What does not fit any more is gone.
-                _ => {
-                    let size = 1i128 << bits;
-                    let kept = (a << b).rem_euclid(size);
-                    if signed && kept >= size / 2 { kept - size } else { kept }
-                }
+                _ => wrapped(bits, signed, a << b),
             })
+        }
+        BinaryOp::WrappingAdd | BinaryOp::WrappingSub | BinaryOp::WrappingMul => {
+            let Prim::Int(bits, signed) = prim else { return Err(Wrong::Stops("this is no arithmetic")) };
+            Some(wrapped(bits, signed, match op {
+                BinaryOp::WrappingAdd => a + b,
+                BinaryOp::WrappingSub => a - b,
+                // Two of 64 bits can need all 128, but only the lower half matters.
+                _ => a.wrapping_mul(b),
+            }))
         }
         _ => return Err(Wrong::Stops("this is no arithmetic")),
     };
     result.filter(|value| fits(prim, *value)).ok_or(OVERFLOW)
+}
+
+/// Only the bits that there is a place for
+fn wrapped(bits: u8, signed: bool, value: i128) -> i128 {
+    let size = 1i128 << bits;
+    let kept = value.rem_euclid(size);
+    if signed && kept >= size / 2 { kept - size } else { kept }
 }
 
 pub fn negate(prim: Prim, value: i64) -> Result<i64, Wrong> {
@@ -202,6 +217,13 @@ mod tests {
         assert_eq!(binary(I32, 1, BinaryOp::ShiftLeft, 32), Err(Wrong::Stops(SHIFT_TOO_FAR)));
         assert_eq!(binary(I32, 1, BinaryOp::ShiftRight, -1), Err(Wrong::Stops(SHIFT_TOO_FAR)));
         assert_eq!(negate(Prim::Int(8, true), -128), Err(OVERFLOW));
+        assert_eq!(binary(U64, -1, BinaryOp::WrappingMul, -1), Ok(1));
+        assert_eq!(binary(U64, 0, BinaryOp::WrappingSub, 1), Ok(-1));
+        assert_eq!(binary(I32, i32::MAX as i64, BinaryOp::WrappingAdd, 1), Ok(i32::MIN as i64));
+        assert_eq!(binary(Prim::Int(64, true), i64::MIN, BinaryOp::WrappingMul, -1), Ok(i64::MIN));
+        assert_eq!(binary(U64, -1, BinaryOp::MulOverflows, -1), Ok(1));
+        assert_eq!(binary(U64, -1, BinaryOp::MulOverflows, 1), Ok(0));
+        assert_eq!(binary(U64, 0, BinaryOp::SubOverflows, 1), Ok(1));
         assert_eq!(convert(I32, Prim::Char, 0xD800), Err(Wrong::DoesNotFit(Prim::Char)));
         assert_eq!(convert(U64, I32, -1), Err(Wrong::DoesNotFit(I32)));
     }

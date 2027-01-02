@@ -1550,6 +1550,22 @@ let key = key.shiftLeft(8).bitOr(u32(byte))
 - [ ] Counting bits, and turning them around (`rotateLeft`), if something needs it
 - [ ] `0xff.bitOr(x)` is about an `i32`, as with all methods of a number that is written out. Otherwise, it has to be `u32(0xff)`, or the second one
 
+#### Arithmetic that may not fit
+
+Decided and built on 2027-01-02.
+
+```python
+let hash = hash.bitXor(u32(byte)).wrappingMultiply(16777619)
+let bytes = count.checkedMultiply(size).okOr(TooLarge())?
+let volume = volume.saturatingAdd(10)
+```
+
+- `+`, `-` and `*` still stop the program, also with `--release`. That is right for nearly all programs, and these are for when it can happen without a mistake. Without them, a hash needed a larger type and a `%`, and an `i64` has no larger one
+- **Three kinds,** as in Rust: `wrapping`, `checked` and `saturating`. They end with `Add`, `Subtract` and `Multiply`, like the traits of the operators. No operators such as `&+` in Swift, for the same reasons as with bits
+- `wrappingAdd` and `addOverflows`, which only the prelude can use, are each a `BinaryOp`. The other two are written in End with these. So LLVM makes a single multiplication from `checkedMultiply`
+- [x] All nine methods for all whole numbers
+- [ ] `checkedDivide`, and a `checked` form of `-x`, if something needs it. `0.checkedSubtract(x)` is the second one
+
 #### Assigning to what a call gives
 
 Decided and built on 2027-01-01.

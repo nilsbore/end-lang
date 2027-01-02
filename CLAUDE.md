@@ -801,6 +801,8 @@ def main() -> () =
 - `price.toFixed(2)` has exactly two digits after the point, `month.toDigits(2)` at least two, as in `07`, and `name.padEnd(20)` and `count.toString().padStart(9)` make columns
 - `0xff`, `0b101` and `0o755` are whole numbers, also in patterns. For bits, there are methods and no operators: `a.bitAnd(b)`, `bitOr`, `bitXor`, `bitNot()`, `shiftLeft(n)` and `shiftRight(n)`. What `shiftLeft` moves
   out is gone without an overflow, `shiftRight` keeps the sign, and an `n` that is negative or not less than the number of bits stops the program
+- `+`, `-` and `*` stop the program if the result of whole numbers does not fit. `a.wrappingAdd(b)` leaves out the bits that have no place, for hashes. `a.checkedAdd(b)` is an `Option`, for numbers from others, as in
+  `count.checkedMultiply(size).okOr(TooLarge())?`. `a.saturatingAdd(b)` is the nearest number that fits. All three exist for `Add`, `Subtract` and `Multiply`
 - `i32(x)`, `f64(x)`, `char(x)` and so on convert numbers. They stop the program if the value does not fit
 - Implement `ToString` to print a type, `Equal` for `==`, and `Order` for `<` and `sort`. For types with fields, `def ToString & T` is enough. A key of a `Map` needs
   `Equal` and `Hash`, which can use the hash of a tuple: `(p.x, p.y).hash()`
@@ -1407,7 +1409,7 @@ Rules that are easy to miss:
 - Only a loop with a `break` is an `ExprKind::Loop`, and only one with a `continue` has a `Round` around its body. All that leaves something early has to end the variables on
   the way: `Builder::end_since` in `borrows.rs`, and `Lowering::jump`, which also keeps a `Cleanup` until there
 - `a += b` is in `assign_with`. For numbers, the other side goes into a variable first, and then every computed index (`same_place`), so that the place is only found once. All others call a method with a `mut`, which is looked up after the other side too. `const n += 1` is already `const n = n + 1` after the parser
-- Calls of `bitAnd` and so on become a `BinaryOp` once a body is checked (`write_bits`), so they are single instructions. Their bodies in the prelude are never compiled into a call. How far a number is shifted stays an `i32` in the typed tree, and `Value::Count` converts it
+- Calls of `bitAnd` and so on become a `BinaryOp` once a body is checked (`write_bits`), so they are single instructions. Their bodies in the prelude are never compiled into a call. The same goes for `wrappingAdd` and so on, and for `addOverflows` of the prelude, which `checkedAdd` and `saturatingAdd` are made from. How far a number is shifted stays an `i32` in the typed tree, and `Value::Count` converts it
 - `f"{a} b"` calls `shownText` of the prelude for each value, and puts the results together with `+`, or with `joined` if there are more than three parts, whichever is faster. A format calls the methods of the library, also if the type has one with the same name (`with_digits` and `formatted`). After `body.rs`, nothing knows about such texts
 - A function with a `yield` (`Func::has_yield`) is a generator. Its `typed::Body` has the type of its values in `yields`, and no `hidden`, and the body itself gives nothing. `BodyChecker::yielded` says if a `yield` or `?` belongs to it. In `borrows.rs`, a value leaves
   like a result, and at the `Event::Pause` after that, nobody may still need a `mut`.

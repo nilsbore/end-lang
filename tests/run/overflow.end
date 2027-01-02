@@ -1,0 +1,115 @@
+# Arithmetic for numbers that may not fit. All pairs of `i8` and `u8` are compared with what `i32` gives, and the larger types at their limits.
+
+def fitting(n: i32, low: i32, high: i32) -> Option[i32] = if n < low or n > high: None else: Some(n)
+
+def wrapped(n: i32, low: i32) -> i32 =
+    let rest = (n - low) % 256
+    low + (if rest < 0: rest + 256 else: rest)
+
+def small() -> () =
+    for a in range(-128, 128):
+        for b in range(-128, 128):
+            let (x, y) = (i8(a), i8(b))
+            for (n, wrapping, checked, nearest) in [
+                (a + b, x.wrappingAdd(y), x.checkedAdd(y), x.saturatingAdd(y)),
+                (a - b, x.wrappingSubtract(y), x.checkedSubtract(y), x.saturatingSubtract(y)),
+                (a * b, x.wrappingMultiply(y), x.checkedMultiply(y), x.saturatingMultiply(y)),
+            ]:
+                if i32(wrapping) != wrapped(n, -128): panic(f"i8 wrapping: {a} {b}")
+                if checked.map(fn(c) => i32(c)) != fitting(n, -128, 127): panic(f"i8 checked: {a} {b}")
+                if i32(nearest) != max(-128, min(127, n)): panic(f"i8 saturating: {a} {b}")
+            let (c, d) = (a + 128, b + 128)
+            let (x, y) = (u8(c), u8(d))
+            for (n, wrapping, checked, nearest) in [
+                (c + d, x.wrappingAdd(y), x.checkedAdd(y), x.saturatingAdd(y)),
+                (c - d, x.wrappingSubtract(y), x.checkedSubtract(y), x.saturatingSubtract(y)),
+                (c * d, x.wrappingMultiply(y), x.checkedMultiply(y), x.saturatingMultiply(y)),
+            ]:
+                if i32(wrapping) != wrapped(n, 0): panic(f"u8 wrapping: {c} {d}")
+                if checked.map(fn(c) => i32(c)) != fitting(n, 0, 255): panic(f"u8 checked: {c} {d}")
+                if i32(nearest) != max(0, min(255, n)): panic(f"u8 saturating: {c} {d}")
+
+def i16s() -> () =
+    let all: Vec[i16] = [-32768, -32767, -1, 0, 1, 2, 256, 32767]
+    for a in all:
+        let line: Vec[String] = []
+        for b in all:
+            line.mut.push(f"{a.wrappingAdd(b)} {a.checkedAdd(b)} {a.saturatingAdd(b)}")
+            line.mut.push(f"{a.wrappingSubtract(b)} {a.checkedSubtract(b)} {a.saturatingSubtract(b)}")
+            line.mut.push(f"{a.wrappingMultiply(b)} {a.checkedMultiply(b)} {a.saturatingMultiply(b)}")
+        print(join(line, ", "))
+
+def i32s() -> () =
+    let all: Vec[i32] = [-2147483648, -2147483647, -1, 0, 1, 2, 65536, 2147483647]
+    for a in all:
+        let line: Vec[String] = []
+        for b in all:
+            line.mut.push(f"{a.wrappingAdd(b)} {a.checkedAdd(b)} {a.saturatingAdd(b)}")
+            line.mut.push(f"{a.wrappingSubtract(b)} {a.checkedSubtract(b)} {a.saturatingSubtract(b)}")
+            line.mut.push(f"{a.wrappingMultiply(b)} {a.checkedMultiply(b)} {a.saturatingMultiply(b)}")
+        print(join(line, ", "))
+
+def i64s() -> () =
+    let all: Vec[i64] = [-9223372036854775808, -9223372036854775807, -1, 0, 1, 2, 4294967296, 9223372036854775807]
+    for a in all:
+        let line: Vec[String] = []
+        for b in all:
+            line.mut.push(f"{a.wrappingAdd(b)} {a.checkedAdd(b)} {a.saturatingAdd(b)}")
+            line.mut.push(f"{a.wrappingSubtract(b)} {a.checkedSubtract(b)} {a.saturatingSubtract(b)}")
+            line.mut.push(f"{a.wrappingMultiply(b)} {a.checkedMultiply(b)} {a.saturatingMultiply(b)}")
+        print(join(line, ", "))
+
+def u16s() -> () =
+    let all: Vec[u16] = [0, 1, 1, 2, 256, 65535]
+    for a in all:
+        let line: Vec[String] = []
+        for b in all:
+            line.mut.push(f"{a.wrappingAdd(b)} {a.checkedAdd(b)} {a.saturatingAdd(b)}")
+            line.mut.push(f"{a.wrappingSubtract(b)} {a.checkedSubtract(b)} {a.saturatingSubtract(b)}")
+            line.mut.push(f"{a.wrappingMultiply(b)} {a.checkedMultiply(b)} {a.saturatingMultiply(b)}")
+        print(join(line, ", "))
+
+def u32s() -> () =
+    let all: Vec[u32] = [0, 1, 1, 2, 65536, 4294967295]
+    for a in all:
+        let line: Vec[String] = []
+        for b in all:
+            line.mut.push(f"{a.wrappingAdd(b)} {a.checkedAdd(b)} {a.saturatingAdd(b)}")
+            line.mut.push(f"{a.wrappingSubtract(b)} {a.checkedSubtract(b)} {a.saturatingSubtract(b)}")
+            line.mut.push(f"{a.wrappingMultiply(b)} {a.checkedMultiply(b)} {a.saturatingMultiply(b)}")
+        print(join(line, ", "))
+
+def u64s() -> () =
+    let all: Vec[u64] = [0, 1, 1, 2, 4294967296, 18446744073709551615]
+    for a in all:
+        let line: Vec[String] = []
+        for b in all:
+            line.mut.push(f"{a.wrappingAdd(b)} {a.checkedAdd(b)} {a.saturatingAdd(b)}")
+            line.mut.push(f"{a.wrappingSubtract(b)} {a.checkedSubtract(b)} {a.saturatingSubtract(b)}")
+            line.mut.push(f"{a.wrappingMultiply(b)} {a.checkedMultiply(b)} {a.saturatingMultiply(b)}")
+        print(join(line, ", "))
+
+# FNV-1a, which needs a product without its upper half
+def hashed(text: String) -> u32 = text.bytes().fold(u32(2166136261), fn(hash, byte) => hash.bitXor(u32(byte)).wrappingMultiply(16777619))
+
+# The compiler does the same.
+def known: u32 = hashed("foobar")
+def limit: Option[i32] = 2147483647.checkedAdd(1)
+def most: u64 = u64(1).shiftLeft(63).saturatingMultiply(2)
+
+def once(n: i32) -> i32 =
+    print("once")
+    n
+
+def main() -> () =
+    small()
+    i16s()
+    i32s()
+    i64s()
+    u16s()
+    u32s()
+    u64s()
+    print(hashed("foobar") == known, known, limit, most)
+    print([1, 2147483647].map(fn(x) => x.wrappingAdd(1)))
+    print(once(2147483647).saturatingAdd(once(1)))
+    print("fine")

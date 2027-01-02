@@ -30,6 +30,26 @@ pub enum BinaryOp {
     BitXor,
     ShiftLeft,
     ShiftRight,
+    /// Without what does not fit
+    WrappingAdd,
+    WrappingSub,
+    WrappingMul,
+    /// If the result does not fit. These give a `bool`.
+    AddOverflows,
+    SubOverflows,
+    MulOverflows,
+}
+
+impl BinaryOp {
+    /// What is computed without looking if it fits, or only to find that out
+    pub fn plain(self) -> Option<BinaryOp> {
+        Some(match self {
+            BinaryOp::WrappingAdd | BinaryOp::AddOverflows => BinaryOp::Add,
+            BinaryOp::WrappingSub | BinaryOp::SubOverflows => BinaryOp::Sub,
+            BinaryOp::WrappingMul | BinaryOp::MulOverflows => BinaryOp::Mul,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
