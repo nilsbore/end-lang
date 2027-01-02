@@ -2586,6 +2586,13 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
 
     /// Integer arithmetic that stops the program when the result does not fit.
     fn checked(&mut self, op: &str, prim: Prim, left: &str, right: &str, span: &Span) -> String {
+        let (value, overflow) = self.with_overflow(op, prim, left, right);
+        self.panic_if(&overflow, "integer overflow", span);
+        value
+    }
+
+    /// The bits of the result that there is a place for, and if that is not all of it.
+    fn with_overflow(&mut self, op: &str, prim: Prim, left: &str, right: &str) -> (String, String) {
         let Prim::Int(bits, signed) = prim else { unreachable!("{:?}", prim) };
         let sign = if signed { "s" } else { "u" };
         let function = format!("@llvm.{}{}.with.overflow.i{}", sign, op, bits);
@@ -2593,8 +2600,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         let both = self.value(format!("call {{ i{0}, i1 }} {1}(i{0} {2}, i{0} {3})", bits, function, left, right));
         let value = self.value(format!("extractvalue {{ i{}, i1 }} {}, 0", bits, both));
         let overflow = self.value(format!("extractvalue {{ i{}, i1 }} {}, 1", bits, both));
-        self.panic_if(&overflow, "integer overflow", span);
-        value
+        (value, overflow)
     }
 
     fn binary(&mut self, prim: Prim, a: &str, op: BinaryOp, b: &str, span: &Span) -> Result<String, String> {
@@ -2615,6 +2621,12 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             BinaryOp::Greater => comparison("gt", "ogt"),
             BinaryOp::GreaterEq => comparison("ge", "oge"),
             BinaryOp::And | BinaryOp::Or => unreachable!("lowered to branches"),
+            BinaryOp::WrappingAdd => return Ok(self.value(format!("add {} {}, {}", ty, a, b))),
+            BinaryOp::WrappingSub => return Ok(self.value(format!("sub {} {}, {}", ty, a, b))),
+            BinaryOp::WrappingMul => return Ok(self.value(format!("mul {} {}, {}", ty, a, b))),
+            BinaryOp::AddOverflows => return Ok(self.with_overflow("add", prim, a, b).1),
+            BinaryOp::SubOverflows => return Ok(self.with_overflow("sub", prim, a, b).1),
+            BinaryOp::MulOverflows => return Ok(self.with_overflow("mul", prim, a, b).1),
             BinaryOp::BitAnd => return Ok(self.value(format!("and {} {}, {}", ty, a, b))),
             BinaryOp::BitOr => return Ok(self.value(format!("or {} {}, {}", ty, a, b))),
             BinaryOp::BitXor => return Ok(self.value(format!("xor {} {}, {}", ty, a, b))),

@@ -1011,7 +1011,8 @@ impl<'a> Checker<'a> {
                 let (left, right) = (self.input(left)?, self.input(right)?);
                 self.expect(left, right)?;
                 let is_comparison =
-                    matches!(op, BinaryOp::Eq | BinaryOp::NotEq | BinaryOp::Less | BinaryOp::LessEq | BinaryOp::Greater | BinaryOp::GreaterEq);
+                    matches!(op, BinaryOp::Eq | BinaryOp::NotEq | BinaryOp::Less | BinaryOp::LessEq | BinaryOp::Greater | BinaryOp::GreaterEq
+                        | BinaryOp::AddOverflows | BinaryOp::SubOverflows | BinaryOp::MulOverflows);
                 match types.shape(left) {
                     Shape::Plain(_) | Shape::Text if is_comparison => is("i1")?,
                     Shape::Plain(ty) => is(ty)?,
