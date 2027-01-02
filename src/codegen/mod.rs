@@ -7,6 +7,7 @@
 mod build;
 mod characters;
 mod constants;
+mod debug;
 mod emit;
 mod layout;
 mod natives;
@@ -62,9 +63,15 @@ impl File {
         File { path: path.to_string(), lines }
     }
 
-    pub fn position(&self, offset: usize) -> String {
+    /// The line and column, which both start at 1.
+    pub fn line(&self, offset: usize) -> (usize, usize) {
         let line = self.lines.partition_point(|start| *start <= offset);
-        format!("{}:{}:{}", self.path, line, offset - self.lines[line - 1] + 1)
+        (line, offset - self.lines[line - 1] + 1)
+    }
+
+    pub fn position(&self, offset: usize) -> String {
+        let (line, column) = self.line(offset);
+        format!("{}:{}:{}", self.path, line, column)
     }
 }
 
@@ -100,6 +107,8 @@ struct Program<'a> {
     /// they can be computed later, only as far as somebody needs them.
     inlined: Option<Arc<Computed>>,
     is_for_windows: bool,
+    /// If debuggers can look at it.
+    debug: Option<debug::Info>,
 }
 
 /// A graph that is there once, or that was made for one shape.
@@ -154,6 +163,7 @@ impl<'a> Program<'a> {
             checks_promises: false,
             inlined: None,
             is_for_windows: cfg!(windows),
+            debug: None,
         }
     }
 
@@ -352,7 +362,8 @@ pub enum Constants {
 pub type Known<'a> = &'a dyn Fn(&[String]) -> Option<Calls>;
 
 /// The code of every module that needs it, starting with the prelude. `needs` has one for each, or nothing if all do. `sources` are the path and text of
-/// the others. The first of them is the main module. With `tests`, the program runs one of them instead of `main`.
+/// the others. The first of them is the main module. With `tests`, the program runs one of them instead of `main`. `debug` has where all modules are on this computer,
+/// also the prelude, if debuggers can look at the program.
 pub fn generate(
     checked: &Checked,
     sources: &[(String, &str)],
@@ -365,6 +376,7 @@ pub fn generate(
     checks_promises: bool,
     is_optimized: bool,
     is_for_windows: bool,
+    debug: Option<Vec<String>>,
 ) -> Result<Generation, Vec<ModuleError>> {
     let env = &checked.env;
     let modules: Vec<usize> = (0..env.modules.len()).collect();
@@ -386,6 +398,7 @@ pub fn generate(
         println!("{:#?}", program.modules);
     }
     program.is_for_windows = is_for_windows;
+    program.debug = debug.map(|paths| debug::Info { paths, is_optimized });
     program.placed = placed_functions(&program);
     program.has_tests = tests.is_some();
     program.shows_functions = shows_functions;

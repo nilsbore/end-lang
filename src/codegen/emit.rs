@@ -6,6 +6,7 @@
 
 use super::build::{self, Built, Interned};
 use super::constants::Writing;
+use super::debug::{self, Held};
 use super::layout::{Kind as LayoutKind, Layout, Layouts};
 use super::{Ending, Generated, Graph, Program, Start};
 use crate::ast::BinaryOp;
@@ -43,6 +44,9 @@ const UNCHECKED: [&str; 2] = ["panic", "exit"];
 pub const CLOSURE_CODE: u64 = BOX_HEADER;
 const CLOSURE_RELEASE: u64 = BOX_HEADER + 8;
 pub const CLOSURE_CAPTURES: u64 = BOX_HEADER + 16;
+
+/// The size of `end_nowhere` in the runtime.
+const NOWHERE: u64 = 4096;
 
 /// An odd number with bits everywhere.
 const HASH_FACTOR: i64 = 0x9e3779b97f4a7c15u64 as i64;
@@ -164,7 +168,7 @@ pub fn passed_on(signature: &Signature) -> Vec<LocalDef> {
 
 pub struct ModuleWriter<'a> {
     pub program: &'a Program<'a>,
-    module: usize,
+    pub module: usize,
     pub layouts: Layouts<'a>,
     pub interned: Interned,
     /// A type that contains ever larger ones, for the error.
@@ -175,7 +179,7 @@ pub struct ModuleWriter<'a> {
     declared: BTreeMap<String, String>,
     /// Constants and function definitions.
     text: String,
-    declarations: BTreeSet<String>,
+    pub declarations: BTreeSet<String>,
     strings: HashMap<Vec<u8>, String>,
     queue: VecDeque<Instance>,
     queued: HashSet<Instance>,
@@ -186,6 +190,8 @@ pub struct ModuleWriter<'a> {
     pub instances: Option<Vec<(String, Instance)>>,
     /// The constants that this file has.
     pub constants: Writing,
+    /// What debuggers have to know.
+    pub nodes: debug::Nodes,
 }
 
 pub fn const_symbol(env: &Env, id: ConstId) -> String {
@@ -256,7 +262,7 @@ impl ModuleWriter<'_> {
             }
         }
         let module = self.module;
-        let ModuleWriter { text, declarations, mut generated, shown, declared, interned, constants, .. } = self;
+        let ModuleWriter { text, declarations, mut generated, shown, declared, interned, constants, nodes, .. } = self;
         if let Some(shown) = shown {
             let path = if module == CONSTANTS { "-constants" } else { &program.env.modules[module].path };
             let declared: String = declared.into_values().collect();
@@ -267,6 +273,7 @@ impl ModuleWriter<'_> {
             generated.text.push('\n');
         }
         generated.text += &text;
+        generated.text += &nodes.write();
         (generated, constants.later)
     }
 }
@@ -306,6 +313,7 @@ impl<'a> ModuleWriter<'a> {
             generated: Generated::default(),
             instances: None,
             constants: Writing::default(),
+            nodes: debug::Nodes::default(),
         }
     }
 
@@ -893,7 +901,7 @@ impl<'a> ModuleWriter<'a> {
             }
             _ => unreachable!("these have a graph"),
         };
-        Ok(Code { text, calls: called, next_steps: None })
+        Ok(Code { text, calls: called, next_steps: None, subprogram: None })
     }
 
     /// The module of the source code of a function.
@@ -918,25 +926,29 @@ impl<'a> ModuleWriter<'a> {
     /// The last form of a function as LLVM code, once it is checked.
     fn compile(&mut self, instance: &Instance, symbol: &str, signature: &Signature) -> Result<Code, String> {
         let home = self.home(instance);
-        let Built { mut function, names, calls } = self.form(instance, symbol, signature)?;
+        let mut built = self.form(instance, symbol, signature)?;
+        let Built { function, names, .. } = &mut built;
         let types = &self.interned.types;
-        mir::optimize::lend(types, &mut function);
-        let found = mir::check::annotate(types, &mut function)
-            .and_then(|()| mir::optimize::simplify(types, &mut function))
+        mir::optimize::lend(types, function);
+        let found = mir::check::annotate(types, function)
+            .and_then(|()| mir::optimize::simplify(types, function))
             // Whatever was done before that, only what passes this becomes a program.
-            .and_then(|()| mir::check::check(types, &function));
+            .and_then(|()| mir::check::check(types, function));
         if let Some(shown) = &mut self.shown {
-            *shown += &mir::text::function(types, &function, &names);
+            *shown += &mir::text::function(types, function, names);
             shown.push('\n');
         }
         if let Err(error) = found {
-            let text = mir::text::function(types, &function, &names);
+            let text = mir::text::function(types, function, names);
             panic!("`{}` could use memory wrongly: {}\n{}", symbol, error, text);
         }
         #[cfg(test)]
-        mir::tests::plant_mistakes(types, &function);
+        mir::tests::plant_mistakes(types, function);
+        let (debug, variables) = self.debug_function(instance, &built).unzip();
+        let Built { function, calls, .. } = built;
         let mut writer = FunctionWriter::new(self, home);
-        writer.function(&function, signature)?;
+        writer.debug = debug;
+        writer.function(&function, signature, &variables.unwrap_or_default())?;
         let mut code = writer.finish();
         code.calls.extend(calls);
         if let Instance::Next(..) = instance {
@@ -1005,14 +1017,19 @@ impl<'a> ModuleWriter<'a> {
             _ if gets_function || code.next_steps.is_some() => " inlinehint",
             _ => "",
         };
+        // Without a pointer to the frame, `gdb` stops before the parameters of a recursive call are there.
+        let keeps_frame = self.program.debug.as_ref().map_or(false, |info| !info.is_optimized);
+        let frame = if keeps_frame { " \"frame-pointer\"=\"all\"" } else { "" };
+        let debug = code.subprogram.map_or(String::new(), |node| format!("{} !dbg !{}", frame, node));
         let _ = write!(
             self.text,
-            "\ndefine {}{} {}({}) nounwind{} \"probe-stack\"=\"inline-asm\" {{\nentry:\n{}}}\n",
+            "\ndefine {}{} {}({}) nounwind{} \"probe-stack\"=\"inline-asm\"{} {{\nentry:\n{}}}\n",
             linkage,
             result,
             quote(name),
             numbered.join(", "),
             hint,
+            debug,
             code.text
         );
         self.generated.calls.push((symbol.to_string(), code.calls));
@@ -1305,7 +1322,7 @@ fn maybe(layout: &Layout) -> (&'static str, i64, u64) {
     (tag, some as i64, variants[some][0].0)
 }
 
-fn escape(bytes: &[u8]) -> String {
+pub fn escape(bytes: &[u8]) -> String {
     let mut text = String::new();
     for byte in bytes {
         match byte {
@@ -1329,8 +1346,22 @@ struct FunctionWriter<'m, 'a> {
     body: String,
     /// The address of each variable. For a pointer that is a variable, it is where that is.
     locals: Vec<String>,
+    /// For debuggers, addresses that are not on the stack are kept there, as they would belong to no line where LLVM looks them up again.
+    kept: HashMap<mir::LocalId, String>,
     next: usize,
     calls: Vec<String>,
+    /// If somebody has written this function, and a debugger may show it.
+    debug: Option<debug::Function>,
+}
+
+/// The variables that say where others are, as long as those have a value. For debuggers.
+#[derive(Default)]
+struct Shadows {
+    places: BTreeMap<mir::LocalId, (String, TypeId)>,
+    /// From `mir::check::values`.
+    values: Vec<Vec<mir::check::Bits>>,
+    /// The blocks that lead to each block.
+    before: Vec<Vec<mir::BlockId>>,
 }
 
 /// The finished code of a function.
@@ -1339,6 +1370,8 @@ struct Code {
     calls: Vec<String>,
     /// If it is the `next` of a generator: how many things it does, apart from going somewhere.
     next_steps: Option<usize>,
+    /// What debuggers know it as.
+    subprogram: Option<usize>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -1357,13 +1390,15 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             entry: String::new(),
             body: String::new(),
             locals: Vec::new(),
+            kept: HashMap::new(),
             next: 0,
             calls: Vec::new(),
+            debug: None,
         }
     }
 
     fn finish(self) -> Code {
-        Code { text: self.entry + &self.body, calls: self.calls, next_steps: None }
+        Code { text: self.entry + &self.body, calls: self.calls, next_steps: None, subprogram: self.debug.map(|debug| debug.subprogram) }
     }
 
     fn layout(&mut self, ty: &Ty) -> Result<Rc<Layout>, String> {
@@ -1399,7 +1434,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
     }
 
     /// Everything about memory is a statement already, so this only has to write each of them down.
-    fn function(&mut self, function: &mir::Function, signature: &Signature) -> Result<(), String> {
+    fn function(&mut self, function: &mir::Function, signature: &Signature, variables: &[debug::Variable]) -> Result<(), String> {
         let result = self.ty(function.signature.result);
         let mut passed = 0;
         let mut next_param = || {
@@ -1415,26 +1450,35 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         }
         let captured: Vec<_> = function.captures.iter().map(|id| (function.locals[*id].kind, function.locals[*id].ty)).collect();
         let captured = self.captured(captured.into_iter())?;
+        let mut held = Vec::new();
         for (index, local) in function.locals.iter().enumerate() {
             let ty = self.ty(local.ty);
+            let is_pointer = local.kind == mir::Kind::Pointer && !local.is_lent;
             let is_param = index < function.params();
             if let Some(position) = function.captures.iter().position(|id| *id == index) {
                 let LayoutKind::Tuple(slots) = &captured.kind else { unreachable!("{:?}", captured) };
                 // They stay where they are.
                 let address = self.offset(&last_param, CLOSURE_CAPTURES + slots[position].0);
                 self.locals.push(address);
+                held.push(Held::Register);
                 continue;
             }
-            let address = if local.kind == mir::Kind::Pointer && !local.is_lent && is_param {
+            held.push(Held::Here);
+            let last = held.len() - 1;
+            let address = if is_pointer && is_param {
+                held[last] = Held::Register;
                 next_param()
-            } else if local.kind == mir::Kind::Pointer && !local.is_lent {
+            } else if is_pointer {
+                held[last] = Held::Behind;
                 let space = self.fresh();
                 let _ = writeln!(self.entry, "  {} = alloca ptr, align 8", space);
                 space
             } else if index == function.result && result_pointer.is_some() {
+                held[last] = Held::Register;
                 result_pointer.clone().unwrap_or_default()
             } else if is_param && ty.scalar().is_none() && ty.size > 0 {
                 // Either made for this call, or never changed.
+                held[last] = Held::Register;
                 next_param()
             } else {
                 let space = self.space(ty.size, ty.align);
@@ -1446,11 +1490,33 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             };
             self.locals.push(address);
         }
+        if self.debug.is_some() && !self.module.program.debug.as_ref().map_or(false, |info| info.is_optimized) {
+            for (id, held) in held.iter_mut().enumerate().filter(|(_, held)| **held == Held::Register) {
+                let space = self.fresh();
+                let _ = writeln!(self.entry, "  {} = alloca ptr, align 8", space);
+                self.line(format!("store ptr {}, ptr {}, align 8", self.locals[id], space));
+                self.kept.insert(id, space);
+                *held = Held::Behind;
+            }
+        }
+        let shadows = self.declare(function, variables, &held)?;
         self.line("br label %b0");
         for (index, block) in function.blocks.iter().enumerate() {
             let _ = writeln!(self.body, "b{}:", index);
-            for statement in &block.statements {
+            self.enter(index, &shadows);
+            for (position, statement) in block.statements.iter().enumerate() {
+                let start = self.body.len();
+                if let Some(debug) = &mut self.debug {
+                    self.module.debug_at(debug, Some(&statement.op), &statement.span);
+                }
+                self.forget(&shadows, index, position);
                 self.statement(function, statement)?;
+                self.remember(function, &shadows, index, position)?;
+                self.mark(start);
+            }
+            let start = self.body.len();
+            if let Some(debug) = &mut self.debug {
+                self.module.debug_at(debug, None, &block.span);
             }
             match &block.end {
                 mir::End::Goto(block) => self.line(format!("br label %b{}", block)),
@@ -1477,19 +1543,123 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                     self.line(format!("br i1 {}, label %b{}, label %b{}", found, yes, no));
                 }
                 mir::End::Return if signature.gives_mut => {
-                    let address = self.locals[function.result].clone();
+                    let address = self.local(function.result);
                     let value = self.value(format!("load ptr, ptr {}, align 8", address));
                     self.line(format!("ret ptr {}", value));
                 }
                 mir::End::Return => match result.scalar() {
                     Some(llvm) => {
-                        let address = self.locals[function.result].clone();
+                        let address = self.local(function.result);
                         let value = self.value(format!("load {}, ptr {}, align {}", llvm, address, result.align));
                         self.line(format!("ret {} {}", llvm, value));
                     }
                     None => self.line("ret void"),
                 },
             }
+            self.mark(start);
+            if let Some(debug) = &mut self.debug {
+                debug.leave(index);
+            }
+        }
+        Ok(())
+    }
+
+    // For debuggers
+
+    /// All instructions since then are from the line that comes now.
+    fn mark(&mut self, start: usize) {
+        if let Some(debug) = &self.debug {
+            let marked = debug.mark(&self.body[start..]);
+            self.body.truncate(start);
+            self.body += &marked;
+        }
+    }
+
+    /// Say where variables are. Those that need it get a second one, with their address as long as they have a value.
+    fn declare(&mut self, function: &mir::Function, variables: &[debug::Variable], held: &[Held]) -> Result<Shadows, String> {
+        let mut shadows = Shadows::default();
+        let Some(info) = self.module.program.debug.as_ref().filter(|_| !variables.is_empty()) else { return Ok(shadows) };
+        for variable in variables {
+            let (id, held) = (variable.local, held[variable.local]);
+            let ty = self.ty(function.locals[id].ty);
+            // A function that has captured a pointer has that in its value, which is one more step.
+            let is_captured = function.captures.contains(&id) && function.locals[id].kind == mir::Kind::Pointer;
+            if info.is_optimized || !ty.counted && !is_captured {
+                let address = self.kept.get(&id).unwrap_or(&self.locals[id]).clone();
+                self.line(variable.declare(&address, held == Held::Behind || is_captured));
+                continue;
+            }
+            let shadow = match shadows.places.get(&id) {
+                // Of a generator, whose variables are all in its state.
+                Some((known, _)) => known.clone(),
+                None => {
+                    let shadow = self.fresh();
+                    let _ = writeln!(self.entry, "  {} = alloca ptr, align 8", shadow);
+                    let address = if function.is_given(id) { self.address(function, &mir::Place::local(id))?.0 } else { self.nowhere(ty.size) };
+                    self.line(format!("store ptr {}, ptr {}, align 8", address, shadow));
+                    shadows.places.insert(id, (shadow.clone(), function.locals[id].ty));
+                    shadow
+                }
+            };
+            self.line(variable.declare(&shadow, true));
+        }
+        shadows.places.retain(|_, (_, ty)| self.module.interned.types.get(*ty).counted);
+        if !shadows.places.is_empty() {
+            shadows.values = mir::check::values(&self.module.interned.types, function)?;
+        }
+        shadows.before = vec![Vec::new(); function.blocks.len()];
+        for (index, block) in function.blocks.iter().enumerate() {
+            block.end.targets().into_iter().for_each(|target| shadows.before[target].push(index));
+        }
+        Ok(shadows)
+    }
+
+    /// Where a variable of this size is while it has no value. The scripts for debuggers know this address, and it has nothing in it that looks like a value.
+    fn nowhere(&mut self, size: u64) -> String {
+        if size > NOWHERE {
+            return "null".to_string();
+        }
+        self.module.declarations.insert("@end_nowhere = external global i8".to_string());
+        "@end_nowhere".to_string()
+    }
+
+    /// At the start of a block, some variables can have lost their value on the way.
+    fn enter(&mut self, block: mir::BlockId, shadows: &Shadows) {
+        let Some(debug) = &mut self.debug else { return };
+        let before = shadows.before.get(block).map_or(&[][..], |before| before);
+        debug.enter(before);
+        if shadows.values.is_empty() {
+            return;
+        }
+        let start = self.body.len();
+        let can_have = |id: usize| before.iter().any(|block| shadows.values[*block].last().map_or(false, |live| live.has(id)));
+        for (id, (shadow, ty)) in &shadows.places {
+            if !shadows.values[block][0].has(*id) && can_have(*id) {
+                let nowhere = self.nowhere(self.ty(*ty).size);
+                self.line(format!("store ptr {}, ptr {}, align 8", nowhere, shadow));
+            }
+        }
+        self.mark(start);
+    }
+
+    /// Before a statement takes the value of a variable, nobody can see it any more.
+    fn forget(&mut self, shadows: &Shadows, block: mir::BlockId, position: usize) {
+        let Some(values) = shadows.values.get(block) else { return };
+        for (id, (shadow, ty)) in &shadows.places {
+            if values[position].has(*id) && !values[position + 1].has(*id) {
+                let nowhere = self.nowhere(self.ty(*ty).size);
+                self.line(format!("store ptr {}, ptr {}, align 8", nowhere, shadow));
+            }
+        }
+    }
+
+    /// The value that it gave to one is there.
+    fn remember(&mut self, function: &mir::Function, shadows: &Shadows, block: mir::BlockId, position: usize) -> Result<(), String> {
+        let Some(values) = shadows.values.get(block) else { return Ok(()) };
+        let Op::Assign(id, _) = function.blocks[block].statements[position].op else { return Ok(()) };
+        if let Some((shadow, _)) = shadows.places.get(&id).filter(|_| values[position + 1].has(id)) {
+            let address = self.address(function, &mir::Place::local(id))?.0;
+            self.line(format!("store ptr {}, ptr {}, align 8", address, shadow));
         }
         Ok(())
     }
@@ -1511,6 +1681,14 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
 
     // Places and operands
 
+    /// The address of a variable. For a pointer that is a variable, it is where that is.
+    fn local(&mut self, id: mir::LocalId) -> String {
+        match self.kept.get(&id).cloned() {
+            Some(space) => self.value(format!("load ptr, ptr {}, align 8", space)),
+            None => self.locals[id].clone(),
+        }
+    }
+
     fn offset(&mut self, address: &str, offset: u64) -> String {
         match offset {
             0 => address.to_string(),
@@ -1520,7 +1698,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
 
     /// Where a place is, and its type.
     fn address(&mut self, function: &mir::Function, place: &mir::Place) -> Result<(String, Rc<Type>), String> {
-        let mut address = self.locals[place.local].clone();
+        let mut address = self.local(place.local);
         let local = &function.locals[place.local];
         if local.kind == mir::Kind::Pointer && !local.is_lent && place.local >= function.params() {
             address = self.value(format!("load ptr, ptr {}, align 8", address));
@@ -1977,7 +2155,8 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             }
             mir::Operand::Move(id) => {
                 let ty = self.ty(function.locals[*id].ty);
-                self.copy_bits(&self.locals[*id].clone(), address, &ty);
+                let from = self.local(*id);
+                self.copy_bits(&from, address, &ty);
             }
         }
         Ok(())
@@ -2020,7 +2199,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
             }
             Op::Release(id) => {
                 let ty = self.ty(function.locals[*id].ty);
-                let address = self.locals[*id].clone();
+                let address = self.local(*id);
                 if !self.module.program.checks_promises || !ty.counted || ty.is_contents {
                     return self.count_type(&address, &ty, Count::Release);
                 }
@@ -2041,7 +2220,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
     }
 
     fn assign(&mut self, function: &mir::Function, target: mir::LocalId, value: &mir::Value, span: &Span) -> Result<(), String> {
-        let address = self.locals[target].clone();
+        let address = self.local(target);
         let ty = self.ty(function.locals[target].ty);
         match value {
             mir::Value::Use(operand) | mir::Value::Widen(operand) => self.store_operand(function, operand, &address)?,
@@ -2266,7 +2445,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                     continue;
                 }
                 Arg::Borrow(Input::Place(place)) | Arg::Lend(place) => self.address(function, place)?.0,
-                Arg::Own(mir::Operand::Move(id)) => self.locals[*id].clone(),
+                Arg::Own(mir::Operand::Move(id)) => self.local(*id),
                 Arg::Own(operand) => {
                     let space = self.space(ty.size, ty.align);
                     self.store_operand(function, operand, &space)?;

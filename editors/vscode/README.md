@@ -17,6 +17,26 @@ cd editors/vscode && npm install && ln -s "$PWD" ~/.vscode/extensions/end-lang
 
 If `dacapo` is not in your `PATH`, set `end.dacapo` to where it is.
 
+## Debugging
+
+`dacapo debug` starts `gdb` or `lldb` in a terminal. To set breakpoints in the editor, get the extension CodeLLDB, and the path that `dacapo debug --script` prints, which is another one for each version of it.
+Then this goes into `.vscode/launch.json`, with the name of the package, after a `dacapo build`:
+
+```json
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Debug",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/target/debug/NAME",
+            "initCommands": ["command script import \"/home/me/.cache/end-lang/library/.../end_debugger.py\""]
+        }
+    ]
+}
+```
+
 ## Other editors
 
 Every editor with support for the language server protocol can use `dacapo lsp`.

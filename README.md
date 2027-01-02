@@ -26,6 +26,8 @@ cd hello
 dacapo run
 ```
 
+`dacapo debug` starts `gdb` or `lldb`, which show values as they look in the program.
+
 `dacapo doc --library -o library` writes pages about everything in the library, and `dacapo doc` about the package you are in.
 
 On Windows, `clang` has to be the one of [llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases).

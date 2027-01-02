@@ -1,6 +1,7 @@
 //! The modules of the library that have to be imported, such as `std.random`. A program that does not use them does not
 //! have to check them. What every program can use without that is `checker/prelude.end`.
 
+use crate::checker::PRELUDE_SOURCE;
 use crate::codegen;
 use crate::link;
 use crate::module_system::SourceFile;
@@ -84,6 +85,19 @@ pub fn all() -> Vec<SourceFile> {
     files
 }
 
+/// The file of a module of the library, such as `std/random.end`, and nothing for others.
+pub fn name(module: &str) -> Option<String> {
+    module.starts_with(PREFIX).then(|| format!("{}.end", module))
+}
+
+/// The directory with the whole library in the cache, so that a debugger can show it. Nothing if there is no place for it.
+pub fn written_whole() -> Option<PathBuf> {
+    let names: Vec<String> = MODULES.iter().map(|module| format!("{}{}.end", PREFIX, module.name)).collect();
+    let modules = names.iter().zip(MODULES).map(|(name, module)| (&name[..], module.text));
+    let files: Vec<(&str, &str)> = std::iter::once(("prelude.end", PRELUDE_SOURCE)).chain(modules).collect();
+    write(&files)
+}
+
 /// Add the modules that these files import, and those that they import themselves. They come last.
 pub fn add(files: &mut Vec<SourceFile>) {
     let mut known: BTreeSet<&str> = BTreeSet::new();
@@ -151,7 +165,7 @@ fn source(module: &Module) -> SourceFile {
     }
 }
 
-/// A file with this text, for editors to look at.
+/// A file with this text, for editors and debuggers to look at.
 pub fn written(name: &str, text: &str) -> Option<PathBuf> {
     Some(write(&[(name, text)])?.join(name))
 }

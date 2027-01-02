@@ -85,6 +85,12 @@ void end_shouldStop(const String *message) {
     wanted_message = message;
 }
 
+// Where a debugger finds variables that have no value any more. `emit.rs` knows its size.
+const unsigned char end_nowhere[4096] = {[0 ... 4095] = 0xff};
+
+// Debuggers stop here when something has gone wrong (`debugger.py`), so it must not become a part of its caller.
+__attribute__((noinline)) void end_has_failed(void) { __asm__ volatile(""); }
+
 static _Noreturn void stop_with(const char *message) {
     fflush(stdout);
     if (is_wanted(message)) stop(0);
@@ -92,6 +98,7 @@ static _Noreturn void stop_with(const char *message) {
     if (wanted_message) {
         fprintf(stderr, "the message should have this in it: %.*s\n", (int)wanted_message->length, wanted_message->bytes);
     }
+    end_has_failed();
     stop(101);
 }
 

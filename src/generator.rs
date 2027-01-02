@@ -9,6 +9,7 @@
 //! looks at it again after that, which LLVM leaves out where it is clear.
 
 use crate::checker::types::{Env, Prim, Ty};
+use crate::diagnostics::Span;
 use crate::ir::*;
 use crate::lower::reachable;
 use crate::release::{liveness, place_releases, release, settle, Live, Tracked};
@@ -87,9 +88,17 @@ pub fn split(env: &Env, mut body: Function, params: &[LocalKind], state: &Ty) ->
     }).collect();
 
     let made = make(&body, params, state, &kept, &types, &from);
+    let stored = |(slot, id): (usize, &LocalId)| {
+        let is_shown = |id: &LocalId| body.locals[*id].scope.is_some();
+        // A loop that takes over a parameter has no name for it.
+        let named = Some(id).filter(|id| is_shown(id)).or_else(|| from.get(id).filter(|id| is_shown(id)))?;
+        let LocalDef { name, scope, .. } = &body.locals[*named];
+        Some(Stored { name: name.clone(), scope: scope.clone()?, at: slot + 1, is_option: zero(&body.locals[*id].ty).is_none() })
+    };
+    let stored = kept.iter().enumerate().filter_map(stored).collect();
     let slots = kept.iter().enumerate().map(|(slot, id)| (*id, Slot { at: slot + 1, ty: types[slot].clone(), is_option: zero(&body.locals[*id].ty).is_none() })).collect();
     share_numbers(&mut body);
-    let next = Splitter::split(body, slots, &live, state);
+    let next = Function { stored, ..Splitter::split(body, slots, &live, state) };
     Function { generator: Some(Box::new(Generator { next, slots: types })), ..made }
 }
 
@@ -264,7 +273,7 @@ fn share_numbers(body: &mut Function) {
 fn first_work(blocks: &[Block], mut index: BlockId) -> BlockId {
     for _ in 0..blocks.len() {
         match &blocks[index] {
-            Block { statements, end: End::Goto(next) } if statements.iter().all(|statement| matches!(statement, Statement::Keep(_) | Statement::Give(_))) => index = *next,
+            Block { statements, end: End::Goto(next), .. } if statements.iter().all(|statement| matches!(statement, Statement::Keep(_) | Statement::Give(_))) => index = *next,
             _ => break,
         }
     }
@@ -340,7 +349,7 @@ fn make(body: &Function, params: &[LocalKind], state: &Ty, kept: &[LocalId], typ
     }
     locals.push(LocalDef::new(state.clone(), LocalKind::Owned));
     statements.push(Statement::Assign { target: Place::local(locals.len() - 1), value: Value::Tuple(items), span });
-    let mut made = Function { locals, params: params.len(), blocks: vec![Block { statements, end: End::Return }], ..Function::default() };
+    let mut made = Function { locals, params: params.len(), blocks: vec![Block { statements, end: End::Return, span: 0..0 }], ..Function::default() };
     release(&mut made);
     made
 }
@@ -380,7 +389,9 @@ impl Splitter {
     fn split(body: Function, slots: HashMap<LocalId, Slot>, live: &[Live], state: &Ty) -> Function {
         let result = body.result();
         let mut locals = vec![LocalDef { name: "state".to_string(), ..LocalDef::new(state.clone(), LocalKind::Pointer) }];
-        locals.extend(body.locals.into_iter().map(|local| LocalDef { needs: Vec::new(), ..local }));
+        // Those in the state are in `Function::stored`.
+        let scope = |id: LocalId, scope: Option<Span>| scope.filter(|_| !slots.contains_key(&id));
+        locals.extend(body.locals.into_iter().enumerate().map(|(id, local)| LocalDef { needs: Vec::new(), scope: scope(id, local.scope), ..local }));
         let result_def = locals.pop().expect("there is a result");
         let mut splitter = Splitter { slots, locals, result, blocks: Vec::new(), current: 0, resumed: vec![first_work(&body.blocks, 0)] };
         splitter.blocks.resize_with(body.blocks.len() + 1, Block::default);
@@ -512,6 +523,7 @@ impl Splitter {
                 }
             }
         }
+        self.blocks[self.current].span = block.span;
         let mut end = block.end;
         for target in end.targets_mut() {
             *target += 1;

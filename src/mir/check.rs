@@ -145,8 +145,8 @@ pub struct Checker<'a> {
     pub is_searching: bool,
 }
 
-/// Find out what holds at the start of each block. Where it is not clear that control never gets there, the program will stop.
-pub fn annotate(types: &Types, function: &mut Function) -> Checked<()> {
+/// What holds at the start of each block that can be reached.
+fn search(types: &Types, function: &Function) -> Checked<Vec<Option<State>>> {
     let mut entries: Vec<Option<State>> = vec![None; function.blocks.len()];
     entries[0] = Some(start(types, function));
     // Blocks are roughly in the order in which they run.
@@ -171,6 +171,31 @@ pub fn annotate(types: &Types, function: &mut Function) -> Checked<()> {
             }
         }
     }
+    Ok(entries)
+}
+
+/// The variables with a value that can be used, at the start of each block and after each of its statements. Unlike in `Block::entry`, those that nothing
+/// uses any more are there too. This is for debuggers, so that they never look at memory that was released.
+pub fn values(types: &Types, function: &Function) -> Checked<Vec<Vec<Bits>>> {
+    let entries = search(types, function)?;
+    let follow = |(block, entry): (&Block, Option<State>)| {
+        let mut checker = Checker { types, function, state: entry.unwrap_or_default(), is_searching: true };
+        let mut found = vec![checker.state.live.clone()];
+        for statement in &block.statements {
+            // That only happens where control never gets.
+            if checker.statement(&statement.op).is_err() {
+                checker.state = State::default();
+            }
+            found.push(checker.state.live.clone());
+        }
+        found
+    };
+    Ok(function.blocks.iter().zip(entries).map(follow).collect())
+}
+
+/// Find out what holds at the start of each block. Where it is not clear that control never gets there, the program will stop.
+pub fn annotate(types: &Types, function: &mut Function) -> Checked<()> {
+    let mut entries = search(types, function)?;
     // Such as the end of a `match`. What would be released there does not matter.
     let is_contradictory = |state: State| Checker { types, function, state, is_searching: false }.contradiction().is_some();
     let empty: Vec<_> = entries.iter().map(|entry| entry.clone().map_or(false, is_contradictory)).collect();
