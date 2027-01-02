@@ -1,10 +1,11 @@
-from tools import Show, pick, wrapped
+from tools import Show, Walk, pick, wrapped
 
 export def type Shape = | Circle(i32) | Square(i32, i32)
 
 export def type Point = {x: i32, y: i32 = area(Circle(1))}
 export def type Bag for T: type without copy = {lazy items: Vec[T] = [], size: i32 = 3}
 def Show & Point
+def (Walk & Point).walk(self: Point) -> Iterate[i32] = self.x.walk().map(fn(n) => n * 2)
 
 open Show & Shape
 def show(shape: Shape) -> String = "a shape of " + area(shape).toString()

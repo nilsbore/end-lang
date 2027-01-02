@@ -72,6 +72,9 @@ pub struct Param {
     pub name: Arc<str>,
     /// Its bound is a function such as `(A) -> B`, so it can be copied like one.
     pub is_function: bool,
+    /// What a method such as `numbers: (T) -> Iterate[i32]` of a trait gives. Each implementation has a type of its own for that, which can borrow from
+    /// everything that the method got. So generic code has to expect it.
+    pub is_hidden: bool,
 }
 
 impl PartialOrd for Param {
@@ -333,7 +336,7 @@ mod size_tests {
     /// Whatever is put in for the unknown part has to be found again.
     #[test]
     fn equations_are_solved() {
-        let param = |index: usize| Ty::Param(Param { index, name: ["N", "M", "K"][index].into(), is_function: false });
+        let param = |index: usize| Ty::Param(Param { index, name: ["N", "M", "K"][index].into(), is_function: false, is_hidden: false });
         let unknown = Ty::Meta(0);
         let of = |ty: &Ty| Polynomial::of(ty).unwrap();
         let number = |n: i128| Polynomial::number(n);
@@ -645,6 +648,8 @@ pub struct GenericParam {
     /// Made for a parameter like `x: mut {name: String}`. It points at a value of the caller, so
     /// the function needs to know the exact type.
     pub is_implicit: bool,
+    /// As in `Param`. In a trait, these come after all others, and nobody writes them.
+    pub is_hidden: bool,
     pub written: Written,
     /// What it is if nobody says it. This can mention the parameters before it.
     pub default: Option<Ty>,
@@ -658,7 +663,7 @@ impl GenericParam {
 
     /// As a type, if this is its position.
     pub fn param(&self, index: usize) -> Param {
-        Param { index, name: self.name.clone(), is_function: self.is_function() }
+        Param { index, name: self.name.clone(), is_function: self.is_function(), is_hidden: self.is_hidden }
     }
 
     /// What each field provides, for `T: fields ToJson`.
@@ -765,6 +770,23 @@ pub struct TraitDef {
     /// Types with an implementation that changes them have to say this.
     pub without_copy: bool,
     pub claims: Claims,
+}
+
+impl TraitDef {
+    /// How many arguments somebody can write. After those are the types that each implementation has for itself.
+    pub fn written_args(&self) -> usize {
+        self.generics.iter().filter(|param| !param.is_hidden).count().max(1) - 1
+    }
+
+    pub fn is_hiding(&self) -> bool {
+        self.generics.last().map_or(false, |param| param.is_hidden)
+    }
+
+    /// These arguments, with the types that only an implementation knows as the trait has them, to show them.
+    pub fn with_hidden(&self, ty: &Ty, args: &[Ty]) -> Vec<Ty> {
+        let hidden = self.generics.iter().enumerate().skip(1 + self.written_args());
+        std::iter::once(ty).chain(&args[..self.written_args().min(args.len())]).cloned().chain(hidden.map(|(index, param)| Ty::Param(param.param(index)))).collect()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -993,7 +1015,7 @@ impl Env {
     pub fn is_borrowing(&self, ty: &Ty) -> bool {
         ty.any(&mut |ty| match ty {
             // A function can hold what it borrowed from the place where it was made.
-            Ty::Held(Hold::Ref, _) | Ty::Func(..) | Ty::Own(_) | Ty::Param(Param { is_function: true, .. }) | Ty::Dyn(_) | Ty::Hidden(..) => true,
+            Ty::Held(Hold::Ref, _) | Ty::Func(..) | Ty::Own(_) | Ty::Param(Param { is_function: true, .. } | Param { is_hidden: true, .. }) | Ty::Dyn(_) | Ty::Hidden(..) => true,
             Ty::Named(id, _) => self.borrowing.contains(id),
             Ty::Meet(meet) => meet.named.keys().any(|id| self.borrowing.contains(id)),
             _ => false,
@@ -1084,8 +1106,10 @@ impl Env {
             Owner::Impl(id) => {
                 let def = self.impl_(*id);
                 let mut trait_ = self.trait_(def.trait_.id).name.clone();
-                if !def.trait_.args.is_empty() {
-                    let args: Vec<_> = def.trait_.args.iter().map(|ty| self.symbol(ty)).collect();
+                // The others have this name in them.
+                let args = self.written_args(&def.trait_);
+                if !args.is_empty() {
+                    let args: Vec<_> = args.iter().map(|ty| self.symbol(ty)).collect();
                     trait_ += &format!("[{}]", args.join(","));
                 }
                 format!("{}.{}^{}.", self.modules[def.trait_.id.module].path, trait_, self.symbol(&def.target))
@@ -1217,7 +1241,10 @@ impl Env {
             let def = self.trait_(owner.id);
             let member = &def.members[member];
             let first = member.params.first().map_or(false, |param| is_self(param.ty.unheld()));
-            let problem = if !first {
+            let is_hidden = |ty: &Ty| matches!(ty, Ty::Param(Param { is_hidden: true, .. }));
+            let problem = if member.result.any(&mut |ty| is_hidden(ty)) {
+                "gives another type for each implementation, and nobody would know how large that is. If the trait says `dyn` there, it is always the same"
+            } else if !first {
                 "has no value of the type as its first parameter, so nobody could say which one is meant"
             } else if member.params[1..].iter().any(|param| param.ty.any(is_self)) {
                 "needs two values of the same type, and nobody knows if they are"
@@ -1314,20 +1341,27 @@ impl Env {
         }
     }
 
-    /// A trait with its arguments. Leaves them out when none is known.
-    /// The same for a trait of this type, where arguments that are the default are left out.
+    /// The arguments of a trait that somebody can write.
+    pub fn written_args<'t>(&self, trait_: &'t TraitRef) -> &'t [Ty] {
+        &trait_.args[..self.trait_(trait_.id).written_args().min(trait_.args.len())]
+    }
+
+    /// A trait of this type with its arguments, where arguments that are the default are left out.
     pub fn show_trait_of(&self, ty: &Ty, trait_: &TraitRef) -> String {
         let generics = &self.trait_(trait_.id).generics;
-        let needed = needed_args(generics, &trait_.with(ty)).max(1) - 1;
+        let written = TraitRef { id: trait_.id, args: self.written_args(trait_).to_vec() };
+        let needed = needed_args(generics, &written.with(ty)).max(1) - 1;
         self.show_trait(&TraitRef { id: trait_.id, args: trait_.args[..needed].to_vec() })
     }
 
+    /// Leaves out the arguments when none is known.
     pub fn show_trait(&self, trait_: &TraitRef) -> String {
         let name = &self.trait_(trait_.id).name;
-        if trait_.args.iter().all(|ty| matches!(ty, Ty::Meta(_))) {
+        let args = self.written_args(trait_);
+        if args.iter().all(|ty| matches!(ty, Ty::Meta(_))) {
             return name.clone();
         }
-        let args: Vec<_> = trait_.args.iter().map(|ty| self.show(ty)).collect();
+        let args: Vec<_> = args.iter().map(|ty| self.show(ty)).collect();
         format!("{}[{}]", name, args.join(", "))
     }
 
