@@ -428,8 +428,8 @@ pub fn for_shape(env: &Env, id: FuncId, body: &Body, shape: &PartsShape) -> (Fun
     let whole = env.any_shape(id).expect("it is for all of them");
     let length = shape.len();
     let args = (0..written.generics.len()).map(|index| match index {
-        _ if index == whole => shape.with((0..length).map(|value| Ty::Param(Param { index: whole + value, name: name_of(value), is_function: false, is_hidden: false })).collect()),
-        _ => Ty::Param(Param { index: if index < whole { index } else { index + length - 1 }, name: written.generics[index].name.clone(), is_function: false, is_hidden: false }),
+        _ if index == whole => shape.with((0..length).map(|value| Ty::Param(Param { index: whole + value, name: name_of(value), is_function: false, can_borrow: false })).collect()),
+        _ => Ty::Param(Param { index: if index < whole { index } else { index + length - 1 }, name: written.generics[index].name.clone(), is_function: false, can_borrow: false }),
     });
     let args: Vec<Ty> = args.collect();
     let mut generics = Vec::new();

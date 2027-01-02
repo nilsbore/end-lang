@@ -37,7 +37,8 @@ use crate::parallel;
 use index::Analysis;
 use names::Names;
 use sizes::Sizes;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use infer::{Implementation, Infer};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, OnceLock};
 use typed::{Checked, CheckedModule, Definitions};
 use types::*;
@@ -267,30 +268,77 @@ fn check_all<'a>(
 
 /// Functions with a result such as `-> Show` whose real type would contain itself. Nobody looks into the body of another function before this.
 fn endless_results(env: &Env, checked: &[CheckedModule]) -> Vec<ModuleError> {
-    let mut edges = HashMap::new();
-    for (module, checked) in checked.iter().enumerate() {
-        for (index, body) in checked.funcs.iter().enumerate() {
-            // A generator keeps its variables until it goes on.
-            let kept = body.yields.iter().flat_map(|_| body.locals.iter().map(|local| &local.ty));
-            let types: Vec<&Ty> = body.hidden.iter().chain(kept).collect();
-            if types.is_empty() {
-                continue;
+    let mut wrong = Vec::new();
+    for (module, interface) in checked.iter().enumerate() {
+        for index in 0..interface.funcs.len() {
+            let id = FuncId { module, index };
+            let args: Vec<Ty> = env.func(id).generics.iter().enumerate().map(|(index, param)| Ty::Param(param.param(index))).collect();
+            let mut inside = Inside { env, checked, infer: Infer::new(env, &env.func(id).generics), first: id, seen: HashSet::new(), stack: Vec::new() };
+            if inside.leads_back(id, args) {
+                wrong.push(id);
             }
-            let mut needed = Vec::new();
-            for ty in types {
-                ty.any(&mut |ty| {
-                    if let Ty::Hidden(id, _) = ty {
-                        needed.push(id.func);
-                    }
-                    false
-                });
-            }
-            edges.insert(FuncId { module, index }, needed);
         }
     }
-    let wrong = crate::graph::cycles(&edges).into_iter();
     let message = |id: FuncId| format!("the type that `{}` gives would contain itself, without an end. Use a `dyn`, which is always a single address", env.func(id).name);
-    wrong.map(|id| (id.module, Diagnostic::new(message(id), env.func(id).span.clone()))).collect()
+    wrong.into_iter().map(|id| (id.module, Diagnostic::new(message(id), env.func(id).span.clone()))).collect()
+}
+
+/// Looks for a function in what it gives itself.
+struct Inside<'a> {
+    env: &'a Env,
+    checked: &'a [CheckedModule],
+    infer: Infer<'a>,
+    first: FuncId,
+    /// Those that were looked at, and those that lead to this place.
+    seen: HashSet<(FuncId, Vec<Ty>)>,
+    stack: Vec<(FuncId, Vec<Ty>)>,
+}
+
+/// How often a function can be in the type that it gives, for other types each time.
+const MOST_INSIDE: usize = 16;
+
+impl Inside<'_> {
+    fn leads_back(&mut self, id: FuncId, args: Vec<Ty>) -> bool {
+        let body = &self.checked[id.module].funcs[id.index];
+        // A generator keeps its variables until it goes on.
+        let kept = body.yields.iter().flat_map(|_| body.locals.iter().map(|local| &local.ty));
+        let types: Vec<Ty> = body.hidden.iter().chain(kept).map(|ty| ty.subst(&args)).collect();
+        self.stack.push((id, args));
+        let found = types.iter().any(|ty| self.has_first(ty));
+        self.stack.pop();
+        found
+    }
+
+    fn has_first(&mut self, ty: &Ty) -> bool {
+        let mut hidden = Vec::new();
+        ty.any(&mut |ty| {
+            if let Ty::Hidden(id, args) = ty {
+                hidden.push((*id, args.clone()));
+            }
+            false
+        });
+        hidden.into_iter().any(|(id, args)| match id.of {
+            Giver::Func(func) => {
+                // A circle, or one with larger types each time.
+                let same = self.stack.iter().position(|(other, others)| *other == func && *others == args);
+                let count = self.stack.iter().filter(|(other, _)| *other == func).count();
+                match same {
+                    Some(start) => self.stack[start..].iter().any(|(other, _)| *other == self.first),
+                    None if count > MOST_INSIDE => func == self.first,
+                    None => self.seen.insert((func, args.clone())) && self.leads_back(func, args),
+                }
+            }
+            // For a type parameter, nobody knows yet.
+            Giver::Member(trait_, member) => {
+                let (of_trait, own) = args.split_at(self.env.trait_(trait_).generics.len());
+                let wanted = TraitRef { id: trait_, args: of_trait[1..].to_vec() };
+                let Ok(Implementation::Impl { id: found, args, .. }) = self.infer.implementation(&of_trait[0], &wanted) else { return false };
+                let Some(ty) = self.env.impl_(found).given.get(&member).and_then(|types| types.get(id.part)) else { return false };
+                let args: Vec<Ty> = args.iter().map(|ty| self.infer.resolve(ty)).chain(own.iter().cloned()).collect();
+                self.has_first(&ty.subst(&args))
+            }
+        })
+    }
 }
 
 /// Constants that are used as sizes, or look like that, and whose value is not in the text.

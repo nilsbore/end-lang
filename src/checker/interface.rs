@@ -3,7 +3,7 @@
 
 use super::index::{Index, Kind, Suggestion, Target, Use, MARKER};
 use super::foreign;
-use super::infer::{matches, Infer};
+use super::infer::Infer;
 use super::names::{self, Names};
 use super::permissions::{is_mut, passing, Passing};
 use super::offers;
@@ -24,7 +24,7 @@ pub struct TypeParam {
     /// As in `for F: (A) -> B`.
     pub is_function: bool,
     /// What a method of a trait gives, as in `Param`.
-    pub is_hidden: bool,
+    pub can_borrow: bool,
 }
 
 /// `dyn (A) -> B`
@@ -43,11 +43,11 @@ fn is_function(ty: &Type) -> bool {
 
 impl TypeParam {
     fn param(&self, index: usize) -> Param {
-        Param { index, name: self.name.clone(), is_function: self.is_function, is_hidden: self.is_hidden }
+        Param { index, name: self.name.clone(), is_function: self.is_function, can_borrow: self.can_borrow }
     }
 
     pub fn of(param: &GenericParam) -> Self {
-        TypeParam { name: param.name.clone(), is_size: param.is_size, is_function: param.is_function(), is_hidden: param.is_hidden }
+        TypeParam { name: param.name.clone(), is_size: param.is_size, is_function: param.is_function(), can_borrow: param.can_borrow }
     }
 }
 
@@ -83,34 +83,6 @@ fn mentioned<'t>(ty: &'t Type, names: &mut Vec<&'t str>) {
     }
 }
 
-/// Why a trait cannot be used everywhere.
-fn says_nothing(def: &TraitDef) -> String {
-    let is_hidden = |ty: &Ty| ty.any(&mut |ty| matches!(ty, Ty::Param(Param { is_hidden: true, .. })));
-    let member = def.members.iter().find(|member| is_hidden(&member.result)).expect("a trait has these types from its methods");
-    let param = def.generics.iter().find(|param| param.is_hidden).expect("it has one");
-    format!("Each implementation of `{}` has a type of its own for the `{}` that `{}` gives", def.name, param.name, member.name)
-}
-
-/// Whether there can be a trait or function type in what the methods of a trait give. Most traits have none, and need nothing from the modules around theirs.
-fn may_hide(names: &[Names], module: usize, def: &ast::Trait) -> bool {
-    fn is_any(ty: &Type, test: &dyn Fn(&str) -> bool) -> bool {
-        match ty {
-            Type::Func(..) => true,
-            Type::Ident(name) => name.path.first().map_or(false, |(name, _)| test(name)) || name.type_args.iter().any(|(ty, _)| is_any(ty, test)),
-            Type::Tuple(types) => types.iter().any(|(ty, _)| is_any(ty, test)),
-            Type::Struct(items) => items.iter().any(|item| is_any(&item.ty.0, test)),
-            Type::Intersection(a, b) => is_any(&a.0, test) || is_any(&b.0, test),
-            Type::Permission(_, ty) => is_any(&ty.0, test),
-            _ => false,
-        }
-    }
-    let is_param = |name: &str| def.generics.args.iter().any(|param| param.name == name);
-    let is_trait = |names: &Names, name: &str| matches!(names.defined.get(name).map(|def| def.symbol), Some(Symbol::Trait(_)));
-    let is_imported = |name: &str| names[module].imports.iter().any(|import| import.items.iter().any(|item| **item == *name));
-    let test = |name: &str| !is_param(name) && (is_trait(&names[module], name) || is_trait(&names[PRELUDE], name) || is_imported(name));
-    def.members.iter().any(|item| matches!(&item.ty.0, Type::Func(_, result) if is_any(&result.0, &test)))
-}
-
 /// Resolves the types written in one module.
 pub struct Resolver<'a> {
     /// All modules, as `names[module]`.
@@ -126,11 +98,6 @@ pub struct Resolver<'a> {
     /// The types and traits whose defaults are being looked up, and the defaults of those that were.
     filling: Vec<Symbol>,
     filled: HashMap<Symbol, Vec<Option<Ty>>>,
-    /// The traits whose methods are being looked at, for what they do not say about their results, and those that were. `None` if there is nothing.
-    revealing: Vec<TraitId>,
-    revealed: HashMap<TraitId, Option<Arc<TraitDef>>>,
-    /// Those that led back to themselves.
-    endless: Vec<TraitId>,
     /// The type parameters that can be used at this point.
     pub params: Vec<TypeParam>,
     /// Other names for types, from a `const for field: F in ...`.
@@ -152,35 +119,15 @@ pub struct Resolver<'a> {
 }
 
 const IN_DYN: &str = "a `dyn` has to say exactly what it takes and gives";
-const IN_GENERIC_MEMBER: &str = "whoever calls this method decides some of its types, and the result could be another one for each";
 const IN_BOUND: &str = "only parameters and results of functions can have one in their type";
 
 /// The types in a signature of which only a trait or function type is written.
 struct Unnamed {
     /// In a parameter, each is a type parameter. In the result, it is a type that only this function knows.
-    of: Option<(FuncId, Vec<Ty>)>,
+    of: Option<(Giver, Vec<Ty>)>,
     /// The parameter that they are in.
     item: String,
-    /// In a trait, each is what an implementation gives.
-    is_hidden: bool,
-    found: Vec<(Arc<str>, Asked)>,
-}
-
-/// What such a type has to have.
-#[derive(Clone)]
-enum Asked {
-    Written(Spanned<Type>),
-    /// A method of a trait gives it, and that trait is in a bound here.
-    Known(Bound, Span),
-}
-
-impl Asked {
-    fn is_function(&self) -> bool {
-        match self {
-            Asked::Written((ty, _)) => is_function(ty),
-            Asked::Known(bound, _) => matches!(bound.ty, Some(Ty::Func(..))),
-        }
-    }
+    found: Vec<(Arc<str>, Spanned<Type>)>,
 }
 
 /// The parts of an intersection as it was written.
@@ -208,9 +155,6 @@ impl<'a> Resolver<'a> {
             is_cyclic: false,
             filling: Vec::new(),
             filled: HashMap::new(),
-            revealing: Vec::new(),
-            revealed: HashMap::new(),
-            endless: Vec::new(),
             params: Vec::new(),
             aliases: Vec::new(),
             is_bound: false,
@@ -274,107 +218,33 @@ impl<'a> Resolver<'a> {
         self.unnamed.as_ref()?;
         let (written, _) = self.any_type_with(ty)?;
         let written = written.clone();
-        Some(self.add_unnamed(written.0.to_string(), Asked::Written(written)))
-    }
-
-    fn add_unnamed(&mut self, text: String, asked: Asked) -> Ty {
-        let index = self.unnamed.as_ref().map_or(0, |unnamed| unnamed.found.len());
-        let unnamed = self.unnamed.as_mut().expect("only signatures have them");
+        let unnamed = self.unnamed.as_mut().expect("it was just looked at");
+        let index = unnamed.found.len();
+        let text = written.0.to_string();
         let is_new = |name: &str, unnamed: &Unnamed| !unnamed.found.iter().any(|(other, _)| **other == *name);
         // The second `Show` in `(a: Show, b: Show)` is called `Show of b` in errors.
         let more = (2..).map(|count| format!("{} {} of {}", text, count, unnamed.item));
         let names = [text.clone(), format!("{} of {}", text, unnamed.item)].into_iter().chain(more);
         let name: Arc<str> = names.into_iter().find(|name| is_new(name, unnamed)).expect("there are endless ones").into();
-        unnamed.found.push((name, asked));
-        self.unnamed_type(index)
+        unnamed.found.push((name, written));
+        Some(self.unnamed_type(index))
     }
 
     fn unnamed_type(&self, index: usize) -> Ty {
         let unnamed = self.unnamed.as_ref().expect("only signatures have them");
-        let (name, asked) = &unnamed.found[index];
+        let (name, written) = &unnamed.found[index];
         match &unnamed.of {
-            Some((func, args)) => Ty::Hidden(HiddenId { func: *func, part: index }, args.clone()),
-            None => {
-                let is_hidden = unnamed.is_hidden || matches!(asked, Asked::Known(..));
-                Ty::Param(Param { index: self.params.len() + index, name: name.clone(), is_function: asked.is_function(), is_hidden })
-            }
+            Some((giver, args)) => Ty::Hidden(HiddenId { of: *giver, part: index }, args.clone()),
+            None => Ty::Param(Param { index: self.params.len() + index, name: name.clone(), is_function: is_function(&written.0), can_borrow: false }),
         }
-    }
-
-    /// The definition of a trait, if it has a method such as `numbers: (T) -> Iterate[i32]`. Then it has a parameter for each type that it does not
-    /// say, after those that are written. They are the same wherever it is used.
-    fn hiding(&mut self, id: TraitId) -> Option<Arc<TraitDef>> {
-        if let Some(known) = self.revealed.get(&id) {
-            return known.clone();
-        }
-        // It can mention itself, as in `dyn Node`.
-        if self.revealing.contains(&id) {
-            return None;
-        }
-        let names = self.names;
-        let def = names[id.module].traits[id.index];
-        let found = may_hide(names, id.module, def).then(|| {
-            let scope = match id.module == self.module {
-                true => self.scope.clone(),
-                false => scope(id.module, names, &mut Vec::new()),
-            };
-            // Mistakes are reported where it is defined.
-            let mut resolver = Resolver::new(names, id.module, &scope);
-            resolver.filling = self.filling.clone();
-            resolver.revealing = self.revealing.clone();
-            let found = resolver.trait_def(def);
-            self.endless.extend(resolver.endless.into_iter().filter(|other| *other != id));
-            found
-        });
-        let found = found.filter(|def| def.is_hiding()).map(Arc::new);
-        self.revealed.insert(id, found.clone());
-        found
-    }
-
-    /// Adds the arguments for what a trait does not say. In a bound, each is one more type parameter.
-    fn add_hidden(&mut self, id: TraitId, args: &mut Vec<Ty>, span: &Span) -> bool {
-        if self.revealing.contains(&id) && self.is_bound && self.unnamed.is_some() {
-            self.endless.push(id);
-            return false;
-        }
-        let Some(def) = self.hiding(id) else { return true };
-        let hidden = &def.generics[1 + args.len()..];
-        if !self.is_bound {
-            // The implementation decides them, and everywhere else this is an error.
-            args.extend(hidden.iter().map(|_| Ty::Error));
-            return true;
-        }
-        if self.unnamed.is_none() {
-            self.error(format!("{}. So it can only be the bound of a type parameter of a function or implementation for now", says_nothing(&def)), span);
-            return false;
-        }
-        let own = Ty::Param(Param { index: SELF, name: "Self".into(), is_function: false, is_hidden: false });
-        let first = self.unnamed.as_ref().map_or(0, |unnamed| unnamed.found.len());
-        for param in hidden {
-            args.push(self.add_unnamed(param.name.to_string(), Asked::Known(param.bound.clone(), span.clone())));
-        }
-        // These can mention each other.
-        let all: Vec<Ty> = std::iter::once(own).chain(args.iter().cloned()).collect();
-        for (_, asked) in &mut self.unnamed.as_mut().expect("it was just looked at").found[first..] {
-            if let Asked::Known(bound, _) = asked {
-                *bound = bound.subst(&all);
-            }
-        }
-        true
     }
 
     /// What these types have to have. The bound of one can have others in it, as in `(T) -> Iterate[U]`.
     fn unnamed_bounds(&mut self) -> Vec<(Arc<str>, Spanned<String>, Bound)> {
         let mut bounds = Vec::new();
-        while let Some((name, asked)) = self.unnamed.as_ref().and_then(|unnamed| unnamed.found.get(bounds.len())).cloned() {
-            let ty = self.unnamed_type(bounds.len());
-            bounds.push(match asked {
-                Asked::Written(written) => {
-                    let bound = self.bound_of(ty, &written);
-                    (name, (written.0.to_string(), written.1), bound)
-                }
-                Asked::Known(bound, span) => (name.clone(), (name.to_string(), span), bound),
-            });
+        while let Some((name, written)) = self.unnamed.as_ref().and_then(|unnamed| unnamed.found.get(bounds.len())).cloned() {
+            let bound = self.bound_of(self.unnamed_type(bounds.len()), &written);
+            bounds.push((name, (written.0.to_string(), written.1), bound));
         }
         self.unnamed = None;
         bounds
@@ -396,9 +266,6 @@ impl<'a> Resolver<'a> {
         let traits = std::mem::take(&mut parts.traits);
         match self.combine(parts) {
             Some(result) => {
-                if self.refuse_hiding(&traits) {
-                    return (Ty::Error, Vec::new());
-                }
                 self.claims.types.push((result.clone(), ty.1.clone()));
                 let traits = traits.into_iter().map(|(trait_, span)| (for_self(trait_, &result), span)).collect();
                 (result, traits)
@@ -409,15 +276,6 @@ impl<'a> Resolver<'a> {
                 (Ty::Error, Vec::new())
             }
         }
-    }
-
-    /// `Person & Numbers` would need a place for what `Numbers` does not say.
-    fn refuse_hiding(&mut self, traits: &[(TraitRef, Span)]) -> bool {
-        let found = traits.iter().find_map(|(trait_, span)| Some((self.hiding(trait_.id)?, span.clone())));
-        if let Some((def, span)) = &found {
-            self.error(format!("{}. So it can only be a bound for now: write a type parameter, as in `x: T` with `for T: {}`", says_nothing(def), def.name), span);
-        }
-        found.is_some()
     }
 
     /// `A | B`
@@ -468,7 +326,6 @@ impl<'a> Resolver<'a> {
                 // Mistakes are reported where it is defined.
                 let mut resolver = Resolver::new(names, id.module, &scope);
                 resolver.expanding = [&self.expanding[..], &[id]].concat();
-                resolver.revealing = self.revealing.clone();
                 resolver.generics(&def.generics);
                 let ty = resolver.union(types);
                 self.is_cyclic |= resolver.is_cyclic;
@@ -483,7 +340,7 @@ impl<'a> Resolver<'a> {
     fn fill(&mut self, symbol: Symbol, args: &mut Vec<Ty>) {
         let defaults = self.default_types(symbol);
         let is_trait = matches!(symbol, Symbol::Trait(_));
-        let mut all: Vec<Ty> = is_trait.then(|| Ty::Param(Param { index: SELF, name: "Self".into(), is_function: false, is_hidden: false })).into_iter().collect();
+        let mut all: Vec<Ty> = is_trait.then(|| Ty::Param(Param { index: SELF, name: "Self".into(), is_function: false, can_borrow: false })).into_iter().collect();
         all.append(args);
         for default in &defaults[all.len()..] {
             let next = default.as_ref().map_or(Ty::Error, |ty| ty.subst(&all));
@@ -518,8 +375,7 @@ impl<'a> Resolver<'a> {
         // Mistakes are reported where it is defined.
         let mut resolver = Resolver::new(names, module, &scope);
         resolver.filling = [&self.filling[..], &[symbol]].concat();
-        resolver.revealing = self.revealing.clone();
-        resolver.params = params.iter().map(|param| TypeParam { name: param.name.as_str().into(), is_size: names::is_size(param), is_function: is_function(&param.ty.0), is_hidden: false }).collect();
+        resolver.params = params.iter().map(|param| TypeParam { name: param.name.as_str().into(), is_size: names::is_size(param), is_function: is_function(&param.ty.0), can_borrow: false }).collect();
         let found: Vec<_> = params.iter().map(|param| param.default_type.as_ref().map(|ty| resolver.arg(ty, names::is_size(param)))).collect();
         self.is_cyclic |= resolver.is_cyclic;
         self.filled.insert(symbol, found.clone());
@@ -675,11 +531,6 @@ impl<'a> Resolver<'a> {
                 let is_failed = found.failed;
                 match (&traits[..], self.combine(found)) {
                     _ if is_failed => parts.failed = true,
-                    ([(trait_, _)], None) if self.hiding(trait_.id).is_some() => {
-                        let def = self.hiding(trait_.id).expect("it was just looked at");
-                        self.error(format!("there is no `dyn {}`. {}, and nobody would know how large that is. If the trait says `dyn` there, it is always the same", inner.0, says_nothing(&def)), span);
-                        parts.failed = true;
-                    }
                     ([(trait_, _)], None) => {
                         // Such as the other side of `Add`, if nobody says what it is.
                         let trait_ = for_self(trait_.clone(), &Ty::Error);
@@ -907,10 +758,7 @@ impl<'a> Resolver<'a> {
                 Some(Symbol::Trait(id)) => {
                     let expected = params.len();
                     if expected == args.len() {
-                        match self.add_hidden(id, &mut args, span) {
-                            true => parts.traits.push((TraitRef { id, args }, span.clone())),
-                            false => parts.failed = true,
-                        }
+                        parts.traits.push((TraitRef { id, args }, span.clone()));
                         return;
                     }
                     expected
@@ -1046,16 +894,9 @@ impl<'a> Resolver<'a> {
             return Bound::default();
         }
         let mut parts = Parts::default();
-        let known = self.unnamed.as_ref().map_or(0, |unnamed| unnamed.found.len());
         self.is_bound = true;
         self.parts(ty, &mut parts);
         self.is_bound = false;
-        for (_, asked) in self.unnamed.iter_mut().flat_map(|unnamed| &mut unnamed.found[known..]) {
-            if let Asked::Known(bound, _) = asked {
-                bound.ty = bound.ty.as_ref().map(|ty| for_self_in(ty, &param));
-                bound.traits = bound.traits.drain(..).map(|trait_| for_self(trait_, &param)).collect();
-            }
-        }
         if parts.failed {
             return Bound { ty: Some(Ty::Error), traits: Vec::new() };
         }
@@ -1089,7 +930,7 @@ impl<'a> Resolver<'a> {
             if self.params.iter().any(|param| *param.name == *arg.name) {
                 self.error(format!("type parameter `{}` is repeated", arg.name), &arg.name_span);
             }
-            self.params.push(TypeParam { name: arg.name.as_str().into(), is_size: matches!(arg.ty.0, Type::AnySize), is_function: is_function(&arg.ty.0), is_hidden: false });
+            self.params.push(TypeParam { name: arg.name.as_str().into(), is_size: matches!(arg.ty.0, Type::AnySize), is_function: is_function(&arg.ty.0), can_borrow: false });
         }
         args.iter()
             .enumerate()
@@ -1102,7 +943,7 @@ impl<'a> Resolver<'a> {
                     parts,
                     bound,
                     is_implicit: false,
-                    is_hidden: false,
+                    can_borrow: false,
                     default: self.exactly(IN_BOUND, |resolver| resolver.own_default(arg, index, first)),
                     written: Written { module: self.module, span: arg.name_span.start..arg.ty.1.end },
                 }
@@ -1113,7 +954,7 @@ impl<'a> Resolver<'a> {
     /// What each field of a type provides. That is no claim about the type itself.
     fn part_bound(&mut self, ty: &Spanned<Type>) -> Bound {
         let claims = std::mem::take(&mut self.claims);
-        self.params.push(TypeParam { name: "a part".into(), is_size: false, is_function: false, is_hidden: false });
+        self.params.push(TypeParam { name: "a part".into(), is_size: false, is_function: false, can_borrow: false });
         let bound = self.bound(self.params.len() - 1, ty);
         self.params.pop();
         self.claims = claims;
@@ -1246,15 +1087,17 @@ impl<'a> Resolver<'a> {
 
     fn trait_def(&mut self, def: &ast::Trait) -> TraitDef {
         let own = self.names[self.module].traits.iter().position(|other| std::ptr::eq(*other, def));
-        self.revealing.extend(own.map(|index| TraitId { module: self.module, index }));
-        let mut generics = self.generics(&Some(def.generics.clone()));
+        let generics = self.generics(&Some(def.generics.clone()));
         if generics.first().map_or(false, |param| param.is_size) {
             self.error("a trait is implemented for a type, not for a size", &def.generics.args[0].ty.1);
         }
-        let defaults = with_defaults(&generics);
-        let mut unnamed = Unnamed { of: None, item: String::new(), is_hidden: true, found: Vec::new() };
+        if let (Some(index), Some(mut args), Some(span)) = (own, with_defaults(&generics), default_span(&def.generics)) {
+            let ty = args.remove(0);
+            self.claims.trait_args.push((ty, TraitRef { id: TraitId { module: self.module, index }, args }, span));
+        }
         let mut members: Vec<TraitMember> = Vec::new();
         let first = self.params.len();
+        let trait_index = own;
         for ((item, names), own) in def.members.iter().zip(&def.params).zip(&def.member_generics) {
             if members.iter().any(|member| member.name == item.name) {
                 self.error(format!("member `{}` is repeated", item.name), &item.name_span);
@@ -1271,7 +1114,7 @@ impl<'a> Resolver<'a> {
             }
             let claims = std::mem::take(&mut self.claims);
             // Whoever calls it decides what these are, and what a parameter such as `x: Show` is.
-            self.unnamed = Some(Unnamed { of: None, item: item.name.clone(), is_hidden: false, found: Vec::new() });
+            self.unnamed = Some(Unnamed { of: None, item: item.name.clone(), found: Vec::new() });
             let mut own = self.generics(own);
             let params = params.iter().enumerate().map(|(index, ty)| {
                 let span = ty.1.clone();
@@ -1281,21 +1124,20 @@ impl<'a> Resolver<'a> {
             let params: Vec<ParamDef> = params.collect();
             self.add_unnamed_generics(&mut own);
             let names: Vec<_> = names.iter().map(|(name, _)| &name[..]).collect();
-            unnamed.item = item.name.clone();
-            self.unnamed = Some(unnamed);
             // Each implementation gives some type with that.
-            let whole = self.any_type_with(result).filter(|_| own.is_empty()).map(|(written, permission)| (written.clone(), permission));
+            let all = generics.iter().chain(&own).enumerate().map(|(index, param)| Ty::Param(param.param(index))).collect();
+            let id = TraitId { module: self.module, index: trait_index.unwrap_or_default() };
+            self.unnamed = Some(Unnamed { of: Some((Giver::Member(id, members.len()), all)), item: item.name.clone(), found: Vec::new() });
+            let whole = self.any_type_with(result).map(|(written, permission)| (written.clone(), permission));
             let (ty, result_permission, origins) = match whole {
                 Some((written, None)) => (self.value(&written), None, None),
                 Some((written, Some(_))) => {
                     self.error(format!("what is only known as `{0}` is always a value of its own, which can still borrow from the parameters. Write `-> {0}`", written.0), &result.1);
                     (Ty::Error, None, None)
                 }
-                None if own.is_empty() => self.result(result, &names),
-                // It could depend on them, so it would be one for each call.
-                None => self.exactly(IN_GENERIC_MEMBER, |resolver| resolver.result(result, &names)),
+                None => self.result(result, &names),
             };
-            unnamed = self.unnamed.take().expect("it was just put there");
+            let hides = self.unnamed_bounds().into_iter().map(|(_, (written, span), bound)| HiddenPart { bound, written, span }).collect();
             self.params.truncate(first);
             let found = std::mem::replace(&mut self.claims, claims);
             let claims = if own.is_empty() {
@@ -1311,32 +1153,10 @@ impl<'a> Resolver<'a> {
                 result: ty,
                 result_permission,
                 origins,
+                hides,
                 generics: own,
                 claims,
             });
-        }
-        let direct = unnamed.found.len();
-        self.unnamed = Some(unnamed);
-        let mut hidden = self.unnamed_bounds();
-        self.revealing.truncate(self.revealing.len() - own.is_some() as usize);
-        let own = own.map(|index| TraitId { module: self.module, index });
-        if own.map_or(false, |id| self.endless.contains(&id)) {
-            self.endless.retain(|id| Some(*id) != own);
-            // Whoever looks at it has to find the same number of them.
-            hidden.truncate(direct);
-            hidden.iter_mut().for_each(|(.., bound)| *bound = Bound { ty: Some(Ty::Error), traits: Vec::new() });
-            self.error(format!("what the methods of `{0}` give would lead back to `{0}`, without an end. Use a `dyn` of a trait, or a type with a name", def.name.0), &def.name.1);
-        }
-        for (name, (_, span), bound) in hidden {
-            let written = Written { module: self.module, span };
-            generics.push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: true, is_hidden: true, written, default: None });
-        }
-        members.iter_mut().filter(|member| !member.generics.is_empty()).for_each(|member| member.make_room(first, generics.len() - first));
-        if let (Some(id), Some(args), Some(span)) = (own, defaults, default_span(&def.generics)) {
-            let hidden = generics.iter().enumerate().skip(args.len()).map(|(index, param)| Ty::Param(param.param(index)));
-            let mut args: Vec<Ty> = args.into_iter().chain(hidden).collect();
-            let ty = args.remove(0);
-            self.claims.trait_args.push((ty, TraitRef { id, args }, span));
         }
         let mentions_self = |ty: &Ty| ty.any(&mut |ty| matches!(ty, Ty::Param(p) if p.index == 0));
         let inheritable = members.iter().all(|member| {
@@ -1345,7 +1165,7 @@ impl<'a> Resolver<'a> {
                 Ty::Param(_) => passing(param) == Passing::Borrow,
                 _ => !mentions_self(&param.ty),
             };
-            member.params.iter().all(plain) && !mentions_self(&member.result)
+            member.params.iter().all(plain) && !mentions_self(&member.result.without_hidden())
         });
         TraitDef {
             name: def.name.0.clone(),
@@ -1426,13 +1246,9 @@ impl<'a> Resolver<'a> {
 
     /// One for each type that is only known by a trait. They come after all others.
     fn add_unnamed_generics(&mut self, generics: &mut Vec<GenericParam>) {
-        let found = self.unnamed.iter().flat_map(|unnamed| &unnamed.found);
-        let mut is_hidden: Vec<bool> = found.map(|(_, asked)| matches!(asked, Asked::Known(..))).collect();
-        for (index, (name, (_, span), bound)) in self.unnamed_bounds().into_iter().enumerate() {
-            // A bound can ask for more of them, such as `x: Both` if that is a trait with one.
-            is_hidden.resize(is_hidden.len().max(index + 1), true);
+        for (name, (_, span), bound) in self.unnamed_bounds() {
             let written = Written { module: self.module, span };
-            generics.push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: true, is_hidden: is_hidden[index], written, default: None });
+            generics.push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: true, can_borrow: false, written, default: None });
         }
     }
 
@@ -1475,7 +1291,7 @@ impl<'a> Resolver<'a> {
     fn func_def(&mut self, id: FuncId, func: &ast::Func, mut generics: Vec<GenericParam>) -> (FuncDef, usize) {
         self.params = generics.iter().map(TypeParam::of).collect();
         // For `x: Show`. The function can be for any type with that, as with `x: T` and `for T: Show`.
-        let unnamed = || Some(Unnamed { of: None, item: func.ident.clone(), is_hidden: false, found: Vec::new() });
+        let unnamed = || Some(Unnamed { of: None, item: func.ident.clone(), found: Vec::new() });
         self.unnamed = unnamed();
         let split = self.split_generics(func);
         let mut shared = None;
@@ -1507,7 +1323,7 @@ impl<'a> Resolver<'a> {
         let names: Vec<_> = func.args.iter().map(|param| &param.name[..]).collect();
         // `-> Show` is some type with that, which nobody else knows.
         let args = generics.iter().enumerate().map(|(index, param)| Ty::Param(param.param(index))).collect();
-        self.unnamed = Some(Unnamed { of: Some((id, args)), item: func.ident.clone(), is_hidden: false, found: Vec::new() });
+        self.unnamed = Some(Unnamed { of: Some((Giver::Func(id), args)), item: func.ident.clone(), found: Vec::new() });
         let whole = self.any_type_with(&rtn).map(|(written, permission)| (written.clone(), permission));
         let (mut result, result_permission, origins) = match &whole {
             Some((written, _)) => (self.value(written), None, None),
@@ -1825,7 +1641,7 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
     // What each `open` block is for, and its type parameters.
     let mut blocks = Vec::new();
     for (index, open) in own.opens.iter().enumerate() {
-        resolver.unnamed = Some(Unnamed { of: None, item: "the block".to_string(), is_hidden: false, found: Vec::new() });
+        resolver.unnamed = Some(Unnamed { of: None, item: "the block".to_string(), found: Vec::new() });
         let mut generics = resolver.generics(&open.generics);
         resolver.add_unnamed_generics(&mut generics);
         let owner = resolver.method_owner(&open.ty);
@@ -1878,22 +1694,11 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
         if let Owner::Impl(id) = &func.owner {
             let def = &impls[id.index];
             let member = def.offered_to.and_then(|_| traits[def.trait_.id.index].members.iter().find(|member| member.name == func.name));
-            if member.map_or(false, |member| !member.generics.is_empty()) {
-                resolver.error(format!("`{}` has type parameters of its own, and a trait cannot offer such a method yet", func.name), &func.span);
+            if member.map_or(false, |member| !member.generics.is_empty() || !member.hides.is_empty()) {
+                let problem = if member.map_or(false, |member| member.generics.is_empty()) { "gives another type for each implementation" } else { "has type parameters of its own" };
+                resolver.error(format!("`{}` {}, and a trait cannot offer such a method yet", func.name, problem), &func.span);
                 func.owner = Owner::Type(Ty::Error);
             }
-        }
-        // Each implementation has its own, if the trait does not say more either.
-        let is_asked = match &func.owner {
-            Owner::Impl(id) => resolver.hiding(impls[id.index].trait_.id).map_or(false, |def| {
-                let member = def.members.iter().find(|member| member.name == func.name);
-                member.map_or(false, |member| member.result.any(&mut |ty| matches!(ty, Ty::Param(Param { is_hidden: true, .. }))))
-            }),
-            _ => true,
-        };
-        if let (false, false) = (is_asked, func.hides.is_empty()) {
-            resolver.error("the result of this method has the type that its trait says, and nobody else would know this one. Write the type", &item.func.rtn.1);
-            (func.result, func.hides) = (Ty::Error, Vec::new());
         }
         if let Owner::Impl(id_) = func.owner {
             let methods = &mut impls[id_.index].methods;
@@ -1922,7 +1727,6 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
         }
         funcs.push(func);
     }
-    decide_hidden(&mut resolver, &funcs, &mut impls);
     check_parts(&mut resolver, &types, &traits, &funcs, &impls);
     errors.append(&mut resolver.errors);
     let index = std::mem::take(&mut resolver.index);
@@ -1933,61 +1737,6 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
     let interface =
         Interface { types, traits, funcs, consts, impls, variants, scope, exported, path, has_c: own.has_c, index };
     (interface, errors)
-}
-
-/// Each implementation says with its methods what its trait leaves open.
-fn decide_hidden(resolver: &mut Resolver, funcs: &[FuncDef], impls: &mut [ImplDef]) {
-    for def in impls.iter_mut() {
-        let Some(trait_) = resolver.hiding(def.trait_.id) else { continue };
-        let written = trait_.written_args();
-        let mut args: Vec<Option<Ty>> = std::iter::once(&def.target).chain(&def.trait_.args[..written]).cloned().map(Some).collect();
-        args.resize(trait_.generics.len(), None);
-        // One with type parameters of its own leaves nothing else open.
-        let members = || trait_.members.iter().filter(|member| member.generics.is_empty());
-        for member in members() {
-            if let Some(id) = def.methods.get(&member.name) {
-                // If that does not fit, the method has the wrong type, which is found later.
-                matches(&member.result, &funcs[id.index].result, &mut args);
-            }
-        }
-        // In `-> Iterate[Iterate[i32]]`, the second one is only in what is known about the first.
-        for index in (0..trait_.generics.len()).cycle().take(trait_.generics.len() * trait_.generics.len()) {
-            let Some(Ty::Hidden(id, _)) = args[index].clone() else { continue };
-            let Some(given) = funcs[id.func.index].hides.get(id.part).map(|part| &part.bound) else { continue };
-            let needed = &trait_.generics[index].bound;
-            if let (Some(needed), Some(given)) = (&needed.ty, &given.ty) {
-                matches(needed, given, &mut args);
-            }
-            for needed in &needed.traits {
-                for given in given.traits.iter().filter(|given| given.id == needed.id) {
-                    needed.args.iter().zip(&given.args).for_each(|(needed, given)| {
-                        matches(needed, given, &mut args);
-                    });
-                }
-            }
-        }
-        for member in members() {
-            let Some(func) = def.methods.get(&member.name).map(|id| &funcs[id.index]) else { continue };
-            // It is written in the trait as a part of something that this method has given a name.
-            let asks = |index: usize| {
-                let bound = &trait_.generics[index].bound;
-                let mut types = bound.ty.iter().chain(bound.traits.iter().flat_map(|trait_| &trait_.args));
-                types.any(|ty| ty.any(&mut |ty| matches!(ty, Ty::Param(param) if param.is_hidden && args[param.index].is_none())))
-            };
-            let outer = member.result.any(&mut |ty| matches!(ty, Ty::Param(param) if param.is_hidden && args[param.index].is_some() && asks(param.index)));
-            if outer && !func.result.has_error() {
-                let message = format!("the trait leaves more than one type open here, and only one of them has a name. Write the result of `{}` as in `{}`", member.name, trait_.name);
-                resolver.error(message, &func.span);
-            }
-        }
-        let args: Vec<Ty> = args.into_iter().skip(1).map(|arg| arg.unwrap_or(Ty::Error)).collect();
-        for (ty, claimed, _) in &mut def.claims.trait_args {
-            if claimed.id == def.trait_.id && *ty == def.target {
-                claimed.args = args.clone();
-            }
-        }
-        def.trait_.args = args;
-    }
 }
 
 /// A bound such as `fields ToString` is only for the type parameter that stands for who asks for something, and `tuple ToString` for the type that a
@@ -2054,11 +1803,11 @@ fn add_implicit_generics(module: usize, func: &mut FuncDef, types: &[String]) {
             continue;
         }
         let name: Arc<str> = written.trim_start_matches("mut ").into();
-        let ty = Ty::Param(Param { index: func.generics.len(), name: name.clone(), is_function: false, is_hidden: false });
+        let ty = Ty::Param(Param { index: func.generics.len(), name: name.clone(), is_function: false, can_borrow: false });
         let fields = std::mem::replace(&mut param.ty, ty);
         let bound = Bound { ty: Some(fields), traits: Vec::new() };
         let written = Written { module, span: param.span.clone() };
-        func.generics.push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: true, is_hidden: false, written, default: None });
+        func.generics.push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: true, can_borrow: false, written, default: None });
     }
 }
 
@@ -2121,6 +1870,7 @@ fn add_owner(
             span: span.clone(),
             claims,
             asked: Vec::new(),
+            given: BTreeMap::new(),
             offered_to: None,
         });
         impls.len() - 1
@@ -2149,10 +1899,6 @@ fn add_offer(
         resolver.error(format!("this says what `{0}` offers, but not to which types. Write `for T: type` or `for T: fields {0}` after it, or the type, as in `{0} & Person`", name), span);
         return None;
     };
-    if let Some(def) = resolver.hiding(trait_.id) {
-        resolver.error(format!("a trait with such a method cannot offer anything yet. {}", says_nothing(&def)), span);
-        return None;
-    }
     let target = Ty::Param(generics[index].param(index));
     let trait_ = for_self(trait_, &target);
     // Whoever takes it has the trait.
@@ -2167,6 +1913,7 @@ fn add_offer(
         span: span.clone(),
         claims,
         asked: Vec::new(),
+        given: BTreeMap::new(),
         offered_to: Some(index),
     });
     Some(Owner::Impl(ImplId { module, index: impls.len() - 1 }))
@@ -2259,6 +2006,7 @@ pub fn merge(modules: Vec<Interface>, leaves_out_unknown: bool) -> (Env, Vec<(us
         }
     }
     errors.extend(offers::add_functions(&mut env));
+    find_given(&mut env);
     (env, errors)
 }
 
@@ -2306,7 +2054,7 @@ fn find_borrowing_params(env: &mut Env) {
     }
     for (module, is_impl, index, can_borrow) in found {
         let change = |ty: &Ty| ty.map(&mut |ty| match ty {
-            Ty::Param(param) if can_borrow.contains(&param.index) => Some(Ty::Param(Param { is_hidden: true, ..param.clone() })),
+            Ty::Param(param) if can_borrow.contains(&param.index) => Some(Ty::Param(Param { can_borrow: true, ..param.clone() })),
             _ => None,
         });
         let change_bound = |bound: &mut Bound| {
@@ -2330,7 +2078,7 @@ fn find_borrowing_params(env: &mut Env) {
             }
         };
         for (index, param) in generics.iter_mut().enumerate() {
-            param.is_hidden |= can_borrow.contains(&index);
+            param.can_borrow |= can_borrow.contains(&index);
             change_bound(&mut param.bound);
             param.parts.iter_mut().for_each(|(_, bound)| change_bound(bound));
         }
@@ -2339,7 +2087,7 @@ fn find_borrowing_params(env: &mut Env) {
 
 /// Those that are not known to borrow from how they were made.
 fn borrowing_params(env: &Env, generics: &[GenericParam]) -> BTreeSet<usize> {
-    let known: BTreeSet<usize> = generics.iter().enumerate().filter(|(_, param)| param.is_hidden).map(|(index, _)| index).collect();
+    let known: BTreeSet<usize> = generics.iter().enumerate().filter(|(_, param)| param.can_borrow).map(|(index, _)| index).collect();
     let mut found = known.clone();
     loop {
         let before = found.len();
@@ -2355,14 +2103,18 @@ fn borrowing_params(env: &Env, generics: &[GenericParam]) -> BTreeSet<usize> {
                 let args = trait_.with(&own);
                 let is_found = found.contains(&index);
                 for member in def.members.iter().filter(|member| is_found || lends(def, member)) {
-                    member.result.subst(&args).any(&mut |ty| {
-                        if let Ty::Param(param) = ty {
-                            if param.index != index && param.index < generics.len() {
-                                found.insert(param.index);
+                    // What is known about a type that it does not say counts, and not what it is for.
+                    let bounds = member.hides.iter().flat_map(|part| part.bound.ty.iter().chain(part.bound.traits.iter().flat_map(|trait_| &trait_.args)));
+                    for ty in std::iter::once(&member.result).chain(bounds) {
+                        ty.without_hidden().subst(&args).any(&mut |ty| {
+                            if let Ty::Param(param) = ty {
+                                if param.index != index && param.index < generics.len() {
+                                    found.insert(param.index);
+                                }
                             }
-                        }
-                        false
-                    });
+                            false
+                        });
+                    }
                 }
                 open.extend(def.generics.iter().take(1).flat_map(|param| param.bound.subst(&args).traits));
                 seen.push(trait_);
@@ -2378,7 +2130,7 @@ fn borrowing_params(env: &Env, generics: &[GenericParam]) -> BTreeSet<usize> {
 fn lends(def: &TraitDef, member: &TraitMember) -> bool {
     let is_ref = |param: &ParamDef| param.permission.as_ref().map_or(false, |found| found.kind == PermissionKind::Ref);
     let generics: Vec<GenericParam> = def.generics.iter().chain(&member.generics).cloned().collect();
-    member.params.iter().any(is_ref) || super::borrows::lends_to_result(&member.params, &generics, &member.result)
+    !member.hides.is_empty() || member.params.iter().any(is_ref) || super::borrows::lends_to_result(&member.params, &generics, &member.result)
 }
 
 fn types_with(env: &mut Env, test: fn(&Env, &Ty) -> bool, set: fn(&mut Env, BTreeSet<TypeId>)) -> BTreeSet<TypeId> {
@@ -2424,6 +2176,46 @@ fn mentions(env: &Env, ty: &Ty, found: &mut Vec<TypeId>) {
     }
 }
 
+/// Finds out what the methods of each implementation give where their trait does not say it.
+fn find_given(env: &mut Env) {
+    let mut found = Vec::new();
+    for (module, interface) in env.modules.iter().enumerate() {
+        for (index, def) in interface.impls.iter().enumerate().filter(|(_, def)| def.offered_to.is_none()) {
+            for (position, member) in env.trait_(def.trait_.id).members.iter().enumerate().filter(|(_, member)| !member.hides.is_empty()) {
+                let Some(id) = def.methods.get(&member.name) else { continue };
+                found.push((module, index, position, given(env, Giver::Member(def.trait_.id, position), member, env.func(*id))));
+            }
+        }
+    }
+    for (module, index, position, types) in found {
+        env.modules[module].impls[index].given.insert(position, types);
+    }
+}
+
+fn given(env: &Env, giver: Giver, member: &TraitMember, func: &FuncDef) -> Vec<Ty> {
+    let mut found = vec![None; member.hides.len()];
+    member.result.parts_in(&func.result, giver, &mut found);
+    // In `-> Iterate[Iterate[i32]]`, the second one is only in what is known about the first.
+    for index in 0..found.len() {
+        let Some(ty) = found[index].clone() else { continue };
+        let needed = &member.hides[index].bound;
+        let mut infer = Infer::new(env, &func.generics);
+        if let (Some(needed), Some(shape)) = (&needed.ty, infer.function_shape(&ty)) {
+            needed.parts_in(&shape, giver, &mut found);
+        }
+        for needed in &needed.traits {
+            let args = needed.args.iter().map(|_| infer.fresh_any()).collect();
+            let any = TraitRef { id: needed.id, args };
+            if infer.implementation(&ty, &any).is_ok() {
+                let args = infer.resolve_trait(&any).args;
+                needed.args.iter().zip(&args).for_each(|(needed, arg)| needed.parts_in(arg, giver, &mut found));
+            }
+        }
+    }
+    // What does not fit is an error of the method.
+    found.into_iter().map(|ty| ty.unwrap_or(Ty::Error)).collect()
+}
+
 /// Whether some type matches both implementations.
 fn overlap(env: &Env, a: ImplId, b: ImplId) -> bool {
     let mut infer = Infer::new(env, &[]);
@@ -2436,9 +2228,7 @@ fn overlap(env: &Env, a: ImplId, b: ImplId) -> bool {
         let def = env.impl_(id);
         let args: Vec<_> = def.generics.iter().map(|_| infer.fresh_any()).collect();
         // Compiled programs cannot tell `ref T` from `T`.
-        // What an implementation gives does not tell which one is meant.
-        let trait_ = TraitRef { id: def.trait_.id, args: env.written_args(&def.trait_).to_vec() };
-        trait_.subst(&args).erased().with(&def.target.subst(&args).erased())
+        def.trait_.subst(&args).erased().with(&def.target.subst(&args).erased())
     };
     let (a, b) = (types(a), types(b));
     infer.unify_all(&a, &b)

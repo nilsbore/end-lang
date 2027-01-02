@@ -72,9 +72,8 @@ pub struct Param {
     pub name: Arc<str>,
     /// Its bound is a function such as `(A) -> B`, so it can be copied like one.
     pub is_function: bool,
-    /// What a method such as `numbers: (T) -> Iterate[i32]` of a trait gives. Each implementation has a type of its own for that, which can borrow from
-    /// everything that the method got. So generic code has to expect it.
-    pub is_hidden: bool,
+    /// What a method of a trait gives with this type can have a reference to what it got, as with `numbers: (ref T) -> I`. Generic code has to expect that.
+    pub can_borrow: bool,
 }
 
 impl PartialOrd for Param {
@@ -141,8 +140,17 @@ pub enum Ty {
 /// One of the types that only the function itself knows, as in `-> Show` or `-> Result[Iterate[i32], String]`. They are counted in the order in which the signature has them.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct HiddenId {
-    pub func: FuncId,
+    pub of: Giver,
     pub part: usize,
+}
+
+/// What gives such a type.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Giver {
+    Func(FuncId),
+    /// The method of a trait at this position, for the type and arguments of the trait, and those of the method. Generic code knows no more, and which
+    /// function that is only matters when the program is made.
+    Member(TraitId, usize),
 }
 
 /// What others know about such a type, and how that is written.
@@ -336,7 +344,7 @@ mod size_tests {
     /// Whatever is put in for the unknown part has to be found again.
     #[test]
     fn equations_are_solved() {
-        let param = |index: usize| Ty::Param(Param { index, name: ["N", "M", "K"][index].into(), is_function: false, is_hidden: false });
+        let param = |index: usize| Ty::Param(Param { index, name: ["N", "M", "K"][index].into(), is_function: false, can_borrow: false });
         let unknown = Ty::Meta(0);
         let of = |ty: &Ty| Polynomial::of(ty).unwrap();
         let number = |n: i128| Polynomial::number(n);
@@ -469,6 +477,42 @@ impl Ty {
             Ty::Hidden(id, _) => found.get(id.part).cloned(),
             _ => None,
         })
+    }
+
+    /// Without all types that a function or method does not say, and what those depend on.
+    pub fn without_hidden(&self) -> Ty {
+        self.map(&mut |ty| matches!(ty, Ty::Hidden(..)).then(Ty::unit))
+    }
+
+    /// With these types for what this one does not say.
+    pub fn with_given(&self, giver: Giver, given: &[Ty]) -> Ty {
+        self.map(&mut |ty| match ty {
+            Ty::Hidden(id, _) if id.of == giver => given.get(id.part).cloned(),
+            _ => None,
+        })
+    }
+
+    /// Finds the types that stand where this one has some of `giver`.
+    pub fn parts_in(&self, actual: &Ty, giver: Giver, found: &mut Vec<Option<Ty>>) {
+        let mut all = |types: &[Ty], others: &[Ty]| types.iter().zip(others).for_each(|(ty, other)| ty.parts_in(other, giver, found));
+        match (self, actual) {
+            (Ty::Hidden(id, _), _) if id.of == giver => found[id.part] = found[id.part].take().or(Some(actual.clone())),
+            (Ty::Tuple(a), Ty::Tuple(b)) => all(a, b),
+            (Ty::Named(a, a_args), Ty::Named(b, b_args)) if a == b => all(a_args, b_args),
+            (Ty::Func(a, a_result), Ty::Func(b, b_result)) => {
+                all(a, b);
+                a_result.parts_in(b_result, giver, found);
+            }
+            (Ty::Held(_, a), Ty::Held(_, b)) => a.parts_in(b, giver, found),
+            (Ty::Held(_, a), _) => a.parts_in(actual, giver, found),
+            (Ty::Meet(a), Ty::Meet(b)) => {
+                for (name, ty) in &a.fields {
+                    b.fields.get(name).into_iter().for_each(|other| ty.parts_in(other, giver, found));
+                }
+            }
+            (Ty::Union(a), Ty::Union(b)) => a.iter().for_each(|ty| b.iter().filter(|other| other.head() == ty.head()).for_each(|other| ty.parts_in(other, giver, found))),
+            _ => {}
+        }
     }
 
     /// Replace every type parameter by the argument at its position.
@@ -648,8 +692,8 @@ pub struct GenericParam {
     /// Made for a parameter like `x: mut {name: String}`. It points at a value of the caller, so
     /// the function needs to know the exact type.
     pub is_implicit: bool,
-    /// As in `Param`. In a trait, these come after all others, and nobody writes them.
-    pub is_hidden: bool,
+    /// As in `Param`.
+    pub can_borrow: bool,
     pub written: Written,
     /// What it is if nobody says it. This can mention the parameters before it.
     pub default: Option<Ty>,
@@ -663,7 +707,7 @@ impl GenericParam {
 
     /// As a type, if this is its position.
     pub fn param(&self, index: usize) -> Param {
-        Param { index, name: self.name.clone(), is_function: self.is_function(), is_hidden: self.is_hidden }
+        Param { index, name: self.name.clone(), is_function: self.is_function(), can_borrow: self.can_borrow }
     }
 
     /// What each field provides, for `T: fields ToJson`.
@@ -695,36 +739,10 @@ pub struct Claims {
 }
 
 impl Claims {
-    fn map(&self, change: &dyn Fn(&Ty) -> Ty) -> Claims {
-        let trait_ = |(ty, trait_, span): &(Ty, TraitRef, Span)| (change(ty), TraitRef { id: trait_.id, args: trait_.args.iter().map(change).collect() }, span.clone());
-        Claims {
-            types: self.types.iter().map(|(ty, span)| (change(ty), span.clone())).collect(),
-            traits: self.traits.iter().map(trait_).collect(),
-            trait_args: self.trait_args.iter().map(trait_).collect(),
-        }
-    }
-
     pub fn append(&mut self, other: Claims) {
         self.types.extend(other.types);
         self.traits.extend(other.traits);
         self.trait_args.extend(other.trait_args);
-    }
-}
-
-impl TraitMember {
-    /// Makes room for more type parameters of the trait, which has `first` of them so far.
-    pub fn make_room(&mut self, first: usize, more: usize) {
-        let change = |ty: &Ty| ty.map(&mut |ty| match ty {
-            Ty::Param(param) if param.index >= first => Some(Ty::Param(Param { index: param.index + more, ..param.clone() })),
-            _ => None,
-        });
-        self.params.iter_mut().for_each(|param| param.ty = change(&param.ty));
-        self.result = change(&self.result);
-        self.claims = self.claims.map(&change);
-        for Bound { ty, traits } in self.generics.iter_mut().flat_map(|param| std::iter::once(&mut param.bound).chain(param.parts.as_mut().map(|(_, bound)| bound))) {
-            *ty = ty.as_ref().map(&change);
-            traits.iter_mut().flat_map(|trait_| &mut trait_.args).for_each(|arg| *arg = change(arg));
-        }
     }
 }
 
@@ -789,6 +807,8 @@ pub struct TraitMember {
     pub result_permission: Option<Permission>,
     /// As in `FuncDef`.
     pub origins: Option<Vec<Place>>,
+    /// As in `FuncDef`. Each implementation has its own.
+    pub hides: Vec<HiddenPart>,
     /// Its own type parameters, which whoever calls it decides. They come after all of the trait.
     pub generics: Vec<GenericParam>,
     /// Of a member with type parameters. All others are those of the trait.
@@ -808,23 +828,6 @@ pub struct TraitDef {
     /// Types with an implementation that changes them have to say this.
     pub without_copy: bool,
     pub claims: Claims,
-}
-
-impl TraitDef {
-    /// How many arguments somebody can write. After those are the types that each implementation has for itself.
-    pub fn written_args(&self) -> usize {
-        self.generics.iter().filter(|param| !param.is_hidden).count().max(1) - 1
-    }
-
-    pub fn is_hiding(&self) -> bool {
-        self.generics.last().map_or(false, |param| param.is_hidden)
-    }
-
-    /// These arguments, with the types that only an implementation knows as the trait has them, to show them.
-    pub fn with_hidden(&self, ty: &Ty, args: &[Ty]) -> Vec<Ty> {
-        let hidden = self.generics.iter().enumerate().skip(1 + self.written_args());
-        std::iter::once(ty).chain(&args[..self.written_args().min(args.len())]).cloned().chain(hidden.map(|(index, param)| Ty::Param(param.param(index)))).collect()
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -958,6 +961,8 @@ pub struct ImplDef {
     pub asked: Vec<Span>,
     /// For `def Trait.method(...)`, which is only for types that ask: the type parameter that stands for those. It is also the target.
     pub offered_to: Option<usize>,
+    /// For each method whose trait does not say all about its result, by its position there: the types that this one gives. They have the type parameters of the method.
+    pub given: BTreeMap<usize, Vec<Ty>>,
 }
 
 impl ImplDef {
@@ -1053,7 +1058,7 @@ impl Env {
     pub fn is_borrowing(&self, ty: &Ty) -> bool {
         ty.any(&mut |ty| match ty {
             // A function can hold what it borrowed from the place where it was made.
-            Ty::Held(Hold::Ref, _) | Ty::Func(..) | Ty::Own(_) | Ty::Param(Param { is_function: true, .. } | Param { is_hidden: true, .. }) | Ty::Dyn(_) | Ty::Hidden(..) => true,
+            Ty::Held(Hold::Ref, _) | Ty::Func(..) | Ty::Own(_) | Ty::Param(Param { is_function: true, .. } | Param { can_borrow: true, .. }) | Ty::Dyn(_) | Ty::Hidden(..) => true,
             Ty::Named(id, _) => self.borrowing.contains(id),
             Ty::Meet(meet) => meet.named.keys().any(|id| self.borrowing.contains(id)),
             _ => false,
@@ -1131,6 +1136,21 @@ impl Env {
         &self.modules[id.module].traits[id.index]
     }
 
+    /// What is known about each type that a function or method does not say.
+    pub fn hides(&self, id: &HiddenId) -> &[HiddenPart] {
+        match id.of {
+            Giver::Func(id) => &self.func(id).hides,
+            Giver::Member(id, index) => &self.trait_(id).members[index].hides,
+        }
+    }
+
+    pub fn giver_name(&self, id: &HiddenId) -> &str {
+        match id.of {
+            Giver::Func(id) => &self.func(id).name,
+            Giver::Member(id, index) => &self.trait_(id).members[index].name,
+        }
+    }
+
     pub fn func(&self, id: FuncId) -> &FuncDef {
         &self.modules[id.module].funcs[id.index]
     }
@@ -1144,10 +1164,8 @@ impl Env {
             Owner::Impl(id) => {
                 let def = self.impl_(*id);
                 let mut trait_ = self.trait_(def.trait_.id).name.clone();
-                // The others have this name in them.
-                let args = self.written_args(&def.trait_);
-                if !args.is_empty() {
-                    let args: Vec<_> = args.iter().map(|ty| self.symbol(ty)).collect();
+                if !def.trait_.args.is_empty() {
+                    let args: Vec<_> = def.trait_.args.iter().map(|ty| self.symbol(ty)).collect();
                     trait_ += &format!("[{}]", args.join(","));
                 }
                 format!("{}.{}^{}.", self.modules[def.trait_.id.module].path, trait_, self.symbol(&def.target))
@@ -1279,8 +1297,7 @@ impl Env {
             let def = self.trait_(owner.id);
             let member = &def.members[member];
             let first = member.params.first().map_or(false, |param| is_self(param.ty.unheld()));
-            let is_hidden = |ty: &Ty| matches!(ty, Ty::Param(Param { is_hidden: true, .. }));
-            let problem = if member.result.any(&mut |ty| is_hidden(ty)) {
+            let problem = if !member.hides.is_empty() {
                 "gives another type for each implementation, and nobody would know how large that is. If the trait says `dyn` there, it is always the same"
             } else if !member.generics.is_empty() {
                 "is for any type that the call says, and nobody could make one for each type before the value is known. If the trait says `dyn` in its parameters, it has none"
@@ -1357,7 +1374,10 @@ impl Env {
             Ty::Held(Hold::MutParam, ty) => format!("mut {}", self.symbol(ty)),
             // Only what a function with a `yield` gives has no other name.
             Ty::Hidden(id, args) => {
-                let name = format!("{}.{}^state", self.modules[id.func.module].path, self.full_name(id.func));
+                let name = match id.of {
+                    Giver::Func(func) => format!("{}.{}^state", self.modules[func.module].path, self.full_name(func)),
+                    Giver::Member(..) => self.giver_name(id).to_string(),
+                };
                 if args.is_empty() { name } else { format!("{}[{}]", name, list(args)) }
             }
             Ty::Dyn(trait_) => {
@@ -1381,23 +1401,17 @@ impl Env {
         }
     }
 
-    /// The arguments of a trait that somebody can write.
-    pub fn written_args<'t>(&self, trait_: &'t TraitRef) -> &'t [Ty] {
-        &trait_.args[..self.trait_(trait_.id).written_args().min(trait_.args.len())]
-    }
-
     /// A trait of this type with its arguments, where arguments that are the default are left out.
     pub fn show_trait_of(&self, ty: &Ty, trait_: &TraitRef) -> String {
         let generics = &self.trait_(trait_.id).generics;
-        let written = TraitRef { id: trait_.id, args: self.written_args(trait_).to_vec() };
-        let needed = needed_args(generics, &written.with(ty)).max(1) - 1;
+        let needed = needed_args(generics, &trait_.with(ty)).max(1) - 1;
         self.show_trait(&TraitRef { id: trait_.id, args: trait_.args[..needed].to_vec() })
     }
 
     /// Leaves out the arguments when none is known.
     pub fn show_trait(&self, trait_: &TraitRef) -> String {
         let name = &self.trait_(trait_.id).name;
-        let args = self.written_args(trait_);
+        let args = &trait_.args;
         if args.iter().all(|ty| matches!(ty, Ty::Meta(_))) {
             return name.clone();
         }
@@ -1443,15 +1457,15 @@ impl Env {
             Ty::Named(id, args) => named(*id, args),
             Ty::Dyn(trait_) => format!("dyn {}", self.show_trait_of(ty, trait_)),
             Ty::Hidden(id, args) => {
-                let def = self.func(id.func);
-                let Some(bound) = def.hides.get(id.part).map(|part| part.bound.subst(args)) else { return def.name.clone() };
+                let name = self.giver_name(id);
+                let Some(bound) = self.hides(id).get(id.part).map(|part| part.bound.subst(args)) else { return name.to_string() };
                 let of_type = |ty: &Ty| match ty {
                     Ty::Func(params, result) => format!("({}) -> {}", list(params), self.show(result)),
                     ty => self.show(ty),
                 };
                 let parts = bound.ty.iter().map(of_type).chain(bound.traits.iter().map(|trait_| self.show_trait_of(ty, trait_)));
                 // As for the second `a: Show` of two parameters
-                format!("{} of {}", parts.collect::<Vec<_>>().join(" & "), def.name)
+                format!("{} of {}", parts.collect::<Vec<_>>().join(" & "), name)
             }
             Ty::Meet(meet) => {
                 let mut parts: Vec<_> =

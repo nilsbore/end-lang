@@ -190,12 +190,13 @@ impl<'a> Layouts<'a> {
                 Ok(largest.finish(Kind::Enum { tag: "i64", numbers, variants }))
             }
             // The state of a generator: where it goes on, and its variables.
-            Ty::Hidden(id, args) => {
-                let slots = self.program.slots(id.func, args).ok_or(NOT_KNOWN)?;
+            Ty::Hidden(HiddenId { of: Giver::Func(id), .. }, args) => {
+                let slots = self.program.slots(*id, args).ok_or(NOT_KNOWN)?;
                 let items: Vec<Ty> = std::iter::once(Ty::Prim(Prim::Int(32, true))).chain(slots).collect();
                 let items = self.pack(&mut packer, &items)?;
                 Ok(packer.finish(Kind::Tuple(items)))
             }
+            Ty::Hidden(..) => Err(NOT_KNOWN.to_string()),
             Ty::Dyn(_) => Ok(Layout { size: 8, align: 8, kind: Kind::Handle, counted: true }),
             Ty::Named(..) | Ty::Meet(_) => {
                 let infer = Infer::new(self.env, &[]);

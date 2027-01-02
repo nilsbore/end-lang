@@ -4257,9 +4257,9 @@ impl<'a> BodyChecker<'a> {
     /// A type parameter for the type of a field, whose variable this is.
     fn add_part(&mut self, field: LocalId, bound: Bound, whole: usize) -> Param {
         let name: std::sync::Arc<str> = offers::part_name(&self.frame.locals[field].name).into();
-        let part = Param { index: self.infer.generics.len(), name: name.clone(), is_function: false, is_hidden: false };
+        let part = Param { index: self.infer.generics.len(), name: name.clone(), is_function: false, can_borrow: false };
         let written = self.infer.generics[whole].written.clone();
-        self.infer.generics.to_mut().push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: false, is_hidden: false, written, default: None });
+        self.infer.generics.to_mut().push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: false, can_borrow: false, written, default: None });
         self.frame.locals[field].part = Some(part.clone());
         part
     }
@@ -4268,7 +4268,7 @@ impl<'a> BodyChecker<'a> {
     fn add_values(&mut self, variant: LocalId, whole: usize) -> Param {
         let whole = self.infer.generics[whole].clone();
         let name: std::sync::Arc<str> = offers::values_name(&self.frame.locals[variant].name).into();
-        let part = Param { index: self.infer.generics.len(), name: name.clone(), is_function: false, is_hidden: false };
+        let part = Param { index: self.infer.generics.len(), name: name.clone(), is_function: false, can_borrow: false };
         let each = whole.variants().cloned().unwrap_or_default();
         for _ in 0..2 {
             let parts = Some((PartsKind::Tuple, each.clone()));
@@ -7246,7 +7246,7 @@ let method = &self.env.trait_(trait_).members[0].name;
             _ => "value".to_string(),
         };
         let name: std::sync::Arc<str> = offers::part_name(&shown).into();
-        let part_param = Param { index: self.infer.generics.len(), name: name.clone(), is_function: false, is_hidden: false };
+        let part_param = Param { index: self.infer.generics.len(), name: name.clone(), is_function: false, can_borrow: false };
         let bound = param.tuple().cloned().unwrap_or_default();
         self.infer.generics.to_mut().push(GenericParam { name, bound, parts: None, ..param });
         let ty = Ty::Param(part_param.clone());
@@ -9126,7 +9126,7 @@ struct Test {
 
 /// The type parameter for a tuple with the values of a variant, next to the one with references to them.
 fn own_values(part: &Param) -> Ty {
-    Ty::Param(Param { index: part.index + 1, name: part.name.clone(), is_function: part.is_function, is_hidden: part.is_hidden })
+    Ty::Param(Param { index: part.index + 1, name: part.name.clone(), is_function: part.is_function, can_borrow: part.can_borrow })
 }
 
 /// How a pattern gets the values that it takes apart.
