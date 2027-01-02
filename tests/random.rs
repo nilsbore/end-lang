@@ -1086,6 +1086,10 @@ impl Maker {
                     let before = world.get(&value);
                     if is_loop {
                         for item in before.parts {
+                            world.rounds += 1;
+                            if world.rounds > MOST_ROUNDS {
+                                return;
+                            }
                             world.change(&changed).grow();
                             world.print(item.sum());
                         }
