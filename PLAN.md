@@ -1732,7 +1732,8 @@ In all three, whoever gets the value only knows what is written there.
 - It can borrow from everything that the method got, and generic code has to expect that. So these type parameters count as something that borrows, unlike others
 - A type has one implementation of such a trait, and what that gives does not tell two apart
 - Errors for now: as the bound of a type or of another trait, which have no place for the parameter, and for what a trait offers. There is no `dyn` of such a trait, and an `A | B` has it only if the results have the same type
-- **Open:** if somebody writes that parameter, as in `{numbers: (ref T) -> I}` with `for T: Numbers[I]`, generic code can still change `x` while it uses `x.numbers()`. What was borrowed has another owner then, so no memory is used wrongly, but it sees the old value
+- If somebody writes that parameter, as in `{numbers: (ref T) -> I}` with `for T: Numbers[I]`, it counts as something that borrows too, and so does what comes out of it, such as the `S` of an `I: Iterate[S]` (2027-01-02). Before, generic code could change `x` while it used `x.numbers()`, and saw the old value.
+  The price is that a function with `mut x` cannot give such an `S`, also if it turns out to be a `String`, since it could be a `ref Tree`
 
 **5. Type parameters of methods of a trait** (2027-01-02)
 

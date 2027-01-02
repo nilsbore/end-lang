@@ -2224,6 +2224,7 @@ pub fn merge(modules: Vec<Interface>, leaves_out_unknown: bool) -> (Env, Vec<(us
     }
     env.recursive = recursive_types(&env);
     find_borrowing_types(&mut env);
+    find_borrowing_params(&mut env);
 
     for module in 0..env.modules.len() {
         for index in 0..env.modules[module].traits.len() {
@@ -2287,6 +2288,97 @@ fn recursive_types(env: &Env) -> BTreeSet<TypeId> {
 fn find_borrowing_types(env: &mut Env) {
     env.borrowing = types_with(env, |env, ty| env.is_borrowing(ty), |env, found| env.borrowing = found);
     env.referring = types_with(env, |env, ty| env.is_referring(ty), |env, found| env.referring = found);
+}
+
+/// With `numbers: (ref T) -> I` in a trait, an `I` can have a reference to the `T`. So generic code with `for T: Numbers[I]` has to expect that, as with a
+/// type that an implementation hides. The same goes for what comes out of an `I`, such as the items of an iterator.
+fn find_borrowing_params(env: &mut Env) {
+    let mut found = Vec::new();
+    for (module, interface) in env.modules.iter().enumerate() {
+        let funcs = interface.funcs.iter().enumerate().map(|(index, def)| (false, index, &def.generics));
+        let impls = interface.impls.iter().enumerate().map(|(index, def)| (true, index, &def.generics));
+        for (is_impl, index, generics) in funcs.chain(impls) {
+            let can_borrow = borrowing_params(env, generics);
+            if !can_borrow.is_empty() {
+                found.push((module, is_impl, index, can_borrow));
+            }
+        }
+    }
+    for (module, is_impl, index, can_borrow) in found {
+        let change = |ty: &Ty| ty.map(&mut |ty| match ty {
+            Ty::Param(param) if can_borrow.contains(&param.index) => Some(Ty::Param(Param { is_hidden: true, ..param.clone() })),
+            _ => None,
+        });
+        let change_bound = |bound: &mut Bound| {
+            bound.ty = bound.ty.as_ref().map(change);
+            bound.traits.iter_mut().flat_map(|trait_| &mut trait_.args).for_each(|arg| *arg = change(arg));
+        };
+        let interface = &mut env.modules[module];
+        let generics = match is_impl {
+            true => {
+                let def = &mut interface.impls[index];
+                def.target = change(&def.target);
+                def.trait_.args.iter_mut().for_each(|arg| *arg = change(arg));
+                &mut def.generics
+            }
+            false => {
+                let def = &mut interface.funcs[index];
+                def.params.iter_mut().for_each(|param| param.ty = change(&param.ty));
+                def.result = change(&def.result);
+                def.hides.iter_mut().for_each(|part| change_bound(&mut part.bound));
+                &mut def.generics
+            }
+        };
+        for (index, param) in generics.iter_mut().enumerate() {
+            param.is_hidden |= can_borrow.contains(&index);
+            change_bound(&mut param.bound);
+            param.parts.iter_mut().for_each(|(_, bound)| change_bound(bound));
+        }
+    }
+}
+
+/// Those that are not known to borrow from how they were made.
+fn borrowing_params(env: &Env, generics: &[GenericParam]) -> BTreeSet<usize> {
+    let known: BTreeSet<usize> = generics.iter().enumerate().filter(|(_, param)| param.is_hidden).map(|(index, _)| index).collect();
+    let mut found = known.clone();
+    loop {
+        let before = found.len();
+        for (index, param) in generics.iter().enumerate() {
+            let own = Ty::Param(param.param(index));
+            let (mut open, mut seen) = (param.bound.traits.clone(), Vec::new());
+            while let Some(trait_) = open.pop() {
+                // Each could ask for the next one without an end.
+                if seen.contains(&trait_) || seen.len() > 32 {
+                    continue;
+                }
+                let def = env.trait_(trait_.id);
+                let args = trait_.with(&own);
+                let is_found = found.contains(&index);
+                for member in def.members.iter().filter(|member| is_found || lends(def, member)) {
+                    member.result.subst(&args).any(&mut |ty| {
+                        if let Ty::Param(param) = ty {
+                            if param.index != index && param.index < generics.len() {
+                                found.insert(param.index);
+                            }
+                        }
+                        false
+                    });
+                }
+                open.extend(def.generics.iter().take(1).flat_map(|param| param.bound.subst(&args).traits));
+                seen.push(trait_);
+            }
+        }
+        if found.len() == before {
+            return &found - &known;
+        }
+    }
+}
+
+/// Whether what a method gives can have a reference to one of its arguments itself, without a `ref` in front of it.
+fn lends(def: &TraitDef, member: &TraitMember) -> bool {
+    let is_ref = |param: &ParamDef| param.permission.as_ref().map_or(false, |found| found.kind == PermissionKind::Ref);
+    let generics: Vec<GenericParam> = def.generics.iter().chain(&member.generics).cloned().collect();
+    member.params.iter().any(is_ref) || super::borrows::lends_to_result(&member.params, &generics, &member.result)
 }
 
 fn types_with(env: &mut Env, test: fn(&Env, &Ty) -> bool, set: fn(&mut Env, BTreeSet<TypeId>)) -> BTreeSet<TypeId> {

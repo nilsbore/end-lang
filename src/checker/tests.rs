@@ -4864,6 +4864,33 @@ fn what_a_function_lends_to_another_stays_borrowed() {
 }
 
 #[test]
+fn a_type_parameter_can_stand_for_a_reference() {
+    let with = |code: &str| format!("def trait Lent for T: type, I: type = {{lent: (ref T) -> I, grow: (mut T) -> ()}}\ndef trait Walk for T: type, Item: type = {{all: (T) -> Iterate[Item], change: (mut T) -> ()}}\ndef trait Plain for T: type, I: type = {{plain: (T) -> I, more: (mut T) -> ()}}\n{}", code);
+    for (source, message) in [
+        ("def f(x: mut T) -> () for T: Lent[I], I: Iterate[String] =\n    let it = x.lent()\n    x.mut.grow()\n    for s in it.give: print(s)", "`x` cannot be changed while it is borrowed"),
+        // Also what comes out of it
+        ("def f(x: mut T) -> () for T: Lent[I], I: Iterate[S], S: ToString =\n    let first = x.lent().first()\n    x.mut.grow()\n    if let Some(s) = first: print(s)", "`x` cannot be changed while it is borrowed"),
+        ("def f(x: mut T) -> () for T: Walk[S], S: ToString =\n    let first = x.all().first()\n    x.mut.change()\n    if let Some(s) = first: print(s)", "`x` cannot be changed while it is borrowed"),
+        // For all of an implementation
+        ("def type W for T: type = {x: T}\nopen Plain[i32] & W[T] for T: Lent[I], I: Iterate[String]\ndef plain(self: W[T]) -> i32 = self.x.lent().count()\ndef more(self: mut W[T]) -> () =\n    let it = self.x.lent()\n    self.x.mut.grow()\n    print(it.give.count())", "`self.x` cannot be changed while it is borrowed"),
+        ("def f(x: mut T) -> Vec[S] for T: Walk[S], S: type = collect(x.all())", "`S` can be a reference, such as one to an item"),
+        ("def f(x: given T) -> I for T: Lent[I], I: type = x.lent()", "this borrows from `x`, which ends with the function"),
+    ] {
+        rejects(&with(source), message);
+    }
+    for source in [
+        "def f(x: T) -> I for T: Lent[I], I: type = x.lent()",
+        "def f(x: mut T) -> i32 for T: Lent[I], I: Iterate[String] =\n    let n = x.lent().count()\n    x.mut.grow()\n    n",
+        "def f(x: mut T) -> Vec[String] for T: Walk[String] =\n    let all = collect(x.all())\n    x.mut.change()\n    all",
+        // The trait says that this has nothing of the value itself.
+        "def f(x: mut T) -> I for T: Plain[I], I: type =\n    let y = x.plain()\n    x.mut.more()\n    y",
+        "def f(x: mut T) -> Option[S] for T: Iterate[S], S: type =\n    let y = x.mut.next()\n    let _ = x.mut.next()\n    y",
+    ] {
+        accepts(&with(source));
+    }
+}
+
+#[test]
 fn a_pattern_at_the_end_is_no_value() {
     rejects("def f(x: (i32, i32)) -> String =\n    let (n, _) = x", "expected a value of type `String` at the end of this block");
     rejects("def f(x: Option[i32]) -> String =\n    let Some(n) = x else: return \"\"", "expected a value of type `String` at the end of this block");

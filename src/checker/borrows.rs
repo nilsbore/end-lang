@@ -106,6 +106,8 @@ struct Inside {
     /// For errors.
     trait_: Option<String>,
     member: String,
+    /// A type parameter in the result that could be a reference, whatever is done with it.
+    open: Option<String>,
 }
 
 impl Inside {
@@ -117,7 +119,7 @@ impl Inside {
         }
         let is_ref = |param: &ParamDef| param.permission.as_ref().map_or(false, |found| found.kind == PermissionKind::Ref);
         let params = member.params.iter().enumerate().filter(|(_, param)| !is_ref(param)).map(|(index, _)| index).collect();
-        Some(Inside { params, trait_: Some(env.trait_(trait_).name.clone()), member: member.name.clone() })
+        Some(Inside { params, trait_: Some(env.trait_(trait_).name.clone()), member: member.name.clone(), open: None })
     }
 
     fn of_func(env: &Env, func: &FuncDef) -> Option<Inside> {
@@ -140,7 +142,14 @@ impl Inside {
             is_mut && !matches!(param.ty.unheld(), Ty::Func(..))
         };
         let params: Vec<_> = func.params.iter().enumerate().filter(|(_, param)| is_changed(param)).map(|(index, _)| index).collect();
-        (!params.is_empty()).then(|| Inside { params, trait_: None, member: func.name.clone() })
+        let mut open = None;
+        func.result.any(&mut |ty| {
+            if let Ty::Param(param @ Param { is_hidden: true, is_function: false, .. }) = ty {
+                open = Some(param.name.to_string());
+            }
+            false
+        });
+        (!params.is_empty()).then(|| Inside { params, trait_: None, member: func.name.clone(), open })
     }
 
     fn of_implementation(env: &Env, func: &FuncDef) -> Option<Inside> {
@@ -157,7 +166,7 @@ impl Inside {
 
 /// With `f: (ref Tree) -> U`, whoever calls the function decides what a `U` is. That can be the `ref Tree`, from any argument with a `Tree` in it. For a
 /// `(ref T) -> U`, the type of an argument says if there is a `T` in it.
-fn lends_to_result(params: &[ParamDef], generics: &[GenericParam], result: &Ty) -> bool {
+pub fn lends_to_result(params: &[ParamDef], generics: &[GenericParam], result: &Ty) -> bool {
     let indices = |ty: &Ty| {
         let mut found = BTreeSet::new();
         ty.any(&mut |ty| {
@@ -1834,6 +1843,10 @@ impl<'a> Solver<'a> {
                 Some(trait_) => format!(
                     "`{}` cannot give something that is borrowed from `{}`, since the trait `{}` does not say so. Use `.share` for another owner",
                     inside.member, path, trait_
+                ),
+                None if inside.open.is_some() => format!(
+                    "`{}` cannot give something that borrows from `{}`, which it can change. `{}` can be a reference, such as one to an item. Write the type that it has, or leave out the `mut`",
+                    inside.member, path, inside.open.as_deref().unwrap_or_default()
                 ),
                 None => format!(
                     "`{}` cannot give something that borrows from `{}`, which it can change, as the type of the result does not say so. Use a `.share` of it",
