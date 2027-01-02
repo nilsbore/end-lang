@@ -189,7 +189,7 @@ fn implementation(env: &Env, id: ImplId, def: &ImplDef, errors: &mut Vec<Diagnos
         };
         let (shared, own) = func.generics.split_at(def.generics.len().min(func.generics.len()));
         // Its own bounds can say more about what borrows.
-        let plain = |all: &[GenericParam]| all.iter().map(|param| GenericParam { is_hidden: false, ..param.clone() }).collect::<Vec<_>>();
+        let plain = |all: &[GenericParam]| all.iter().map(|param| GenericParam { can_borrow: false, ..param.clone() }).collect::<Vec<_>>();
         if plain(shared) != plain(&def.generics) {
             error(format!("`{}` must have the type parameters of its implementation", name), &func.span, Vec::new());
             continue;
@@ -260,8 +260,15 @@ fn implementation(env: &Env, id: ImplId, def: &ImplDef, errors: &mut Vec<Diagnos
                 continue;
             }
         }
+        if !func.hides.is_empty() && member.hides.is_empty() {
+            error("the result of this method has the type that its trait says, and nobody else would know this one. Write the type".to_string(), &func.span, place("the trait says it here", &member.span));
+            continue;
+        }
         let params: Vec<_> = member.params.iter().map(|param| param.ty.subst(&self_type)).collect();
-        let result = member.result.subst(&self_type);
+        let position = trait_.members.iter().position(|other| other.name == *name).expect("it was just found");
+        let giver = Giver::Member(def.trait_.id, position);
+        let given = def.given.get(&position).cloned().unwrap_or_default();
+        let result = member.result.subst(&self_type).with_given(giver, &given);
         let actual: Vec<_> = func.params.iter().map(|param| param.ty.clone()).collect();
         if !infer.unify_all(&params, &actual) || !infer.unify(&result, &func.result) {
             let show = |params: Vec<Ty>, result: &Ty| {
@@ -273,12 +280,25 @@ fn implementation(env: &Env, id: ImplId, def: &ImplDef, errors: &mut Vec<Diagnos
             let message = format!(
                 "`{}` must have the type `{}` to implement `{}`, not `{}`{}",
                 name,
-                show(params, &member.result.subst(&[&trait_.with_hidden(&def.target, &def.trait_.args)[..], &self_type[trait_.generics.len()..]].concat())),
+                show(params, &member.result.subst(&self_type)).replace(&format!(" of {}", name), ""),
                 trait_.name,
                 show(actual, &func.result),
                 difference
             );
             error(message, &func.span, place("the trait asks for it here", &member.span));
+            continue;
+        }
+        // What it gives where the trait only says what that can do.
+        let mut infer = Infer::new(env, &func.generics);
+        for (ty, part) in given.iter().zip(&member.hides) {
+            let bound = part.bound.subst(&self_type);
+            let with = |ty: &Ty| ty.with_given(giver, &given);
+            let traits = bound.traits.iter().map(|trait_| TraitRef { id: trait_.id, args: trait_.args.iter().map(with).collect() }).collect();
+            let bound = Bound { ty: bound.ty.as_ref().map(with), traits };
+            if let Some(problem) = infer.unsatisfied(ty, &bound).filter(|_| !ty.has_error()) {
+                error(needed_by(&problem, &trait_.name), &func.span, place("the trait asks for it here", &part.span));
+                break;
+            }
         }
     }
 }

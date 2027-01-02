@@ -53,6 +53,36 @@ def visited(v: Visit) -> () = print(v.visit(1), v.visit("a"), v.visit([[1], [2]]
 def trait Put for T: type = {put: (T, U) -> String for U: ToString & Equal}
 def (Put & i32).put(self: i32, x: U) -> String for U: ToString = x.toString() + self.toString()
 
+# What it gives depends on the call, and nobody has to write its type.
+def trait Sequence for S: type, T: type = {
+    map: (given S, (T) -> U) -> Iterate[U] for U: type,
+    filter: (S, (T) -> bool) -> Iterate[T],
+    chunks: (S, i32) -> Result[Iterate[Iterate[T]], String],
+}
+open Sequence[String] & Bag
+def map(self: given Bag, f: (String) -> U) -> Iterate[U] for U: type =
+    for x in self.items.give: yield f(x)
+def filter(self: Bag, f: (String) -> bool) -> Iterate[String] = self.items.items().filter(f)
+def chunks(self: Bag, size: i32) -> Result[Iterate[Iterate[String]], String] =
+    if size < 1: return Err("no size")
+    Ok(range(0, self.items.len()).map(fn(i) => self.items.items().skip(i).take(size).map(fn(x) => x + "~")))
+close Sequence[String] & Bag
+# For everything that is an iterator
+def trait Twice for I: type, T: type = {twice: (given I, (T) -> U) -> Iterate[U] for U: type}
+def (Twice[T] & I).twice(self: given I, f: (T) -> U) -> Iterate[U] for I: Iterate[T], T: type, U: type =
+    for x in self.give:
+        yield f(x)
+        yield f(x)
+def type Holder for S: Sequence[String] without copy = {inner: S, prefix: String}
+def prefixed(h: Holder[S]) -> Iterate[String] for S: Sequence[String] = h.inner.share.map(fn(x) => h.prefix + x)
+def sequence(h: Holder[S]) -> () for S: Sequence[String] =
+    print(collect(prefixed(h).twice(fn(x) => (x, x.len()))))
+    print(collect(h.inner.filter(fn(x) => x != h.prefix)))
+    match h.inner.chunks(2):
+        | Ok(all) => for chunk in all.give: print(collect(chunk.give))
+        | Err(e) => print(e)
+    if let Some(e) = h.inner.chunks(0).err(): print(e)
+
 def constant: (Vec[i32], String) = Box(x = "computed").visit([1, 2])
 
 def main() -> () =
@@ -64,3 +94,4 @@ def main() -> () =
     use(bag.mut)
     print(Bag(items = ["p"]).collected(fn(x) => x + "!"), 1.put(2.5))
     print(constant)
+    sequence(Holder(inner = Bag(items = ["a", "prefix", "c"]), prefix = "prefix"))

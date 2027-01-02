@@ -1726,12 +1726,11 @@ In all three, whoever gets the value only knows what is written there.
 
 **4. Results of methods of a trait** (2027-01-02)
 
-- `def trait Numbers for T: type = {numbers: (T) -> Iterate[i32]}` is short for a trait with one more parameter, `I: Iterate[i32]`, which nobody sees. Each implementation says what it is with the result of its method, and `x: Numbers` adds a type parameter for it to the function. So nearly everything was
-  there already, and the last form and the proof know nothing about it
-- The other way would be a type such as "what `numbers` of `T` gives". Then a `for T: Numbers` in a type would be possible, but everything that compares types would have to look up implementations first
-- It can borrow from everything that the method got, and generic code has to expect that. So these type parameters count as something that borrows, unlike others
-- A type has one implementation of such a trait, and what that gives does not tell two apart
-- Errors for now: as the bound of a type or of another trait, which have no place for the parameter, and for what a trait offers. There is no `dyn` of such a trait, and an `A | B` has it only if the results have the same type
+- `def trait Numbers for T: type = {numbers: (T) -> Iterate[i32]}` gives a type such as "what `numbers` of `T` gives", as `-> Iterate[i32]` of a function is "what `f` gives". Generic code only knows the `Iterate[i32]`
+- **Nothing has to look up an implementation to compare types,** which would make everything harder. Nobody can write such a type, so there is none in a signature, and two of them are the same exactly if they are of the same method and types. Only code generation asks which type it is
+- The first version (also 2027-01-02) had a type parameter of the trait for it, which nobody saw. That was not possible as the bound of a type or of another trait, and not for `map`, whose result is another type for each call. It was more code too
+- It can borrow from everything that the method got, and generic code has to expect that
+- There is no `dyn` of such a trait, and an `A | B` does not have it. What a trait offers cannot be such a method yet
 - If somebody writes that parameter, as in `{numbers: (ref T) -> I}` with `for T: Numbers[I]`, it counts as something that borrows too, and so does what comes out of it, such as the `S` of an `I: Iterate[S]` (2027-01-02). Before, generic code could change `x` while it used `x.numbers()`, and saw the old value.
   The price is that a function with `mut x` cannot give such an `S`, also if it turns out to be a `String`, since it could be a `ref Tree`
 
@@ -1742,8 +1741,8 @@ In all three, whoever gets the value only knows what is written there.
 - `x: Show` and `f: (A) -> B` are such type parameters too, so they work in a trait like everywhere else. Whoever wants a `dyn` of the trait has to write one there
 - An implementation has to do with what the trait says about a type, and can need less. Its `for` has all type parameters in any order, and those that its type mentions are the ones of the implementation
 - The last form and the proof know nothing about it, as they only see functions for certain types
-- Errors for now: an offer for such a method, and `map: (given T, (A) -> U) -> Iterate[U]`. What that gives is another type for each `U`, so a type parameter of the trait cannot stand for it, as in 4. It would need a type such as "what `map` of `T` gives for `U`". With that, `HasMap`, `HasFilter` and so on could be one trait.
-  `HasFold` and `HasTest` could go already
+- `map: (given S, (T) -> U) -> Iterate[U] for U: type` works too, since 4. covers results that depend on the call. So `HasMap`, `HasFilter`, `HasZip`, `HasFold` and `HasTest` of the library could be methods of `Iterator` now
+- An error for now: an offer for such a method
 - With `f: (ref Tree) -> U`, whoever calls it decides what it gives, and with `fn(t) => t`, that is a reference to what the function had. The borrow checker did not see that, for all functions. A program then saw an old value, or changed a list while it went through it.
   No memory was used wrongly, which is what the proof is about: a result has an owner of its own. Since 2027-01-02, such a result can be borrowed from all arguments
 

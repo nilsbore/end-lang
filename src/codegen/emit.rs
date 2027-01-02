@@ -451,7 +451,7 @@ impl<'a> ModuleWriter<'a> {
                 let graph = self.program.func(*id);
                 let next = &graph.generator.as_ref().expect("it is a generator").next;
                 let result = self.program.known(&next.locals[next.result()].ty, args);
-                let state = Ty::Hidden(HiddenId { func: *id, part: 0 }, args.clone());
+                let state = Ty::Hidden(HiddenId { of: Giver::Func(*id), part: 0 }, args.clone());
                 Signature { params: vec![(state, Passing::Mut)], lent: vec![false], result, gives_mut: false, is_value: false, is_placed: false }
             }
             Instance::Direct(own) => {

@@ -43,8 +43,6 @@ pub struct Infer<'a> {
     changed: Vec<(usize, Slot)>,
     /// Compiled programs do not have `ref`, so implementations are found without.
     erased: bool,
-    /// What is behind a `Ty::Hidden` in a compiled program.
-    known: Option<&'a dyn Fn(&Ty) -> Ty>,
     /// While bounds are checked. Generic code finds fields where the type of its argument has them, so
     /// nothing can become an `A | B` there, or the other way around.
     in_place: bool,
@@ -96,7 +94,7 @@ const MAX_DEPTH: usize = 32;
 
 impl<'a> Infer<'a> {
     pub fn new(env: &'a Env, generics: &'a [GenericParam]) -> Self {
-        Infer { env, generics: Cow::Borrowed(generics), slots: Vec::new(), viewer: None, attempts: 0, changed: Vec::new(), erased: false, known: None, in_place: false, waiting: Vec::new(), different: Vec::new(), place: 0..0 }
+        Infer { env, generics: Cow::Borrowed(generics), slots: Vec::new(), viewer: None, attempts: 0, changed: Vec::new(), erased: false, in_place: false, waiting: Vec::new(), different: Vec::new(), place: 0..0 }
     }
 
     /// For the code of a module, which does not see the private fields of others.
@@ -109,19 +107,11 @@ impl<'a> Infer<'a> {
         Infer { erased: true, ..Infer::new(env, &[]) }
     }
 
-    /// The same, where the arguments of traits are types that the program has.
-    pub fn compiled(env: &'a Env, known: &'a dyn Fn(&Ty) -> Ty) -> Self {
-        Infer { known: Some(known), ..Infer::erased(env) }
-    }
-
     /// What an implementation is for.
     fn implemented(&self, id: ImplId) -> (TraitRef, Ty) {
         let def = self.env.impl_(id);
         match self.erased {
-            true => match self.known {
-                Some(known) if self.env.trait_(def.trait_.id).is_hiding() => (TraitRef { id: def.trait_.id, args: def.trait_.args.iter().map(known).collect() }, def.target.erased()),
-                _ => (def.trait_.erased(), def.target.erased()),
-            },
+            true => (def.trait_.erased(), def.target.erased()),
             false => (def.trait_.clone(), def.target.clone()),
         }
     }
@@ -820,7 +810,7 @@ impl<'a> Infer<'a> {
 
     /// What is known about the result of a function that is only `-> Show`.
     pub fn hidden_bound(&self, id: HiddenId, args: &[Ty]) -> Bound {
-        let bound = self.env.func(id.func).hides.get(id.part).map(|part| part.bound.subst(args)).unwrap_or_default();
+        let bound = self.env.hides(&id).get(id.part).map(|part| part.bound.subst(args)).unwrap_or_default();
         if self.erased { bound.erased() } else { bound }
     }
 
@@ -970,7 +960,7 @@ impl<'a> Infer<'a> {
         let Some(bound) = param.tuple().cloned() else { return Vec::new() };
         let candidates = self.env.impls_of.get(&trait_.id).cloned().unwrap_or_default();
         // Stands for a value of the tuple.
-        let part = Ty::Param(Param { index: self.generics.len(), name: param.name.clone(), is_function: false, is_hidden: false });
+        let part = Ty::Param(Param { index: self.generics.len(), name: param.name.clone(), is_function: false, can_borrow: false });
         self.generics.to_mut().push(GenericParam { bound, parts: None, ..param });
         let mut found = Vec::new();
         for id in candidates {
@@ -1024,6 +1014,9 @@ impl<'a> Infer<'a> {
     pub fn can_choose(&self, id: TraitId) -> bool {
         let mentions = |ty: &Ty| ty.any(&mut |ty| matches!(ty, Ty::Param(param) if param.index == 0));
         self.env.trait_(id).members.iter().all(|member| {
+            if !member.hides.is_empty() {
+                return false;
+            }
             let Some((first, others)) = member.params.split_first() else { return false };
             matches!(&first.ty, Ty::Param(param) if param.index == 0)
                 && !others.iter().any(|param| mentions(&param.ty))
@@ -1210,7 +1203,7 @@ impl<'a> Infer<'a> {
             (Ty::Param(param), _) if self.generics[param.index].parts.as_ref().map_or(false, |(other, _)| *other == kind) => {
                 // Stands for one of them.
                 let param = self.generics[param.index].clone();
-                let part = Ty::Param(Param { index: self.generics.len(), name: offers::part_name("each value").into(), is_function: false, is_hidden: false });
+                let part = Ty::Param(Param { index: self.generics.len(), name: offers::part_name("each value").into(), is_function: false, can_borrow: false });
                 let bound = param.parts.clone().map(|(_, bound)| bound).unwrap_or_default();
                 self.generics.to_mut().push(GenericParam { name: offers::part_name("each value").into(), bound, parts: None, ..param });
                 let problem = self.unsatisfied(&part, each);
@@ -1291,7 +1284,7 @@ impl<'a> Infer<'a> {
                         message += ". This is an iterator. Use `collect(...)` for a `Vec` with its items";
                     }
                     message += &self.missing_in_tuple(ty, trait_);
-                    if matches!(self.resolve(ty).unheld(), Ty::Union(_)) && def.is_hiding() {
+                    if matches!(self.resolve(ty).unheld(), Ty::Union(_)) && def.members.iter().any(|member| !member.hides.is_empty()) {
                         message += ", since each of its types would give something else. Use a `match`, and call this in each arm";
                     }
                     if !message.contains(". ") {
@@ -1404,7 +1397,7 @@ impl<'a> Infer<'a> {
         let wanted = self.resolve_trait(trait_);
         let shown = self.env.show_trait_of(&ty, &wanted);
         let name = match &ty {
-            _ if self.env.written_args(&wanted).iter().any(|arg| arg.any(&mut |ty| matches!(ty, Ty::Meta(_) | Ty::Error))) => return String::new(),
+            _ if wanted.args.iter().any(|arg| arg.any(&mut |ty| matches!(ty, Ty::Meta(_) | Ty::Error))) => return String::new(),
             Ty::Param(param) => {
                 let advice = self.with_bound(param, &shown);
                 return format!(". {}{}", advice[..1].to_uppercase(), &advice[1..]);
@@ -1425,7 +1418,7 @@ impl<'a> Infer<'a> {
             [member] => member,
             _ => return String::new(),
         };
-        let own = def.with_hidden(&ty, &wanted.args);
+        let own = wanted.with(&ty);
         let more = member.generics.iter().enumerate().map(|(index, param)| Ty::Param(param.param(own.len() + index)));
         let own = &own.iter().cloned().chain(more).collect::<Vec<_>>()[..];
         let param = |(index, param): (usize, &ParamDef)| {
@@ -1435,7 +1428,7 @@ impl<'a> Infer<'a> {
             format!("{}: {}{}", written, if is_mut { "mut " } else { "" }, self.env.show(&param.ty.subst(own)))
         };
         let params: Vec<_> = member.params.iter().enumerate().map(param).collect();
-        let result = self.env.show(&member.result.subst(own));
+        let result = self.env.show(&member.result.subst(own)).replace(&format!(" of {}", member.name), "");
         let bound = |param: &GenericParam| {
             let bound = param.bound.subst(own);
             let parts: Vec<_> = bound.ty.iter().map(|ty| self.env.show_signature(ty)).chain(bound.traits.iter().map(|trait_| self.env.show_trait(trait_))).collect();
@@ -1518,7 +1511,7 @@ impl<'a> Infer<'a> {
             return ". Each function has a type of its own. To have any of several, put each on the heap with `.dyn`".to_string();
         }
         if let Ty::Hidden(id, _) = &from {
-            let name = &self.env.func(id.func).name;
+            let name = self.env.giver_name(id);
             return match &to {
                 Ty::Dyn(trait_) if self.implementation(&from, trait_).is_ok() => ". Write `.dyn` after the value, which puts it on the heap".to_string(),
                 Ty::Hidden(..) => ". Each function gives a type of its own. If they are the same, write it as the result of both. Otherwise, put each on the heap with `.dyn`".to_string(),
@@ -1712,11 +1705,11 @@ impl<'a> Infer<'a> {
         }
         if !missing.is_empty() {
             // Fields that are there, but not for this module.
-            let is_hidden = |name: &&String| {
+            let can_borrow = |name: &&String| {
                 let mut hidden = provided.named.iter().filter(|(id, ..)| self.hides(*id));
                 hidden.any(|(id, ..)| self.env.type_(*id).private.contains(*name))
             };
-            let mut hidden = needed.fields.keys().filter(is_hidden);
+            let mut hidden = needed.fields.keys().filter(can_borrow);
             match hidden.next() {
                 Some(name) => message += &format!(", whose field `{}` is private", name),
                 None => message += &format!(", which has no field {}", missing.join(" or ")),

@@ -57,7 +57,7 @@ pub fn copyable(env: &Env, ty: &Ty) -> bool {
         Ty::Prim(_) | Ty::Func(..) | Ty::Own(_) | Ty::Held(..) | Ty::Never | Ty::Error => true,
         Ty::Param(param) => param.is_function,
         // What others know is that it is a function.
-        Ty::Hidden(id, _) => matches!(env.func(id.func).hides[id.part].bound.ty, Some(Ty::Func(..))),
+        Ty::Hidden(id, _) => matches!(env.hides(id)[id.part].bound.ty, Some(Ty::Func(..))),
         Ty::Meta(_) | Ty::Size(_) | Ty::Sum(..) | Ty::Dyn(_) => false,
         Ty::Tuple(items) | Ty::Union(items) => items.iter().all(|ty| copyable(env, ty)),
         Ty::Named(id, _) if env.is_recursive(*id) => false,

@@ -223,4 +223,9 @@ def printAhead(it: given Iterate[String]) -> () =
             let _ = other.mut.next()
 
 def trait Told for T: type = {told: (T, Tree, given Tree) -> Iterate[String]}
-def tell(x: Told, lent: Tree, own: given Tree) -> Iterate[String] = x.told(lent, own.give)
+def trait Retold for S: type = {retold: (given S, (String) -> U) -> Iterate[U] for U: type}
+def type Teller without copy = {line: Option[String], n: i32}
+def (Retold & I).retold(self: given I, f: (String) -> U) -> Iterate[U] for I: Iterate[String], U: type =
+    for line in self.give: yield f(line)
+def again(x: given Retold) -> Iterate[String] = x.give.retold(fn(line) => Teller(line = Some(line), n = 1)).map(fn(t) => t.line.or(""))
+def tell(x: Told, lent: Tree, own: given Tree) -> Iterate[String] = again(x.told(lent, own.give))

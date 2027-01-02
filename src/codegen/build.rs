@@ -8,7 +8,7 @@ use super::layout::{Kind as LayoutKind, Layout};
 use crate::checker::infer::{Implementation, Infer};
 use crate::checker::permissions::{value_passing, Passing};
 use crate::ast::BinaryOp;
-use crate::checker::types::{FuncId, Prim, TraitRef, Ty};
+use crate::checker::types::{FuncId, Giver, HiddenId, Prim, TraitRef, Ty};
 use crate::diagnostics::Span;
 use crate::ir;
 use crate::mir::*;
@@ -846,11 +846,10 @@ impl Builder<'_, '_> {
                 let ty = self.known(ty);
                 let args = trait_.args.iter().map(|ty| self.known(ty)).collect();
                 let trait_ = TraitRef { id: trait_.id, args };
-                let known = |ty: &Ty| self.module.program.known_part(ty);
-                let found = Infer::compiled(env, &known).implementation(&ty, &trait_);
-                if let (Ok(Implementation::Bound(_)), Ty::Hidden(id, args)) = (&found, &ty) {
+                let found = Infer::erased(env).implementation(&ty, &trait_);
+                if let (Ok(Implementation::Bound(_)), Ty::Hidden(HiddenId { of: Giver::Func(id), .. }, args)) = (&found, &ty) {
                     // All that is known about it is that it is an `Iterate`.
-                    let instance = Instance::Next(id.func, args.clone());
+                    let instance = Instance::Next(*id, args.clone());
                     let signature = self.module.signature(&instance);
                     return Ok((Callee::Func(self.reference(instance)?, false), signature));
                 }

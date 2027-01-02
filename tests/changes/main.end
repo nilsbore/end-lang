@@ -18,7 +18,7 @@ def carried(x: Carry) -> String =
     let (n, _) = x.carry(1)
     stroke.show() + text + n.toString()
 
-def walked(x: Walk) -> i32 = x.walk().count()
+def walked(x: Walk) -> i32 = x.walk().count() + x.changed(fn(n) => Line(n, limit).show().len()).fold(0, fn(a, b) => a + b)
 
 def type Stroke = | Dot | Line(i32, i32)
 def Show & Stroke

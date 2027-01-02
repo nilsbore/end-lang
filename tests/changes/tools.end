@@ -53,8 +53,11 @@ export def again(x: T) -> Iterate[T] for T: type =
 export def trait Carry for T: type = {carry: (T, U) -> (U, String) for U: type}
 def (Carry & i32).carry(self: i32, x: U) -> (U, String) for U: type = (x.share, spare(self).toString())
 
-# Each implementation has a type of its own for this.
-export def trait Walk for T: type = {walk: (T) -> Iterate[i32]}
+# Each implementation has a type of its own for this, and one for each call for the other.
+export def trait Walk for T: type = {walk: (T) -> Iterate[i32], changed: (T, (i32) -> U) -> Iterate[U] for U: type}
+def (Walk & i32).changed(self: i32, f: (i32) -> U) -> Iterate[U] for U: type =
+    let by = spare(2)
+    for i in range(0, self): yield f(i * by)
 def (Walk & i32).walk(self: i32) -> Iterate[i32] =
     let by = spare(3)
     for i in range(0, self): yield i + by

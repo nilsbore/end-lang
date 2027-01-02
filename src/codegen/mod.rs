@@ -19,7 +19,7 @@ pub use constants::{mistakes, sizes, Interpreter};
 use crate::ast::{is_default, shown_constant, PartsKind};
 use crate::checker::check_shape;
 use crate::checker::typed::{Checked, Definitions};
-use crate::checker::infer::Infer;
+use crate::checker::infer::{Implementation, Infer};
 use crate::checker::types::*;
 use crate::checker::ModuleError;
 use crate::diagnostics::Diagnostic;
@@ -173,11 +173,6 @@ impl<'a> Program<'a> {
         if ty.any(&mut |ty| matches!(ty, Ty::Hidden(..))) { self.shown(&ty, 0).erased() } else { ty.erased() }
     }
 
-    /// The same for a type with type parameters, which stay there.
-    fn known_part(&self, ty: &Ty) -> Ty {
-        self.shown(ty, 0).erased()
-    }
-
     fn shown(&self, ty: &Ty, depth: usize) -> Ty {
         ty.map(&mut |ty| {
             let Ty::Hidden(id, args) = ty else { return None };
@@ -186,14 +181,26 @@ impl<'a> Program<'a> {
                 return Some(Ty::Error);
             }
             let args: Vec<Ty> = args.iter().map(|ty| self.shown(ty, depth + 1)).collect();
+            let func = match id.of {
+                Giver::Func(func) => func,
+                // Of the implementation for this type
+                Giver::Member(trait_, member) => {
+                    let args: Vec<Ty> = args.iter().map(Ty::erased).collect();
+                    let (of_trait, own) = args.split_at(self.env.trait_(trait_).generics.len());
+                    let wanted = TraitRef { id: trait_, args: of_trait[1..].to_vec() };
+                    let Ok(Implementation::Impl { id: found, args, .. }) = Infer::erased(self.env).implementation(&of_trait[0], &wanted) else { return Some(Ty::Error) };
+                    let given = self.env.impl_(found).given.get(&member).and_then(|types| types.get(id.part));
+                    return Some(given.map_or(Ty::Error, |ty| self.shown(&ty.subst(&[&args[..], own].concat()), depth + 1)));
+                }
+            };
             // What a generator gives stays like that, and only `slots` knows what is in it.
             let is_generator = |body: &crate::checker::typed::Body| body.yields.is_some();
-            let found = self.modules[id.func.module].hidden[id.func.index].get_or_init(|| match self.bodies {
-                Bodies::Checked(checked) => match &checked.modules[id.func.module].funcs[id.func.index] {
+            let found = self.modules[func.module].hidden[func.index].get_or_init(|| match self.bodies {
+                Bodies::Checked(checked) => match &checked.modules[func.module].funcs[func.index] {
                     body if is_generator(body) => Some(vec![Ty::Hidden(*id, Vec::new())]),
                     body => Some(body.hidden.clone()),
                 },
-                Bodies::Early(definitions) => match definitions.early_body(self.env, id.func)? {
+                Bodies::Early(definitions) => match definitions.early_body(self.env, func)? {
                     body if is_generator(&body) => Some(vec![Ty::Hidden(*id, Vec::new())]),
                     body => Some(body.hidden),
                 },

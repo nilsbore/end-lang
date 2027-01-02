@@ -144,7 +144,7 @@ impl Inside {
         let params: Vec<_> = func.params.iter().enumerate().filter(|(_, param)| is_changed(param)).map(|(index, _)| index).collect();
         let mut open = None;
         func.result.any(&mut |ty| {
-            if let Ty::Param(param @ Param { is_hidden: true, is_function: false, .. }) = ty {
+            if let Ty::Param(param @ Param { can_borrow: true, is_function: false, .. }) = ty {
                 open = Some(param.name.to_string());
             }
             false
