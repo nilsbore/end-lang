@@ -446,9 +446,18 @@ pub fn generate(
         None => {
             let wanted: BTreeSet<&str> = called.iter().map(String::as_str).collect();
             let is_wanted = |id| wanted.contains(emit::const_symbol(env, id).as_str());
-            let compute = || Arc::new(Computed::new(&program, &|module| is_used[module], &is_wanted));
-            let computed = program.inlined.clone().unwrap_or_else(compute);
-            let constants::Constants { generated: mut found, read } = constants::write(&program, computed, &wanted, &|module| is_used[module]);
+            let mut missing = BTreeSet::new();
+            let (mut found, read) = loop {
+                let compute = || Arc::new(Computed::new(&program, &|module| is_used[module], &|id| is_wanted(id) || missing.contains(&id)));
+                let computed = program.inlined.clone().unwrap_or_else(compute);
+                let written = constants::write(&program, computed, &wanted, &|module| is_used[module]);
+                if written.missing.is_empty() {
+                    break (written.generated, written.read);
+                }
+                let known = missing.len();
+                missing.extend(written.missing);
+                assert!(missing.len() > known, "a constant of the library has no value: {:?}", missing);
+            };
             errors.append(&mut found.errors);
             let code = (!found.calls.is_empty()).then(|| Code {
                 llvm: std::mem::take(&mut found.text),

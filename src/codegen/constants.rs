@@ -52,6 +52,8 @@ pub struct Writing {
     names: HashMap<ObjectId, String>,
     /// The modules of constants that the program has to compute.
     pub later: BTreeSet<usize>,
+    /// Constants of the library that nobody has computed, since only the code of a `lazy` constant needs them.
+    missing: BTreeSet<ConstId>,
 }
 
 impl Writing {
@@ -119,6 +121,8 @@ pub struct Constants {
     pub generated: Generated,
     /// The modules whose texts it depends on.
     pub read: BTreeSet<usize>,
+    /// If there are some, the file is not finished, and has to be written again once these are computed too.
+    pub missing: BTreeSet<ConstId>,
 }
 
 /// The file with the constants that have these symbols, and what is wrong with any of them.
@@ -136,9 +140,9 @@ pub fn write(program: &Program, computed: Arc<Computed>, called: &BTreeSet<&str>
             }
         }
     }
-    let (mut generated, later) = writer.write();
+    let (mut generated, Writing { later, missing, .. }) = writer.write();
     generated.errors.extend(computed.mistakes.iter().cloned());
-    Constants { generated, read: computed.read.iter().copied().chain(later).collect() }
+    Constants { generated, read: computed.read.iter().copied().chain(later).collect(), missing }
 }
 
 /// Only the mistakes in constants of the program, without compiling anything.
@@ -285,6 +289,10 @@ impl ModuleWriter<'_> {
             return Ok(false);
         }
         let computed = self.constants.computed.clone();
+        if !computed.constants.contains_key(&id) && self.program.env.is_library(id.module) {
+            self.constants.missing.insert(id);
+            return Ok(false);
+        }
         let Some(State::Known(value, _)) = computed.constants.get(&id) else { unreachable!("{} has no value, and no error", symbol) };
         let ty = self.intern(&signature.result)?;
         let found = self.interned.types.get(ty).clone();

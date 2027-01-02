@@ -854,6 +854,13 @@ meant as milliseconds, and `writeFile(text, path)` compiled.
     gives the ids. Stopping would be in the way of tasks that all start from the same pool
   - `pool.mut.at(id).name = "a"` is an error, since only variables and fields can be changed. It needs a `let` first
   - What is missing: a list of everything that was not released at the end, to find cycles, and a `Weak` for channels and handles of C
+- [x] `std.log` (2027-01-02): levels, named fields, and one line for each entry. **Decided:** a log is a value that functions get, and there is none that all modules share without a word, since nobody would see who writes where. A program that wants
+  one has a `lazy` constant. Dependencies should not write to anything that they did not get
+  - It is only a level and a function, so `with`, `also` and `Log.to` are a few lines each, and a log can be copied
+  - Fields are texts (`ToString`), so everything that can be printed can be one. With `ToJson`, numbers would stay numbers in a JSON, but paths, durations and most errors could not be there. So there is no JSON built in. `Log.to` can write it, with texts as values
+  - A file is opened for each line. That needs no `flush`, which a `Writer` does not have, loses nothing if the program is killed, and lets `logrotate` move the file away
+  - `log.info("started")` was not possible, as `**fields` needed at least one. Now it can be a record without fields, as `*values` could be a `()` before
+  - Missing: fields keep the order of the alphabet and not that of the call, the place in the program that wrote an entry, and a limit for the size of a file
 - [ ] Not there yet: only a part of a file, requests to a server bit by bit, compressed messages of WebSockets, HTTP/3, and names with other letters in URLs
 - [ ] `getaddrinfo` cannot be given a limit, so looking up a name can take longer than `within` says
 - Not planned: a type for a `Vec` that is not empty, since `first()` gives an `Option`, and types for positions in texts, which would be

@@ -1,0 +1,9 @@
+# Only the code of a `lazy` constant uses the defaults of `Log.new`, which are constants of the library
+from std.log import Log
+
+def lazy log: Log = Log.new(Warning).also(Log.to(fn({level, message, fields}) => print(level, message, fields), Debug))
+
+def main() -> () =
+    log.debug("started")
+    spawn(fn() => log.with(task = 1).info("in a task", size = 2)).wait()
+    print(log.shows(Debug))

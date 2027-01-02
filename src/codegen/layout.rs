@@ -240,7 +240,7 @@ impl<'a> Layouts<'a> {
                     return Ok(largest.finish(Kind::Enum { tag, numbers, variants: layouts }));
                 }
                 let facts = infer.facts(ty);
-                if !facts.fields.is_empty() {
+                if !facts.fields.is_empty() || ty.is_empty_record() {
                     let mut fields = BTreeMap::new();
                     for (name, ty) in facts.fields {
                         let ty = ty.erased();

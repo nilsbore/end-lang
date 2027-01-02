@@ -1,0 +1,121 @@
+from std.date import Moment, parseMoment, BadDate
+from std.files import temporaryDirectory
+from std.json import object, Json, ToJson
+from std.log import Log, Level, Entry, parseLevel
+
+# What a log wrote, without the times.
+def type Kept = {all: Mutex[Vec[String]]}
+def Kept.new() -> Kept = {all = Mutex.new([])}
+def Kept.log(self: Kept, least: Level) -> Log = Log.to(fn(entry) => self.all.change(fn(all) => all.mut.push(short(entry))), least)
+def short(entry: Entry) -> String =
+    let (_, rest) = entry.line(Utc).splitOnce(" ").orPanic("there is a time")
+    rest
+
+def entry(message: String, fields: Vec[(String, String)]) -> Entry = {at = Moment.ofUnix(0), level = Info, message, fields = fields.share}
+
+def test "fields of all kinds" =
+    let kept = Kept.new()
+    let log = kept.log(Info)
+    log.info("started")
+    log.warning("slow", took = milliseconds(1.5), path = path("a/b.txt"), count = 3)
+    log.error("cannot save", reason = readFile(path("/no/such/file")).err().orPanic("there is none"))
+    let all = kept.all.get()
+    # A record without a name has no order, so they go by the alphabet
+    assertEqual(all[..2].toVec(), ["INFO started", "WARNING slow count=3 path=a/b.txt took=\"1.5 ms\""])
+    assert(all[2].startsWith("ERROR cannot save reason=\"/no/such/file: "))
+
+def test "what matters less is left out" =
+    let kept = Kept.new()
+    let log = kept.log(Warning)
+    log.debug("a")
+    log.info("b")
+    log.warning("c")
+    log.error("d")
+    assertEqual(kept.all.get(), ["WARNING c", "ERROR d"])
+    assertEqual([Debug, Info, Warning, Error].map(fn(level) => log.shows(level)), [false, false, true, true])
+
+def test "fields for all entries" =
+    let kept = Kept.new()
+    let log = kept.log(Debug)
+    let one = log.with(request = 7)
+    let two = one.with(user = "ada")
+    two.debug("a", size = 1)
+    one.info("b")
+    log.info("c")
+    assertEqual(kept.all.get(), ["DEBUG a request=7 user=ada size=1", "INFO b request=7", "INFO c"])
+
+def test "two places with levels of their own" =
+    let (few, all) = (Kept.new(), Kept.new())
+    let log = few.log(Error).also(all.log(Info)).with(part = "x")
+    log.debug("a")
+    log.info("b")
+    log.error("c")
+    assertEqual(few.all.get(), ["ERROR c part=x"])
+    assertEqual(all.all.get(), ["INFO b part=x", "ERROR c part=x"])
+    assertEqual((log.shows(Debug), log.shows(Info)), (false, true))
+
+def test "the time has milliseconds and a zone" -> Result[(), BadDate] =
+    let shown = fn(text: String) -> Result[String, BadDate] =>
+        let entry = Entry(at = parseMoment(text)?, level = Info, message = "a", fields = [])
+        Ok(entry.line(Offset(120)))
+    assertEqual(shown("2024-03-31T10:00:00Z")?, "2024-03-31T12:00:00.000+02:00 INFO a")
+    assertEqual(shown("2024-03-31T10:00:00.0079Z")?, "2024-03-31T12:00:00.007+02:00 INFO a")
+    assertEqual(shown("2024-03-31T10:00:00.999999999Z")?, "2024-03-31T12:00:00.999+02:00 INFO a")
+    assertEqual(shown("1969-12-31T23:59:59.5Z")?, "1970-01-01T01:59:59.500+02:00 INFO a")
+    Ok(())
+
+def test "nobody can add a line or a field" =
+    let start = "1970-01-01T00:00:00.000Z INFO "
+    let line = fn(message: String, value: String) -> String => entry(message, [("x", value)]).line(Utc)[start.len()..]
+    assertEqual(line("a\nb\u{1b}[2J", "a\r\nb"), "a\\nb\\u{1b}[2J x=\"a\\r\\nb\"")
+    assertEqual(line("say \"é\"", "a b=c"), "say \"é\" x=\"a b=c\"")
+    assertEqual(line("a", ""), "a x=\"\"")
+    assertEqual(line("a", "\"\\"), "a x=\"\\\"\\\\\"")
+    assertEqual(line("a\u{2028}", "é\u{9b}\t"), "a\\u{2028} x=\"é\\u{9b}\\t\"")
+
+def test "levels are read and compared" =
+    assertEqual(["debug", "INFO", "Warning", "error"].map(fn(text) => parseLevel(text).orPanic()), [Debug, Info, Warning, Error])
+    assertEqual(parseLevel("loud").err().map(fn(e) => e.message), Some("`loud` is not one of `debug`, `info`, `warning` and `error`"))
+    assert(Debug < Info and Info < Warning and Warning < Error)
+
+def test "a file gets more at its end, also from several tasks" -> Result[(), {message: String}] =
+    let directory = temporaryDirectory()?
+    let file = directory.path / "all.log"
+    Log.file(file, zone = Utc)?.info("first")
+    let log = Log.file(file, zone = Utc)?
+    collect(range(0, 200)).parallelMap(fn(i) => log.info("next", i = i))
+    let lines = readFile(file)?.lines().toVec()
+    assertEqual(lines.len(), 201)
+    assert(lines[0].endsWith("Z INFO first"))
+    let found = toSet(lines[1..].map(fn(line) => line[line.find("INFO").orPanic("there is a level")..]))
+    assertEqual(found.len(), 200)
+    # Somebody else moved it away
+    removeFile(file)?
+    log.info("again")
+    assertEqual(readFile(file)?.lines().len(), 1)
+    Ok(())
+
+def test "a file that cannot be written" -> Result[(), {message: String}] =
+    let directory = temporaryDirectory()?
+    assert(Log.file(directory.path / "no" / "a.log").isErr())
+    # Later, the program goes on
+    let inner = directory.path / "b"
+    makeDirectory(inner)?
+    let log = Log.file(inner / "a.log")?
+    removeFile(inner / "a.log")?
+    removeDirectory(inner)?
+    log.info("lost")
+    log.info("lost again")
+    makeDirectory(inner)?
+    log.info("back")
+    assertEqual(readFile(inner / "a.log")?.lines().len(), 1)
+    Ok(())
+
+# As in the documentation
+def toJson(entry: Entry) -> Json =
+    let all = [("at", entry.at.toString().toJson()), ("level", entry.level.toString().toJson()), ("message", entry.message.toJson())]
+    all.mut.extend(entry.fields.map(fn((name, value)) => (name, value.toJson())))
+    object(all)
+
+def test "other forms" =
+    assertEqual(toJson(entry("a", [("x", "1")])).toString(), "{\"at\":\"1970-01-01T00:00:00Z\",\"level\":\"info\",\"message\":\"a\",\"x\":\"1\"}")
