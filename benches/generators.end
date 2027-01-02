@@ -1,0 +1,9 @@
+# Generators that go through others, with almost nothing to do for each value. `range(...).filter(...).map(...)` and a plain loop do the same
+def kept(it: given Iterate[T], keep: (T) -> bool) -> Iterate[T] for T: type = for x in it.give: if keep(x): yield x.give
+def changed(it: given Iterate[T], f: (T) -> U) -> Iterate[U] for T: type, U: type = for x in it.give: yield f(x)
+def main() -> () =
+    let k = args().len() + 3
+    let sum: i64 = 0
+    for round in range(0, 1000):
+        for x in changed(kept(range(0, 1000000), fn(x) => x.bitAnd(k) != 0), fn(x) => x.bitXor(round)).give: sum = sum.bitXor(i64(x))
+    print(sum)

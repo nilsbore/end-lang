@@ -1,0 +1,21 @@
+a
+1
+0
+end of it
+b
+end of b
+end of a
+done
+Some(c) Some(1)
+end of early
+end of d
+end of c
+left
+end of f
+end of never
+end of e
+Some(x)
+[y, z] [y, z]
+[1, 2] [-1]
+[odd, even, odd, true, odd, even, odd, false] [even, all, true, even, all, false]
+[(1, 0), (2, 0), (2, 1)] [bc, def] [0, 1, 2]

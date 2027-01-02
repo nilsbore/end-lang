@@ -138,6 +138,10 @@ impl ClosureId {
 
 /// A generic function that needs itself for ever larger types cannot be compiled.
 pub const MAX_TYPE_SIZE: usize = 500;
+/// A `next` with at most this many steps is always a part of the loop that calls it. There is one call for each loop, and most have fewer than 40.
+const SMALL_NEXT: usize = 40;
+/// The same for a function of the library that is no generator, and that LLVM can make a part of others.
+const SMALL_FUNCTION: usize = 24;
 /// Of one function, for different sizes. `f(a.with(x))` in an `f` for an `Array[T, N]` would need one for each number.
 const MAX_SIZES: usize = 1000;
 
@@ -303,6 +307,19 @@ impl<'a> ModuleWriter<'a> {
             instances: None,
             constants: Writing::default(),
         }
+    }
+
+    /// A function of the library with only a few lines. Each module that calls it knows what it does, only so that LLVM can make that a part of its own code. What a
+    /// module is compiled to may depend on that, since the library belongs to the compiler.
+    fn is_small(&self, instance: &Instance) -> bool {
+        let Instance::Func(id, args) = instance else { return false };
+        let env = self.program.env;
+        if !args.is_empty() || self.module == CONSTANTS || !env.is_library(id.module) || env.func(*id).is_lazy() {
+            return false;
+        }
+        let graph = self.program.func(*id);
+        let is_known = !graph.builtin && graph.generator.is_none() && graph.closures.is_empty();
+        is_known && graph.blocks.iter().map(|block| block.statements.len() + 1).sum::<usize>() <= SMALL_FUNCTION
     }
 
     pub fn request(&mut self, instance: Instance) {
@@ -552,8 +569,9 @@ impl<'a> ModuleWriter<'a> {
         }
         // Every module has its own copy of these, and the linker keeps one.
         // Functions without a name are only known in their own module. If something that is copied has one, it is copied with that, and so it is for a constant, which `read` knows of.
-        let is_copied = !types.is_empty() || matches!(instance, Instance::Borrowing(..) | Instance::Direct(_) | Instance::Closure(..));
-        if is_copied || home == self.module {
+        // What a generator does is known to others, as its state is. They have a copy, so that LLVM can make it a part of their loops.
+        let is_copied = !types.is_empty() || matches!(instance, Instance::Borrowing(..) | Instance::Direct(_) | Instance::Closure(..) | Instance::Next(..));
+        if is_copied || home == self.module || self.is_small(&instance) {
             self.request(instance);
         } else {
             let signature = self.signature(&instance);
@@ -711,7 +729,11 @@ impl<'a> ModuleWriter<'a> {
                 } else {
                     self.compile(instance, &symbol, &signature)?
                 };
-                let linkage = if args.is_empty() { "" } else { "linkonce_odr " };
+                let linkage = match args.is_empty() {
+                    true if id.module != self.module => "available_externally ",
+                    true => "",
+                    false => "linkonce_odr ",
+                };
                 if program.env.func(*id).is_lazy() {
                     self.define(linkage, &format!("{}.value", symbol), &symbol, &signature, code)?;
                     return self.constant(&symbol, &signature.result, linkage);
@@ -731,10 +753,10 @@ impl<'a> ModuleWriter<'a> {
                 self.define("internal ", &name, &symbol, &signature, code)?;
                 self.constant(&symbol, &signature.result, "")
             }
-            Instance::Next(_, args) => {
+            Instance::Next(..) => {
                 let signature = self.signature(instance);
                 let code = self.compile(instance, &symbol, &signature)?;
-                self.define(if args.is_empty() { "" } else { "linkonce_odr " }, &symbol, &symbol, &signature, code)
+                self.define("linkonce_odr ", &symbol, &symbol, &signature, code)
             }
             Instance::Closure(_, args) => {
                 let signature = self.signature(instance);
@@ -871,7 +893,7 @@ impl<'a> ModuleWriter<'a> {
             }
             _ => unreachable!("these have a graph"),
         };
-        Ok(Code { text, calls: called })
+        Ok(Code { text, calls: called, next_steps: None })
     }
 
     /// The module of the source code of a function.
@@ -917,6 +939,10 @@ impl<'a> ModuleWriter<'a> {
         writer.function(&function, signature)?;
         let mut code = writer.finish();
         code.calls.extend(calls);
+        if let Instance::Next(..) = instance {
+            let ends = function.blocks.iter().filter(|block| block.end.targets().len() > 1).count();
+            code.next_steps = Some(function.blocks.iter().map(|block| block.statements.len()).sum::<usize>() + ends);
+        }
         Ok(code)
     }
 
@@ -970,9 +996,15 @@ impl<'a> ModuleWriter<'a> {
         let numbered: Vec<_> =
             params.iter().enumerate().map(|(i, ty)| format!("{} %p{}", ty, i)).collect();
         // A function that gets another one, such as `map`, calls it for each element. That is only a part of the loop if both are inlined.
-        let gets_function = signature.params.iter().any(|(ty, _)| matches!(ty.unheld(), Ty::Func(..)));
+        let gets_function = signature.params.iter().any(|(ty, _)| matches!(ty.unheld(), Ty::Func(..) | Ty::Own(_)));
         // One that gives a `mut` is usually a few lines that find a place, such as `map.mut.at(key)`.
-        let hint = if signature.gives_mut { " alwaysinline" } else if gets_function { " inlinehint" } else { "" };
+        let hint = match code.next_steps {
+            _ if signature.gives_mut => " alwaysinline",
+            // A generator is only as fast as a loop if whoever asks for its values can see all of its state, which LLVM does not expect.
+            Some(steps) if steps <= SMALL_NEXT => " alwaysinline",
+            _ if gets_function || code.next_steps.is_some() => " inlinehint",
+            _ => "",
+        };
         let _ = write!(
             self.text,
             "\ndefine {}{} {}({}) nounwind{} \"probe-stack\"=\"inline-asm\" {{\nentry:\n{}}}\n",
@@ -1305,6 +1337,8 @@ struct FunctionWriter<'m, 'a> {
 struct Code {
     text: String,
     calls: Vec<String>,
+    /// If it is the `next` of a generator: how many things it does, apart from going somewhere.
+    next_steps: Option<usize>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -1329,7 +1363,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
     }
 
     fn finish(self) -> Code {
-        Code { text: self.entry + &self.body, calls: self.calls }
+        Code { text: self.entry + &self.body, calls: self.calls, next_steps: None }
     }
 
     fn layout(&mut self, ty: &Ty) -> Result<Rc<Layout>, String> {
