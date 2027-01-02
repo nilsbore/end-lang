@@ -380,12 +380,15 @@ impl<'a> Verifier<'a> {
                 let (params, result) = self.signature(*id, type_args);
                 (params, given(&env.func(*id).result_permission, result))
             }
-            Callee::TraitMember { trait_, member, ty } => {
+            Callee::TraitMember { trait_, member, ty, args: own } => {
                 self.known(ty);
                 assert!(self.infer.implementation(ty, trait_).is_ok());
                 let member = &env.trait_(trait_.id).members[*member];
-                trait_.args.iter().for_each(|ty| self.known(ty));
-                let self_type = trait_.with(ty);
+                trait_.args.iter().chain(own).for_each(|ty| self.known(ty));
+                let self_type = [&trait_.with(ty)[..], own].concat();
+                for (param, arg) in member.generics.iter().zip(own) {
+                    assert_eq!(self.infer.unsatisfied(arg, &param.bound.subst(&self_type)), None);
+                }
                 let params = member.params.iter().map(|param| param.ty.subst(&self_type)).collect();
                 (params, given(&member.result_permission, member.result.subst(&self_type)))
             }

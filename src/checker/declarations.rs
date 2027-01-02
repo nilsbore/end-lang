@@ -17,6 +17,9 @@ pub fn check(env: &Env, module: usize) -> Vec<Diagnostic> {
     }
     for def in &interface.traits {
         claims(&def.generics, &def.claims);
+        for member in def.members.iter().filter(|member| !member.generics.is_empty()) {
+            claims(&[&def.generics[..], &member.generics].concat(), &member.claims);
+        }
     }
     for def in &interface.consts {
         claims(&[], &def.claims);
@@ -148,7 +151,8 @@ fn implementation(env: &Env, id: ImplId, def: &ImplDef, errors: &mut Vec<Diagnos
         }
     }
     // The method has another type than that of the trait then, which is an error already.
-    if let Some(index) = known.iter().enumerate().position(|(index, known)| !known && !def.generics[index].is_implicit) {
+    let is_refused = def.offered_to.is_some() && def.methods.is_empty();
+    if let Some(index) = known.iter().enumerate().position(|(index, known)| !known && !def.generics[index].is_implicit && !is_refused) {
         let message = format!("nothing decides what `{}` is in this implementation", def.generics[index].name);
         error(message, &def.span, Vec::new());
     }
@@ -183,13 +187,38 @@ fn implementation(env: &Env, id: ImplId, def: &ImplDef, errors: &mut Vec<Diagnos
             );
             continue;
         };
-        if func.generics != def.generics {
-            let advice = match func.generics[def.generics.len().min(func.generics.len())..].iter().any(GenericParam::is_function) {
-                true => ". A method of a trait takes any function as a `dyn (A) -> B`, or as a `mut dyn (A) -> B` if that can change something",
-                false if func.generics.last().map_or(false, |param| param.is_implicit) => ". A trait in the type of a parameter stands for one. Write the type that the trait says",
-                false => "",
+        let (shared, own) = func.generics.split_at(def.generics.len().min(func.generics.len()));
+        if shared != def.generics {
+            error(format!("`{}` must have the type parameters of its implementation", name), &func.span, Vec::new());
+            continue;
+        }
+        // Each parameter that is only known by a trait or function type counts too.
+        let sizes = |all: &[GenericParam]| all.iter().map(|param| param.is_size).collect::<Vec<_>>();
+        if sizes(own) != sizes(&member.generics) {
+            let written: Vec<_> = own.iter().map(|param| format!("`{}`", param.name)).collect();
+            let message = match (own.len(), member.generics.len()) {
+                (0, _) => {
+                    let asked: Vec<_> = member.generics.iter().map(|param| format!("`{}`", param.name)).collect();
+                    format!("`{}` is for any {} in the trait, and has to be that here too. Write the types as they are there", name, asked.join(" and "))
+                }
+                (_, 0) if own.iter().all(|param| param.is_implicit) => format!("the trait says which type `{}` gets here, but {} is for any type with that. Write the type of the trait", name, written.join(" and ")),
+                (_, 0) => format!("the trait does not say that `{}` is for more than one type, but this is for any {}. Write the types of the trait, or the type parameters there too, as in `{}: (T, U) -> U for U: type`", name, written.join(" and "), name),
+                (found, needed) => format!("`{}` has {} of its own, but {} in the trait", name, crate::checker::interface::count(found, "type parameter"), needed),
             };
-            error(format!("`{}` must have the type parameters of its implementation{}", name, advice), &func.span, Vec::new());
+            error(message, &func.span, place("the trait asks for it here", &member.span));
+            continue;
+        }
+        // In there, all that is known about a type is what the trait says.
+        let first = def.generics.len();
+        let own_args = own.iter().enumerate().map(|(index, param)| Ty::Param(param.param(first + index)));
+        let self_type: Vec<Ty> = self_type.iter().cloned().chain(own_args).collect();
+        let given = member.generics.iter().zip(own).map(|(param, own)| GenericParam { name: own.name.clone(), bound: param.bound.subst(&self_type), ..param.clone() });
+        let all: Vec<GenericParam> = def.generics.iter().cloned().chain(given).collect();
+        let mut infer = Infer::new(env, &all);
+        let stricter = own.iter().enumerate().find_map(|(index, param)| infer.unsatisfied(&Ty::Param(param.param(first + index)), &param.bound).map(|problem| (problem, param)));
+        if let Some((problem, param)) = stricter {
+            let headline = problem.split(". ").next().unwrap_or_default();
+            error(format!("`{}` asks for more than the trait: {}. Ask for it in the trait too, or leave it out here", name, headline), &param.written.span, place("the trait says what is known here", &member.span));
             continue;
         }
         // A function that only reads also does where it could change something.
@@ -242,7 +271,7 @@ fn implementation(env: &Env, id: ImplId, def: &ImplDef, errors: &mut Vec<Diagnos
             let message = format!(
                 "`{}` must have the type `{}` to implement `{}`, not `{}`{}",
                 name,
-                show(params, &member.result.subst(&trait_.with_hidden(&def.target, &def.trait_.args))),
+                show(params, &member.result.subst(&[&trait_.with_hidden(&def.target, &def.trait_.args)[..], &self_type[trait_.generics.len()..]].concat())),
                 trait_.name,
                 show(actual, &func.result),
                 difference

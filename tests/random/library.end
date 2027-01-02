@@ -199,7 +199,16 @@ def behindEither(t: given Tree, kept: mut Vec[Tree]) -> Tree =
 def perhaps(it: given Iterate[String], b: bool) -> Option[(Iterate[String], i32)] = if b: Some((it.give, 1)) else: None
 def repeated(n: i32, f: (i32) -> Iterate[String]) -> Iterate[String] =
     for i in range(0, n): for line in f(i).give: yield line
+def trait Hand for T: type = {hand: (T, given U) -> U for U: type, call: (T, () -> U) -> U for U: type}
+def type Hands = {n: i32}
+def (Hand & Hands).hand(self: Hands, x: given U) -> U for U: type = if self.n == 0: x.give else: Hands(n = self.n - 1).hand(x.give)
+def (Hand & Hands).call(self: Hands, f: () -> U) -> U for U: type = f()
+def handed(h: Hand, x: given T) -> T for T: type =
+    let other = h.call(fn() => x.share)
+    let _ = other.give
+    h.hand(x.give)
 def printThrough(it: given Iterate[String]) -> () =
+    let it = handed(Hands(n = 2), it.give)
     let Some((it, n)) = perhaps(it.give, true).give else: return ()
     for line in repeated(n, fn(_) => it.share).give: print(line)
 # Another owner of a generator goes on by itself, and nobody sees what it changes.

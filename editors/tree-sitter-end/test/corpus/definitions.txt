@@ -1058,6 +1058,44 @@ def join(words: Vec[String], sep: String = ", ", lazy limit: i32 = 1 + 2) -> Str
     (identifier)))
 
 ================================================================================
+Type parameters of a member
+================================================================================
+
+def trait Fold for T: type = {fold: (T, U, V) -> U for U: type, V: Equal, len: (T) -> i32}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (trait_definition
+    (type_identifier)
+    (type_parameters
+      (type_parameter
+        (type_identifier)
+        (primitive_type)))
+    (trait_members
+      (trait_member
+        (identifier)
+        (function_type
+          (tuple_type
+            (type_identifier)
+            (type_identifier)
+            (type_identifier))
+          (type_identifier))
+        (type_parameters
+          (type_parameter
+            (type_identifier)
+            (primitive_type))
+          (type_parameter
+            (type_identifier)
+            (type_identifier))))
+      (trait_member
+        (identifier)
+        (function_type
+          (tuple_type
+            (type_identifier))
+          (type_identifier))))))
+
+================================================================================
 Defaults of type parameters
 ================================================================================
 

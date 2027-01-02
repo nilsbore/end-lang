@@ -155,6 +155,8 @@ for shape in shapes: print(draw(shape))
 - A method of a trait can have such a result too, as in `def trait Numbers for T: type = {numbers: (T) -> Iterate[i32]}`. Each implementation has a type of its own for it, on the stack: a generator, a chain with functions in it, or one with
   a name, as in `def (Numbers & Bag).numbers(self: Bag) -> Odds`. Generic code with `x: Numbers` only knows the `Iterate[i32]`. Such a trait is only possible as a bound of a function or implementation, and as a result. There is no `dyn Numbers`, no bound of a type or of another trait, nothing
   that it offers, and an `A | B` does not have it. If one of these is needed, the trait says `dyn Iterate[i32]`
+- A method of a trait can have type parameters of its own, which each call decides: `def trait Visit for T: type = {visit: (T, U) -> U for U: type, name: (T) -> String}`. All but the first start with a capital letter, since the next member also comes after a comma. `x: Show` and `f: (A) -> B` work as
+  parameters there too. An implementation has the same, as in `def (Visit & Box[T]).visit(self: Box[T], x: U) -> U for T: Visit, U: type`, and can ask for less than the trait, but not for more. There is no `dyn` of such a trait, it cannot offer such a method yet, and the result of one cannot be an `Iterate[U]` yet, only a `dyn Iterate[U]`
 - Both also work inside of another type: `f: (T) -> Iterate[U]`, `all: Vec[Show]`, `-> Result[Iterate[Path], AccessError]` and `-> (i32) -> Iterate[i32]`. Each `Show` is one type, so a `Vec[Show]` has values of the same one, and a `Vec[dyn Show]` is for different ones.
   A result with an error still has to say somewhere what the iterator is. Not possible in a field, in an `A | B` or `dyn`, and in what another function gets, as in `f: (Show) -> i32`, since nothing says who chooses it
 - `dyn` is for when nothing else works: a list or field for types that others can add, such as the views of an interface, or plugins. Before that, think of a parameter `x: Show`, a result `-> Show`, and an `A | B` if all types are known, which needs no heap and is faster.
@@ -706,7 +708,7 @@ def button(label: String, action: () -> ()) -> Button = {label, action.dyn}     
 let all: Vec[dyn (i32) -> i32] = [(fn(x) => x + 1).dyn, adder(2).dyn, double]
 ```
 
-- Everywhere else, `(A) -> B` is an error: in a field, a `Vec`, another function type, or after `let f:`. A method of a trait takes a `dyn (A) -> B` too, or the trait has a parameter for the type of the function, as `HasMap` does
+- Everywhere else, `(A) -> B` is an error: in a field, a `Vec`, another function type, or after `let f:`
 - A function that calls itself with an ever larger function needs a `dyn`, or there would be a version of it for each. One that is large and only calls its function a few times should take it as a parameter and pass on a `.dyn`, so that
   the program has it only once, as in `std.server`
 - A function with a name, or in a variable, can be passed too, as in `rows.map(total)`. It can ask for less than a row has, and means `fn(row) => total(row)` then.
@@ -728,7 +730,7 @@ def main() -> () =
 
 - A `mut (A) -> B` parameter also takes functions that change nothing. An `(A) -> B` one does not take those that do
 - It can be called, kept in a variable and passed on, as `f` without `.mut`. It cannot be copied, stored or returned
-- `mut dyn (A) -> B` is the same without a version for each function, for C, methods of traits, and functions that call themselves. There, nobody writes `.dyn`, since it is only there for the call
+- `mut dyn (A) -> B` is the same without a version for each function, for C, for traits that need a `dyn`, and functions that call themselves. There, nobody writes `.dyn`, since it is only there for the call
 - While it may still be called, nothing else can use what it changes, and it cannot be used twice at the same time
 - Its result cannot borrow from what it changes. A parameter can only be kept if its type is a `ref`
 
@@ -1470,6 +1472,8 @@ Rules that are easy to miss:
 - What `numbers: (T) -> Iterate[i32]` of a trait gives is one more type parameter of the trait, after those that are written (`GenericParam::is_hidden`). The argument for it is the `Ty::Hidden` of the method, or the type that this has written (`decide_hidden` in `interface.rs`). In a bound such as
   `x: Numbers`, it is an implicit type parameter of the function (`add_hidden`). Since modules are resolved on their own, `Resolver::hiding` finds out for a trait of another one what it leaves open. `Param::is_hidden` makes such a value count as something that borrows (`Env::is_borrowing`), which generic code
   relies on. Nobody can write these arguments, so messages and symbols leave them out (`Env::written_args`), and so does `overlap`, since a type has only one implementation. In code generation, `Infer::compiled` replaces them by the real types when it looks for an implementation
+- The type parameters of a method of a trait come after all of the trait, also in `TraitMember::params` and `result`, and after those of the implementation in its `FuncDef`. `split_generics` in `interface.rs` finds out which of a `for` belong to the implementation: those that its type mentions. `Callee::TraitMember` and
+  `ir::Callee::Member` have the arguments for them in `args`. `implementation` in `declarations.rs` checks that nothing more is asked for, with what the trait says about them as all that is known
 - A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
   never are the type of a value. `size` is only a special word as the bound of a type parameter
 - `N + 2 * M` is a `Ty::Sum`, which only `Polynomial::size` makes, so that equal sizes look the same. `Infer::unify_sizes` solves equations with one unknown

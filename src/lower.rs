@@ -858,9 +858,9 @@ impl<'a> Lowering<'a> {
                 let passed = func.params.iter().map(passing).collect();
                 (Callee::Func(*id, type_args.clone()), passed)
             }
-            typed::Callee::TraitMember { trait_, member, ty } => {
+            typed::Callee::TraitMember { trait_, member, ty, args } => {
                 let params = &env.trait_(trait_.id).members[*member].params;
-                let callee = Callee::Member { trait_: trait_.clone(), member: *member, ty: ty.clone() };
+                let callee = Callee::Member { trait_: trait_.clone(), member: *member, ty: ty.clone(), args: args.clone() };
                 (callee, params.iter().map(passing).collect())
             }
             typed::Callee::Value(function, shape) => {

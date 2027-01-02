@@ -493,6 +493,8 @@ pub struct Trait {
     pub without_copy: Option<Span>,
     /// The names of the parameters of each member, or none.
     pub params: Vec<Vec<Spanned<String>>>,
+    /// The type parameters of each member, which whoever calls it decides, as in `visit: (T, U) -> U for U: type`.
+    pub member_generics: Vec<Option<Generics>>,
     pub exported: bool,
 }
 

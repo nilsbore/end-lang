@@ -580,19 +580,39 @@ impl Parser {
             parser.expect(Token::LBrace)?;
             parser.list(Token::RBrace, Self::trait_member)
         })?;
-        let (members, params) = members.into_iter().unzip();
+        let (members, others): (Vec<_>, Vec<_>) = members.into_iter().map(|(item, params, generics)| (item, (params, generics))).unzip();
+        let (params, member_generics) = others.into_iter().unzip();
         Ok(Trait {
             name,
             generics,
             members,
             without_copy,
             params,
+            member_generics,
             exported: false,
         })
     }
 
     /// `at: (C, i32) -> T`, or `at: (c: C, place: i32) -> ref[c] T`.
-    fn trait_member(&mut self) -> Parse<(Item, Vec<Spanned<String>>)> {
+    fn trait_member(&mut self) -> Parse<(Item, Vec<Spanned<String>>, Option<Generics>)> {
+        let (item, params) = self.trait_member_type()?;
+        if !self.eat(&Token::For) {
+            return Ok((item, params, None));
+        }
+        let mut args = vec![self.type_parameter()?];
+        // After a comma can also be the next member, whose type could be a bound. So these start with a capital letter.
+        let is_type = |token: &Token| matches!(token, Token::Ident(name) if name.starts_with(char::is_uppercase));
+        while self.at(&Token::Comma) && is_type(self.peek_at(1)) && *self.peek_at(2) == Token::Colon {
+            self.advance();
+            args.push(self.type_parameter()?);
+        }
+        if self.at(&Token::Assign) {
+            return self.error("whoever calls the method decides what this is, so it has no default");
+        }
+        Ok((item, params, Some(Generics { args })))
+    }
+
+    fn trait_member_type(&mut self) -> Parse<(Item, Vec<Spanned<String>>)> {
         let has_names = matches!(self.peek(), Token::Ident(_))
             && *self.peek_at(1) == Token::Colon
             && *self.peek_at(2) == Token::LParen
@@ -2829,6 +2849,20 @@ def localHelper() -> i32 = 42
         assert!(error("def f() -> () = a + = 1").contains("Write `+=` without a space"));
         assert!(error("def f() -> () =\n    a++").contains("Write `a += 1`"));
         assert!(error("def a: i32 = b = 1").contains("To compare, write `==`"));
+    }
+
+    #[test]
+    fn type_parameters_of_members() {
+        let names = |source: &str| match &parse_program(source).unwrap().defs[0] {
+            Def::Trait(def) => def.members.iter().zip(&def.member_generics).map(|(member, own)| {
+                let own = own.iter().flat_map(|own| &own.args).map(|param| format!(" {}", param.name));
+                member.name.clone() + &own.collect::<String>()
+            }).collect::<Vec<_>>(),
+            other => panic!("{:?}", other),
+        };
+        assert_eq!(names("def trait A for T: type = {a: (T, U, V) -> U for U: type, V: (i32) -> U, b: (T) -> i32}"), ["a U V", "b"]);
+        assert_eq!(names("def trait A for T: type = {\n    a: (x: T, n: Array[i32, N]) -> i32 for N: size,\n    b: (T) -> i32,\n}"), ["a N", "b"]);
+        assert!(error("def trait A for T: type = {a: (T, U) -> U for U: type = i32}").contains("so it has no default"));
     }
 
     #[test]

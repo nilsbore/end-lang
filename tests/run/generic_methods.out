@@ -1,0 +1,10 @@
+(1, number) (a, number) ([[1], [2]], number) 3
+(1, text) (a, text) ([[1], [2]], text) a box with a box with text
+(1, either) (a, either) ([[1], [2]], either) either
+pqr 3
+[qr] 4 4
+[(a text that is on the heap, as it is long enough for that p, [p]), (a text that is on the heap, as it is long enough for that qr, [qr])]
+abab 6 2
+[<p>, <qr>, <line 0>, <line 1>, <line 0>]
+[p!] 2.51
+([1, 2], computed)

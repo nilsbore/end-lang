@@ -1338,8 +1338,16 @@ impl<'a> BodyChecker<'a> {
         args
     }
 
+    /// Adds arguments for the type parameters that a method of a trait has for itself.
+    fn with_own_args(&mut self, mut args: Vec<Ty>, name: &str, own: &[GenericParam], span: &Span) -> Vec<Ty> {
+        args.extend(own.iter().map(|_| self.infer.fresh_any()));
+        self.require(name, own, &args, span);
+        args
+    }
+
     fn require(&mut self, name: &str, generics: &[GenericParam], args: &[Ty], span: &Span) {
-        for (param, arg) in generics.iter().zip(args) {
+        // Those of a method come after all others.
+        for (param, arg) in generics.iter().zip(&args[args.len() - generics.len()..]) {
             let bound = param.bound.subst(args);
             if bound.traits.iter().any(|trait_| !trait_.args.is_empty()) {
                 self.deciding.push(self.obligations.len());
@@ -5553,15 +5561,16 @@ impl<'a> BodyChecker<'a> {
             let method = match infer.decide(way.clone(), trait_, 0) {
                 Implementation::Bound(_) | Implementation::Each(_) => {
                     let member = env.trait_(trait_.id).members.iter().find(|member| member.name == name);
-                    member.map(|member| (&member.params, &member.result, trait_.with(ty)))
+                    member.map(|member| (&member.params, &member.result, &member.generics[..], trait_.with(ty)))
                 }
                 Implementation::Impl { id, args, .. } => {
                     let func = env.impl_(id).methods.get(name).map(|id| env.func(*id));
-                    func.map(|func| (&func.params, &func.result, args))
+                    func.map(|func| (&func.params, &func.result, func.generics.get(args.len()..).unwrap_or_default(), args))
                 }
             };
             // A missing method is reported where the trait is implemented.
-            let Some((params, result, all)) = method else { return true };
+            let Some((params, result, own, mut all)) = method else { return true };
+            all.extend(own.iter().map(|_| infer.fresh_any()));
             let mut params = params.iter().skip(skipped);
             params.len() == args.len()
                 && args.iter().all(|arg| params.next().map_or(false, |param| infer.coerce(arg, &param.ty.subst(&all))))
@@ -5758,6 +5767,8 @@ impl<'a> BodyChecker<'a> {
                 match def.methods.get(&name.0) {
                     Some(func) => {
                         self.require(&env.trait_(trait_.id).name, &def.generics, &type_args, &name.1);
+                        let own = env.func(*func).generics.get(type_args.len()..).unwrap_or_default();
+                        let type_args = self.with_own_args(type_args, &name.0, own, &name.1);
                         self.call_func(*func, type_args, receiver, args, span, hint)
                     }
                     // The missing method is reported where the trait is implemented.
@@ -5782,10 +5793,12 @@ impl<'a> BodyChecker<'a> {
                     let asked_by = (env.trait_(trait_id).name.clone(), param.written.clone());
                     self.obligations.push(Obligation { ty: arg.clone(), bound: param.bound.subst(&self_type), span: name.1.clone(), asked_by, of_parts: None });
                 }
+                let known = self_type.len();
+                let self_type = self.with_own_args(self_type, &name.0, &member.generics, &name.1);
                 let params: Vec<_> =
                     member.params.iter().map(|param| (None, param.ty.subst(&self_type))).collect();
                 let result = member.result.subst(&self_type);
-                let callee = Callee::TraitMember { trait_, member: index, ty };
+                let callee = Callee::TraitMember { trait_, member: index, ty, args: self_type[known..].to_vec() };
                 let places = Places::of(trait_id.module, &member.span, &member.params);
                 self.call_with(&member.name, callee, &params, result, receiver, args, span, &places)
             }
@@ -6061,7 +6074,7 @@ impl<'a> BodyChecker<'a> {
     fn statement(&mut self, statement: &Statement, span: &Span, want: &Want) -> Expr {
         let value = match statement {
             Statement::Expr(expr) => return self.assigned(expr, want.clone()),
-            Statement::Let(let_) => {
+            Statement::Let(let_) => 'found: {
                 let (ty, permission, value) = match &let_.ty {
                     Some(ty) => {
                         let place = &ty.1;
@@ -6096,7 +6109,10 @@ impl<'a> BodyChecker<'a> {
                     let first = self.frame.locals.len();
                     let value = self.destructure(&let_.pattern, value, otherwise, span);
                     self.frame.locals[first..].iter_mut().for_each(|local| local.copy_of = copy_of.clone());
-                    return value;
+                    if value.ty.has_error() {
+                        return value;
+                    }
+                    break 'found value;
                 };
                 if otherwise.is_some() {
                     self.error(ALWAYS_FITS, name_span);

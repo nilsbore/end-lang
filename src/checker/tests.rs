@@ -1954,7 +1954,7 @@ def j(c: Countdown) -> i32 =
         &with("def type Option for T: type = | None | Some(T)\ndef type D without copy = {n: i32}\ndef (Iterate[i32] & D).next(self: mut D) -> Option[i32] = None"),
         "The first `Option` is the built-in one, the second the one of the main module",
     );
-    rejects(&with("def (Equal & Countdown).equals(a: Countdown, b: Countdown) -> bool for U: type = true"), "nothing decides what `U` is");
+    rejects(&with("def (Equal & Countdown).equals(a: Countdown, b: Countdown) -> bool for U: type = true"), "the trait does not say that `equals` is for more than one type");
     rejects(&with("def trait P for T: type, U: Order = {p: (T) -> U}\ndef f(x: T) -> () for T: P[Countdown] = ()"), "`Countdown` does not implement `Order` (needed by `P`)");
 }
 
@@ -4603,7 +4603,7 @@ fn a_trait_can_be_the_type_of_a_parameter() {
         ("def type C = {x: Show}", "only parameters and results of functions can have one"),
         ("def f(x: Iterate) -> i32 = 1", "`Iterate` takes 1 type argument"),
         ("def f(x: B & Grow) -> i32 = 1", "`B` does not implement `Grow`"),
-        ("def (ToString & A).toString(self: Show) -> String = \"\"", "must have the type `(A) -> String`"),
+        ("def (ToString & A).toString(self: Show) -> String = \"\"", "is for any type with that. Write the type of the trait"),
         ("def f(x: Show) -> String = x.show()\ndef g(b: B) -> B =\n    let h = f[B]\n    b", "takes 0 type arguments"),
         ("def f(*xs: Show) -> i32 = 1", "`for T: tuple ToString`"),
         ("def f(x: given Show) -> i32 = 1\ndef g(b: B) -> i32 = f(b)", "`b` is only borrowed here"),
@@ -4836,6 +4836,60 @@ fn a_method_of_a_trait_can_hide_its_result() {
         ("def trait A for T: type = {a: (T) -> B}\ndef trait B for T: type = {b: (T) -> A}\ndef f(x: A) -> () = ()", "would lead back to `B`"),
         ("def type Tree without copy = {kids: Vec[Tree]}\ndef (Lines & Tree).lines(self: Tree) -> Iterate[String] =\n    for kid in self.kids:\n        for x in kid.lines(): yield x", "would contain itself"),
         ("def through(x: Lines) -> Iterate[String] = x.lines().map(fn(x) => x)\ndef (Lines & i32).lines(self: i32) -> Iterate[String] = through(self)", "would contain itself"),
+    ] {
+        rejects(&with(source), message);
+    }
+}
+
+#[test]
+fn a_pattern_at_the_end_is_no_value() {
+    rejects("def f(x: (i32, i32)) -> String =\n    let (n, _) = x", "expected a value of type `String` at the end of this block");
+    rejects("def f(x: Option[i32]) -> String =\n    let Some(n) = x else: return \"\"", "expected a value of type `String` at the end of this block");
+    rejects("def f(x: {a: i32}) -> i32 =\n    let {b} = x", "no field `b`");
+    accepts("def f(x: (i32, i32)) -> () =\n    let (n, _) = x");
+}
+
+#[test]
+fn a_method_of_a_trait_can_have_type_parameters() {
+    let with = |code: &str| format!("def trait Put for T: type = {{put: (T, U) -> U for U: type, name: (T) -> String}}\ndef type A = {{n: i32}}\ndef (Put & A).put(self: A, x: U) -> U for U: type = x.share\ndef (Put & A).name(self: A) -> String = \"\"\n{}", code);
+    for source in [
+        "def f(p: Put) -> (i32, String) = (p.put(1), p.put(\"a\"))\ndef g() -> (i32, String) = f(A(n = 1))",
+        "def f(a: A) -> Vec[i32] = a.put([1])",
+        // The expected type can say it.
+        "def trait Make for T: type = {make: (T) -> Vec[U] for U: type}\ndef (Make & A).make(self: A) -> Vec[U] for U: type = []\ndef f(m: Make) -> i32 =\n    let v: Vec[String] = m.make()\n    v.len()",
+        // The implementation has others, in any order
+        "def type W for T: type = {x: T}\ndef (Put & W[T]).put(self: W[T], x: V) -> V for V: type, T: Put = self.x.put(x)\ndef (Put & W[T]).name(self: W[T]) -> String for T: Put = self.x.name()\ndef f() -> bool = W(x = W(x = A(n = 1))).put(true)",
+        "def type W for T: type = {x: T}\nopen Put & W[T] for T: Put\ndef put(self: W[T], x: U) -> U for U: type = self.x.put(x)\ndef name(self: W[T]) -> String = \"\"\nclose Put & W[T]",
+        "def f(x: A | i32) -> bool = x.put(true)\ndef (Put & i32).put(self: i32, x: U) -> U for U: type = x.share\ndef (Put & i32).name(self: i32) -> String = \"\"",
+        "def trait Go for T: type = {go: (T, (i32) -> U) -> U for U: type, each: (T, mut (i32) -> ()) -> (), all: (T, Iterate[i32]) -> i32}\ndef (Go & A).go(self: A, f: (i32) -> U) -> U for U: type = f(self.n)\ndef (Go & A).each(self: A, f: mut (i32) -> ()) -> () = f(self.n)\ndef (Go & A).all(self: A, it: Iterate[i32]) -> i32 = it.share.count()\ndef f(g: Go) -> String =\n    let n = 0\n    g.each(fn(x) => n += x)\n    g.go(fn(x) => x.toString()) + g.all(range(0, n)).toString()",
+        // The same one as written in the trait, and one that asks for less
+        "def trait All for T: type = {all: (T, Iterate[i32]) -> i32}\ndef (All & A).all(self: A, it: I) -> i32 for I: Iterate[i32] = it.share.count()",
+        "def trait Less for T: type = {less: (T, U) -> String for U: ToString & Equal}\ndef (Less & A).less(self: A, x: U) -> String for U: ToString = x.toString()",
+        "def trait Size for T: type = {size: (T, Array[i32, N]) -> i32 for N: size}\ndef (Size & A).size(self: A, a: Array[i32, M]) -> i32 for M: size = M\ndef f(s: Size) -> i32 = s.size([1, 2])",
+        // Next to one whose result is only known by a trait
+        "def trait Both for T: type = {put: (T, U) -> (T, U) for U: type, all: (T) -> Iterate[i32]}\ndef (Both & A).put(self: A, x: U) -> (A, U) for U: type = (self, x.share)\ndef (Both & A).all(self: A) -> Iterate[i32] = range(0, self.n).filter(fn(x) => x > 1)\ndef f(b: T) -> (T, i32) for T: Both = b.put(b.all().count())",
+        // A comma can also come before the next member.
+        "def trait Two for T: type = {a: (T, U, V) -> U for U: type, V: Equal, b: (T) -> i32}\ndef f(t: Two) -> i32 = t.a(1, \"\") + t.b()",
+    ] {
+        accepts(&with(source));
+    }
+    for (source, message) in [
+        // Nothing else is known about the type.
+        ("def type B = {n: i32}\ndef (Put & B).put(self: B, x: U) -> U for U: type = x.nothing()\ndef (Put & B).name(self: B) -> String = \"\"", "`U` has no method `nothing`"),
+        ("def type B = {n: i32}\ndef (Put & B).put(self: B, x: U) -> U for U: type = x\ndef (Put & B).name(self: B) -> String = \"\"", "`x` is only borrowed here"),
+        ("def type B = {n: i32}\ndef (Put & B).put(self: B, x: U) -> U for U: ToString = x.share\ndef (Put & B).name(self: B) -> String = \"\"", "`put` asks for more than the trait: `U` does not implement `ToString`"),
+        ("def type B = {n: i32}\ndef (Put & B).put(self: B, x: i32) -> i32 = x\ndef (Put & B).name(self: B) -> String = \"\"", "`put` is for any `U` in the trait, and has to be that here too"),
+        ("def type B = {n: i32}\ndef (Put & B).put(self: B, x: U) -> U for U: type = x.share\ndef (Put & B).name(self: B, x: U) -> String for U: type = \"\"", "the trait does not say that `name` is for more than one type"),
+        ("def type B = {n: i32}\ndef (Put & B).put(self: B, x: U, y: V) -> U for U: type, V: type = x.share\ndef (Put & B).name(self: B) -> String = \"\"", "`put` has 2 type parameters of its own, but 1 in the trait"),
+        ("def type B = {n: i32}\ndef (Put & B).put(self: B, x: U) -> i32 for U: type = 1\ndef (Put & B).name(self: B) -> String = \"\"", "`put` must have the type `(B, U) -> U`"),
+        ("def trait Shown for T: type = {shown: (T, U) -> String for U: ToString}\ndef type B = {n: i32}\ndef f(s: Shown) -> String = s.shown(B(n = 1))", "`B` does not implement `ToString`"),
+        ("def trait Shown for T: type = {shown: (T, U) -> String for U: ToString}\ndef (Shown & A).shown(self: A, x: U) -> String for U: ToString = x.toString()\ndef type B = {n: i32}\ndef f(a: A) -> String = a.shown(B(n = 1))", "`B` does not implement `ToString`"),
+        ("def trait Make for T: type = {make: (T) -> Vec[U] for U: type}\ndef f(m: Make) -> i32 = m.make().len()", "cannot tell what `U` of `make` is here"),
+        ("def f(p: dyn Put) -> () = ()", "there is no `dyn Put`, because `put` is for any type that the call says"),
+        ("def trait Map2 for T: type = {map2: (T, (i32) -> U) -> Iterate[U] for U: type}", "whoever calls this method decides some of its types"),
+        ("def Put.put(self: T, x: U) -> U for T: type, U: type = x.share", "a trait cannot offer such a method yet"),
+        ("def trait D for T: type = {d: (T, U) -> U for T: type, U: type}", "type parameter `T` is repeated"),
+        ("def trait One for T: type = {one: (T, U, Iterate[i32]) -> U for U: ToString}\ndef f(p: One) -> () = ()\ndef g() -> () = f(A(n = 1))", "Write `def (One & A).one(a: A, b: U, c: Iterate[i32]) -> U for U: ToString = ...`"),
     ] {
         rejects(&with(source), message);
     }
