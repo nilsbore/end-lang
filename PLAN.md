@@ -336,9 +336,61 @@ functions without a name and looking up in a `Map`, and only much with threads, 
 **A flaw that this has shown (2027-01-02):** `mut (A) -> B` says two things, that a function may change something, and that nobody can keep it. Nobody should have to write the first to get the second. For all other types, a parameter
 is only borrowed, and `given` says that it can be kept. But `def keep(f: (i32) -> i32) -> (i32) -> i32 = f` is accepted, since a function can always be copied. So whoever passes one cannot rely on it, and needs the heap.
 
-- [ ] Functions follow the rule of all other types: `f: (A) -> B` is only called and passed on, and `f: given (A) -> B` can be kept. Then `mut` is only about changes, and what is written without thinking is the fastest
+- [ ] Functions follow the rule of all other types, see "Functions that can be kept"
 
 Borrowing instead of copying in the last form itself had been tried before, and helped nowhere (`MIR.md`): it can only borrow a place, and the copies that matter are in values that are made around them.
+
+### Functions that can be kept
+
+**Designed (2027-01-02), nothing of it is done.** A parameter that is a function follows the rule of all other parameters: it is borrowed, unless it says `given`.
+
+| Parameter | May change something | Can be kept | One that is written in the call |
+|---|---|---|---|
+| `f: (A) -> B` | no | no | on the stack |
+| `f: mut (A) -> B` | yes | no | on the stack |
+| `f: given (A) -> B` | no | yes | on the heap, if it captures something |
+
+```python
+def count(words: Vec[String], fits: (String) -> bool) -> i32 = ...                  # only calls it
+def button(label: String, action: given () -> ()) -> View = Button(label, action)   # keeps it
+```
+
+So `mut` is only about changes, as for every other type. In Rust these are separate questions too: `Fn` or `FnMut` is about changes, and a lifetime about keeping. There, each such function has a type of its own, so that even one that is kept needs no heap. That
+would be a step of its own here, like `-> Show`, and is not a part of this.
+
+**The rules**
+
+- What is borrowed can be called, and passed on to a parameter that borrows. It cannot be returned, stored, or passed to a `given` one. The error says to take `f: given ...`
+- A function without a name can use a borrowed one, and is then only borrowed itself: `fn(y) => f(f(y))` can be called and lent, but not kept. So `spawn(fn() => f())` needs a `given` `f`, and `items.map(fn(x) => f(x))` of an
+  iterator too, since that keeps its function until somebody asks for the items
+- There is no `f.share` for a borrowed one. It would have to copy the function to the heap, without anybody seeing that
+- A `given` function can still be copied without a word, like now. So passing it on several times needs no `.share`
+- Functions in a field or a `Vec` have always been kept, and stay as they are. `self.run` can be copied
+- `mut` stays as it is, and there is no `given mut`
+
+**What has to change.** The checker was made to list each parameter without `given` that is kept, or used by another function, in the library, the examples and the tests: 31 in 178 programs and packages. Most of them are meant to keep it, and nobody could see that so far:
+
+- `map` and `filter` of iterators, `parallelMap`, and `Listener.serve`
+- In `gui`: `button`, `live`, `when`, `either`, `each` and `Binding.part`. In `backup`: `patient`, which makes a `Store` out of them
+- In `std.server`: what an `Output` has
+- Some only use it in a function that stays where it is, as `sendGoodbye` of `std.websocket` does for `Mutex.change`, and need no `given`
+
+All others only call theirs, such as `listOf`, `optional` and `replaceAll`. They get faster without a change, and so does whoever calls them.
+
+**What is not clear yet**
+
+- **The same function twice.** `both(add, add)` and `both(fn() => f(), fn() => f())` are fine today for functions that change nothing. In the last form, one that is on the stack counts as one that changes something, so nobody can have it twice. It needs a mark of its own: a
+  borrowed function that cannot be copied, but can be read by several. To the proof, its value is like any other, so that may only be one more thing that the checker refuses. This comes first, since everything else relies on it
+- **Generic code.** With `def keepAny(x: T) -> T for T: type = x.share`, `T` can be a function, and `relay(add, fn(g) => g(2))` calls one whose parameter is a `T`. So what is passed to a `T` stays on the heap. But the types in the last form do not say any more if a parameter was written as a
+  `T` or as a function, and both have to fit when a function is called as a value
+- **The runtime.** `changeParts` gives its function to other threads, but waits for them. That is fine if the runtime never counts it, which `--sanitize=promises` has to show
+
+**Steps**
+
+- [ ] 1. The mark in the last form, in both checkers, with the proof. If that gets large, think again
+- [ ] 2. The rules in `permissions.rs`, with errors that say what to write, and `given` in the library and the examples
+- [ ] 3. Functions for a borrowed parameter are on the stack. Measure `benches/functions.end`, and `listOf` of `std.json`
+- [ ] 4. `lang-design-summary.md` and `CLAUDE.md`, and a program in `tests/fail`
 
 ## 7. Compiling modules in parallel
 
