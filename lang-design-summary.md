@@ -222,7 +222,7 @@ def main() -> () = print(twice(1))
 ```
 
 ### Operators
-`a + b` is for everything with the trait `Add` of the library. The others are `Subtract`, `Multiply`, `Divide`, `Remainder`, `Equal` and `Order`. Only the trait counts, and no other function with the same name. Numbers have them too.
+`a + b` is for everything with the trait `Add` of the library. The others are `Subtract`, `Multiply`, `Divide`, `Remainder`, `Equal` and `Order`, `Negate` for `-a`, and `Index` for `a[key]`. Only the trait counts, and no other function with the same name. Numbers have them too.
 
 ```python
 def type Vec2 = {x: f64, y: f64}
@@ -399,6 +399,8 @@ do nothing silently. With a `break`, `.mut` leaves the rest for later.
 | `Collection[Item, Place]` | `nextPlace`, `itemAt` | `for x in c`, and `c.items()` |
 | `CollectionMut[Item, Place]` | `changeAt` | `for x in c.mut` |
 | `CollectionGive[I]` | `taken` | `for x in c.give` |
+| `Index[Key, Item]` | `elementAt` | `c[key]` |
+| `IndexMut[Key, Item]` | `changeElementAt` | `c[key] = x`, `c[key] += x`, `c[key].name = x` and `c[key].mut` |
 | `CollectionFrom[Item]` | `empty`, `addItem` | `gather(items)` and `c.mut.addAll(items)` |
 
 A place says where an item is. It can be of any type: a position, two of them for a grid, the path to a node of a tree. `nextPlace` gives the
@@ -427,10 +429,15 @@ def (CollectionMut[String, (i32, i32)] & Grid).changeAt(self: mut Grid, place: (
     let (y, x) = place
     self.rows[y][x].mut
 
+# An index is a trait of its own, since its key can be something else, as in a `Map`. Here, it takes what the trait offers: the places of a loop
+def Index[(i32, i32), String] & Grid
+def IndexMut[(i32, i32), String] & Grid
+
 def main() -> () =
     let grid: Grid = {rows = [["a", "b"], ["c"]]}
     for cell in grid.mut: cell = cell + "!"
     for cell in grid: print(cell)
+    grid[(1, 0)] += grid[(0, 1)]
     print(grid.items().join(" "))
 ```
 

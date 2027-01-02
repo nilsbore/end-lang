@@ -880,6 +880,14 @@ impl Builder<'_, '_> {
 
     /// What generic code does with an operator, if the type turns out to be a number or the like. That is a single instruction, and no call.
     fn operator(&mut self, target: LocalId, callee: &ir::Callee, args: &[ir::Argument]) -> Result<bool, String> {
+        if let (ir::Callee::Member { trait_, ty, .. }, [ir::Argument::Value(value)]) = (callee, args) {
+            let ty = self.known(ty);
+            let is_same = trait_.args.iter().all(|arg| self.known(arg) == ty);
+            let (Ty::Prim(_), true, true) = (&ty, is_same, Some(trait_.id) == self.module.program.env.prelude_trait("Negate")) else { return Ok(false) };
+            let value = Value::Negate(self.input(value)?);
+            self.assign(target, value);
+            return Ok(true);
+        }
         let (ir::Callee::Member { trait_, ty, .. }, [left, ir::Argument::Value(right)]) = (callee, args) else { return Ok(false) };
         let ty = self.known(ty);
         let left = match left {
