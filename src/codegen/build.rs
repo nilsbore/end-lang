@@ -279,12 +279,12 @@ pub fn unboxing(signature: &Signature, trait_: TraitRef, member: usize, ty: &Ty)
         });
     }
     // The result comes last.
-    statements.push(assign(locals.len() - 1, ir::Value::Call(ir::Callee::Member { trait_, member, ty: ty.clone() }, args)));
+    statements.push(assign(locals.len() - 1, ir::Value::Call(ir::Callee::Member { trait_, member, ty: ty.clone(), args: Vec::new() }, args)));
     ir::Function { locals, params, blocks: vec![ir::Block { statements, end: ir::End::Return, span: 0..0 }], ..ir::Function::default() }
 }
 
 /// The graph of a function for an `A | B`, which calls the one for the type that the value has.
-pub fn choosing(signature: &Signature, trait_: &TraitRef, member: usize, ty: &Ty) -> ir::Function {
+pub fn choosing(signature: &Signature, trait_: &TraitRef, member: usize, ty: &Ty, own: &[Ty]) -> ir::Function {
     let params = signature.params.len();
     let mut blocks = Vec::new();
     let types = ty.members();
@@ -317,7 +317,7 @@ pub fn choosing(signature: &Signature, trait_: &TraitRef, member: usize, ty: &Ty
                 Passing::Borrow => ir::Argument::Value(ir::Operand::Place(ir::Place::local(local), ir::Mode::Borrow)),
             });
         }
-        let callee = ir::Callee::Member { trait_: trait_.clone(), member, ty: ty.clone() };
+        let callee = ir::Callee::Member { trait_: trait_.clone(), member, ty: ty.clone(), args: own.to_vec() };
         statements.push(assign(result, ir::Value::Call(callee, args)));
         let next = blocks.len() + 1;
         if index + 1 < types.len() {
@@ -840,7 +840,8 @@ impl Builder<'_, '_> {
             ir::Callee::Func(id, args) => Instance::Func(*id, args.iter().map(|ty| self.known(ty)).collect()),
             ir::Callee::Dyn(dyn_, ty) => Instance::Dyn(DynPart::Make, vec![self.known(dyn_), self.known(ty)]),
             ir::Callee::DynTable(dyn_, ty) => Instance::Dyn(DynPart::Table, vec![self.known(dyn_), self.known(ty)]),
-            ir::Callee::Member { trait_, member, ty } => {
+            ir::Callee::Member { trait_, member, ty, args: own } => {
+                let own = own.iter().map(|ty| self.known(ty)).collect::<Vec<_>>();
                 let env = self.module.program.env;
                 let ty = self.known(ty);
                 let args = trait_.args.iter().map(|ty| self.known(ty)).collect();
@@ -864,9 +865,9 @@ impl Builder<'_, '_> {
                     }
                     Ok(Implementation::Impl { id, args, .. }) => {
                         let name = &env.trait_(trait_.id).members[*member].name;
-                        Instance::Func(env.impl_(id).methods[name], args)
+                        Instance::Func(env.impl_(id).methods[name], [args, own].concat())
                     }
-                    Ok(Implementation::Each(_)) => Instance::Choose(trait_, *member, ty),
+                    Ok(Implementation::Each(_)) => Instance::Choose(trait_, *member, ty, own),
                     other => unreachable!("{:?} for {:?}", other, ty),
                 }
             }

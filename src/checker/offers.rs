@@ -473,7 +473,7 @@ fn without_params(env: &Env, closure: &mut Closure, params: usize) {
             let bounds = env.func(*id).generics.iter().map(|param| param.bound == Bound::default());
             can_leave_out &= args.iter().zip(bounds).all(|(ty, is_free)| is_free || !is_open(ty));
         }
-        ExprKind::Call(Callee::TraitMember { ty, trait_, .. }, _) => can_leave_out &= !is_open(ty) && !trait_.args.iter().any(is_open),
+        ExprKind::Call(Callee::TraitMember { ty, trait_, args, .. }, _) => can_leave_out &= !is_open(ty) && !trait_.args.iter().chain(args).any(is_open),
         _ => {}
     });
     if can_leave_out {

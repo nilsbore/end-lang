@@ -216,7 +216,8 @@ pub enum Mode {
 pub enum Callee {
     Func(FuncId, Vec<Ty>),
     /// A trait member. The function is known once the type is.
-    Member { trait_: TraitRef, member: usize, ty: Ty },
+    /// The last are for the type parameters of the member itself.
+    Member { trait_: TraitRef, member: usize, ty: Ty, args: Vec<Ty> },
     Value(Operand),
     /// Makes a `dyn` from a value of this type, which comes second.
     Dyn(Ty, Ty),

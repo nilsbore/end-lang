@@ -42,6 +42,8 @@ module.exports = grammar({
   conflicts: $ => [
     // Only what comes after the next type tells if it was a default.
     [$._plain_parameter, $._parameter_with_default],
+    // After a comma comes another type parameter, or the next member.
+    [$._member_type_parameters],
   ],
 
   rules: {
@@ -122,7 +124,7 @@ module.exports = grammar({
 
     trait_members: $ => seq('{', commas($.trait_member), '}'),
 
-    trait_member: $ => seq(field('name', $.identifier), ':', field('type', $._type)),
+    trait_member: $ => seq(field('name', $.identifier), ':', field('type', $._type), optional(alias($._member_type_parameters, $.type_parameters))),
 
     function_definition: $ => seq(
       optional('export'),
@@ -183,6 +185,13 @@ module.exports = grammar({
     ),
 
     type_parameters: $ => seq('for', sep1($.type_parameter, ',')),
+
+    // Of a member of a trait. All but the first start with a capital letter, which no other member does.
+    _member_type_parameters: $ => seq('for', $.type_parameter, repeat(seq(',', alias($._capital_parameter, $.type_parameter)))),
+
+    _capital_parameter: $ => prec.dynamic(1, seq(field('name', alias($._capital_name, $.type_identifier)), ':', field('bound', $._bound))),
+
+    _capital_name: _ => token(prec(1, /\p{Lu}[\p{L}\p{N}_]*/u)),
 
     type_parameter: $ => prec.right(seq(
       field('name', alias($.identifier, $.type_identifier)),

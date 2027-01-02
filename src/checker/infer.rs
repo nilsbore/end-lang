@@ -1425,7 +1425,9 @@ impl<'a> Infer<'a> {
             [member] => member,
             _ => return String::new(),
         };
-        let own = &def.with_hidden(&ty, &wanted.args)[..];
+        let own = def.with_hidden(&ty, &wanted.args);
+        let more = member.generics.iter().enumerate().map(|(index, param)| Ty::Param(param.param(own.len() + index)));
+        let own = &own.iter().cloned().chain(more).collect::<Vec<_>>()[..];
         let param = |(index, param): (usize, &ParamDef)| {
             let letter = ["a", "b", "c", "d"].get(index).unwrap_or(&"x");
             let written = param.name.as_deref().unwrap_or(if member.params.len() == 1 { "self" } else { letter });
@@ -1434,7 +1436,15 @@ impl<'a> Infer<'a> {
         };
         let params: Vec<_> = member.params.iter().enumerate().map(param).collect();
         let result = self.env.show(&member.result.subst(own));
-        format!(". Write `def ({} & {}).{}({}) -> {} = ...`", shown, name, member.name, params.join(", "), result)
+        let bound = |param: &GenericParam| {
+            let bound = param.bound.subst(own);
+            let parts: Vec<_> = bound.ty.iter().map(|ty| self.env.show_signature(ty)).chain(bound.traits.iter().map(|trait_| self.env.show_trait(trait_))).collect();
+            let shown = if param.is_size { "size".to_string() } else if parts.is_empty() { "type".to_string() } else { parts.join(" & ") };
+            format!("{}: {}", param.name, shown)
+        };
+        let generics: Vec<_> = member.generics.iter().filter(|param| !param.is_implicit).map(bound).collect();
+        let generics = if generics.is_empty() { String::new() } else { format!(" for {}", generics.join(", ")) };
+        format!(". Write `def ({} & {}).{}({}) -> {}{} = ...`", shown, name, member.name, params.join(", "), result, generics)
     }
 
     /// Why a tuple does not implement a trait that others do: because of one of its values.

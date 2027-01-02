@@ -1734,6 +1734,18 @@ In all three, whoever gets the value only knows what is written there.
 - Errors for now: as the bound of a type or of another trait, which have no place for the parameter, and for what a trait offers. There is no `dyn` of such a trait, and an `A | B` has it only if the results have the same type
 - **Open:** if somebody writes that parameter, as in `{numbers: (ref T) -> I}` with `for T: Numbers[I]`, generic code can still change `x` while it uses `x.numbers()`. What was borrowed has another owner then, so no memory is used wrongly, but it sees the old value
 
+**5. Type parameters of methods of a trait** (2027-01-02)
+
+- `{visit: (T, U) -> U for U: type}`. Each call says what `U` is, and the program has a version for each, as for all generic functions. Before, the trait needed a parameter for it, and an implementation for every `U`
+- **After a comma, a name with a capital letter is the next type parameter,** and every other one the next member. `V: (i32) -> i32` could be both. All type parameters are written like that anyway, and no member is
+- `x: Show` and `f: (A) -> B` are such type parameters too, so they work in a trait like everywhere else. Whoever wants a `dyn` of the trait has to write one there
+- An implementation has to do with what the trait says about a type, and can need less. Its `for` has all type parameters in any order, and those that its type mentions are the ones of the implementation
+- The last form and the proof know nothing about it, as they only see functions for certain types
+- Errors for now: an offer for such a method, and `map: (given T, (A) -> U) -> Iterate[U]`. What that gives is another type for each `U`, so a type parameter of the trait cannot stand for it, as in 4. It would need a type such as "what `map` of `T` gives for `U`". With that, `HasMap`, `HasFilter` and so on could be one trait.
+  `HasFold` and `HasTest` could go already
+- **Open:** if a function gets a `ref` and its caller decides what it gives, as in `f: (ref Tree) -> U`, then with `fn(t) => t` the result has a reference to what the function had, which `possible_origins` does not see. So that can change while the reference is used. It has another owner then, so that no memory is used wrongly.
+  That goes for all functions, and not only for methods of a trait
+
 **Order**
 
 - [x] 1. Parameters. In errors, the type of the second `x: Show` is called `Show of x`, as it is another one
@@ -1937,7 +1949,7 @@ def button(label: String, action: () -> ()) -> Button = {label, action.dyn}
 - **The compiler** is 1 to 3 % slower when it checks `site` and `backup`, and builds them in the same time. The programs are around 1 % larger. A large function that takes another one is there once for each, so `std.server` passes on a `.dyn`
 - **What has to be written:** nothing where a function is only passed, which is by far the most common. `dyn` is in the types of 14 lines of the library, and `.dyn` at 30 places of it and 92 of the examples. Most of these are in records of functions, such as the `Store` of `backup` and the `Wire` of `std.headers`, and in lists of them:
   `Store` could be a trait with a `dyn Store` instead. Routes of a server had one each too, until `route("GET", "/", fn(request) => ...)` of `std.server` did it for them. That is what a library should do wherever it keeps functions
-- **The iterators need more traits:** a method of a trait cannot have type parameters, so `filter` and `any` moved out of `Iterator` into `HasFilter` and `HasTest`, which have one for the function, like `HasMap` and `HasFold`
+- **The iterators need more traits:** a method of a trait could not have type parameters then, so `filter` and `any` moved out of `Iterator` into `HasFilter` and `HasTest`, which have one for the function, like `HasMap` and `HasFold`
 - **Types with functions in them cannot be written,** such as `Filtered[Range, i32, ...]`. `-> Iterate[i32]` is for that. Two different ones need a `dyn Iterate[i32]`, where there could be an `A | B` before
 - Functions in what a trait offers, with any number of arguments, or in a `const` are still a `dyn` inside, and so on the heap
 

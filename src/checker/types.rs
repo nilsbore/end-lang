@@ -694,6 +694,40 @@ pub struct Claims {
     pub trait_args: Vec<(Ty, TraitRef, Span)>,
 }
 
+impl Claims {
+    fn map(&self, change: &dyn Fn(&Ty) -> Ty) -> Claims {
+        let trait_ = |(ty, trait_, span): &(Ty, TraitRef, Span)| (change(ty), TraitRef { id: trait_.id, args: trait_.args.iter().map(change).collect() }, span.clone());
+        Claims {
+            types: self.types.iter().map(|(ty, span)| (change(ty), span.clone())).collect(),
+            traits: self.traits.iter().map(trait_).collect(),
+            trait_args: self.trait_args.iter().map(trait_).collect(),
+        }
+    }
+
+    pub fn append(&mut self, other: Claims) {
+        self.types.extend(other.types);
+        self.traits.extend(other.traits);
+        self.trait_args.extend(other.trait_args);
+    }
+}
+
+impl TraitMember {
+    /// Makes room for more type parameters of the trait, which has `first` of them so far.
+    pub fn make_room(&mut self, first: usize, more: usize) {
+        let change = |ty: &Ty| ty.map(&mut |ty| match ty {
+            Ty::Param(param) if param.index >= first => Some(Ty::Param(Param { index: param.index + more, ..param.clone() })),
+            _ => None,
+        });
+        self.params.iter_mut().for_each(|param| param.ty = change(&param.ty));
+        self.result = change(&self.result);
+        self.claims = self.claims.map(&change);
+        for Bound { ty, traits } in self.generics.iter_mut().flat_map(|param| std::iter::once(&mut param.bound).chain(param.parts.as_mut().map(|(_, bound)| bound))) {
+            *ty = ty.as_ref().map(&change);
+            traits.iter_mut().flat_map(|trait_| &mut trait_.args).for_each(|arg| *arg = change(arg));
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Variant {
     pub name: String,
@@ -755,6 +789,10 @@ pub struct TraitMember {
     pub result_permission: Option<Permission>,
     /// As in `FuncDef`.
     pub origins: Option<Vec<Place>>,
+    /// Its own type parameters, which whoever calls it decides. They come after all of the trait.
+    pub generics: Vec<GenericParam>,
+    /// Of a member with type parameters. All others are those of the trait.
+    pub claims: Claims,
 }
 
 /// Type parameter 0 is the type that implements the trait. The others are its arguments.
@@ -1244,6 +1282,8 @@ impl Env {
             let is_hidden = |ty: &Ty| matches!(ty, Ty::Param(Param { is_hidden: true, .. }));
             let problem = if member.result.any(&mut |ty| is_hidden(ty)) {
                 "gives another type for each implementation, and nobody would know how large that is. If the trait says `dyn` there, it is always the same"
+            } else if !member.generics.is_empty() {
+                "is for any type that the call says, and nobody could make one for each type before the value is known. If the trait says `dyn` in its parameters, it has none"
             } else if !first {
                 "has no value of the type as its first parameter, so nobody could say which one is meant"
             } else if member.params[1..].iter().any(|param| param.ty.any(is_self)) {

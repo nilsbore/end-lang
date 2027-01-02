@@ -65,7 +65,7 @@ pub enum Instance {
     Direct(Box<OwnFunc>),
     Const(ConstId),
     /// A method of a trait for an `A | B`, which calls the one of the type that the value has.
-    Choose(TraitRef, usize, Ty),
+    Choose(TraitRef, usize, Ty, Vec<Ty>),
     /// Adds an owner to everything in a value. Gets a pointer to it.
     Retain(Ty),
     Release(Ty),
@@ -373,12 +373,14 @@ impl<'a> ModuleWriter<'a> {
                 let path: Vec<_> = id.path.iter().map(|index| index.to_string()).collect();
                 format!("fn {} in {}", path.join("."), self.symbol(&definition))
             }
-            Instance::Choose(trait_, member, ty) => {
+            Instance::Choose(trait_, member, ty, own) => {
                 let def = env.trait_(trait_.id);
                 let path = &env.modules[trait_.id.module].path;
                 let args = trait_.args.iter().map(|ty| self.type_symbol(ty)).collect::<Vec<_>>().join(",");
                 let args = if args.is_empty() { args } else { format!("[{}]", args) };
-                format!("choose:{}.{}{}.{} for {}", path, def.name, args, def.members[*member].name, self.type_symbol(ty))
+                let own = own.iter().map(|ty| self.type_symbol(ty)).collect::<Vec<_>>().join(",");
+                let own = if own.is_empty() { own } else { format!("[{}]", own) };
+                format!("choose:{}.{}{}.{}{} for {}", path, def.name, args, def.members[*member].name, own, self.type_symbol(ty))
             }
             Instance::Dyn(part, types) => {
                 let what = match part {
@@ -419,9 +421,9 @@ impl<'a> ModuleWriter<'a> {
                     is_placed: self.program.placed.contains(id),
                 }
             }
-            Instance::Choose(trait_, member, ty) => {
+            Instance::Choose(trait_, member, ty, own) => {
                 let member = &env.trait_(trait_.id).members[*member];
-                let args = &trait_.with(ty)[..];
+                let args = &[&trait_.with(ty)[..], own].concat()[..];
                 let params = member.params.iter();
                 let params = params.map(|param| (param.ty.subst(args).erased(), passing(param)));
                 Signature {
@@ -540,7 +542,7 @@ impl<'a> ModuleWriter<'a> {
             Instance::Direct(own) => (&own.args, self.module),
             Instance::Closure(id, args) => (args, if let Definition::Const(_) = id.definition { CONSTANTS } else { id.module() }),
             Instance::Dyn(_, types) => (types, self.module),
-            Instance::Choose(_, _, ty)
+            Instance::Choose(_, _, ty, _)
             | Instance::Retain(ty)
             | Instance::Release(ty)
             | Instance::RetainContents(ty)
@@ -829,8 +831,8 @@ impl<'a> ModuleWriter<'a> {
                 made = inside.with_captured(Ty::Own(own.clone()));
                 return build::build(self, &made, Some(&id), &own.args, symbol.to_string(), signature, Some(inside));
             }
-            Instance::Choose(trait_, member, ty) => {
-                made = build::choosing(signature, trait_, *member, ty);
+            Instance::Choose(trait_, member, ty, own) => {
+                made = build::choosing(signature, trait_, *member, ty, own);
                 (&made, None, &[])
             }
             // Calls the real function with values of its own.

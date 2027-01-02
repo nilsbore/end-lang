@@ -1,0 +1,66 @@
+# Methods of a trait with type parameters of their own, which whoever calls them decides
+def trait Visit for T: type = {visit: (T, U) -> (U, String) for U: type, name: (T) -> String}
+def type Box for T: type = {x: T}
+def (Visit & i32).visit(self: i32, x: U) -> (U, String) for U: type = (x.share, "number")
+def (Visit & i32).name(self: i32) -> String = self.toString()
+def (Visit & String).visit(self: String, x: U) -> (U, String) for U: type = (x.share, self)
+def (Visit & String).name(self: String) -> String = self
+# In any order
+def (Visit & Box[T]).visit(self: Box[T], x: U) -> (U, String) for U: type, T: Visit = self.x.visit(x)
+def (Visit & Box[T]).name(self: Box[T]) -> String for T: Visit = "a box with " + self.x.name()
+
+# With functions, other traits, sizes, and a result that only the implementation knows
+def trait Lines for T: type = {lines: (T) -> Iterate[String]}
+def (Lines & i32).lines(self: i32) -> Iterate[String] = for i in range(0, self): yield "line " + i.toString()
+def trait Walk for T: type, Item: type = {
+    fold: (T, given U, (U, Item) -> U) -> U for U: type,
+    each: (T, mut (Item) -> ()) -> (),
+    total: (T, Iterate[i32]) -> i32,
+    collected: (T, (Item) -> V) -> Vec[V] for V: type,
+    take_: (mut T, given M, L) -> M for M: Add, L: Lines,
+    size: (T, Array[Item, N]) -> i32 for N: size,
+    all: (T) -> Iterate[Item],
+}
+def type Bag without copy = {items: Vec[String]}
+open Walk[String] & Bag
+def fold(self: Bag, start: given U, step: (U, String) -> U) -> U for U: type =
+    let sum = start.give
+    for x in self.items: sum = step(sum, x)
+    sum
+def each(self: Bag, f: mut (String) -> ()) -> () = for x in self.items: f(x)
+def total(self: Bag, more: Iterate[i32]) -> i32 = self.items.len() + more.share.count()
+def collected(self: Bag, f: (String) -> V) -> Vec[V] for V: type = self.items.map(f)
+def take_(self: mut Bag, x: given M, lines: L) -> M for M: Add, L: Lines =
+    for line in lines.lines(): self.items.mut.push(line)
+    x + x
+def size(self: Bag, a: Array[String, N]) -> i32 for N: size = N
+def all(self: Bag) -> Iterate[String] = self.items.items().map(fn(x) => "<" + x + ">")
+close Walk[String] & Bag
+
+def use(b: mut T) -> () for T: Walk[String] =
+    print(b.fold("", fn(a, x) => a + x), b.fold(0, fn(a, x) => a + x.len()))
+    let longest: Vec[String] = []
+    b.each(fn(x) => if x.len() > 1: longest.mut.push(x))
+    print(longest, b.total([1, 2].items()), b.total(range(0, 5).filter(fn(x) => x > 2)))
+    let by = "a text that is on the heap, as it is long enough for that "
+    print(b.collected(fn(x) => (by + x, [x.share])))
+    print(b.mut.take_("ab", 2), b.mut.take_(3, 1), b.size(["x", "y"]))
+    print(collect(b.all()))
+
+def visited(v: Visit) -> () = print(v.visit(1), v.visit("a"), v.visit([[1], [2]]), v.name())
+
+# Needs less than the trait says
+def trait Put for T: type = {put: (T, U) -> String for U: ToString & Equal}
+def (Put & i32).put(self: i32, x: U) -> String for U: ToString = x.toString() + self.toString()
+
+def constant: (Vec[i32], String) = Box(x = "computed").visit([1, 2])
+
+def main() -> () =
+    visited(3)
+    visited(Box(x = Box(x = "text")))
+    let either: i32 | String = "either"
+    visited(either)
+    let bag = Bag(items = ["p", "qr"])
+    use(bag.mut)
+    print(Bag(items = ["p"]).collected(fn(x) => x + "!"), 1.put(2.5))
+    print(constant)
