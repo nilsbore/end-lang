@@ -32,11 +32,13 @@ pub struct LocalDef {
     pub kind: LocalKind,
     /// The variables that a borrowed one or a pointer needs, which must not be released before.
     pub needs: Vec<LocalId>,
+    /// A function that somebody else has, and that changes nothing. It may be on the stack, so nobody gets a copy.
+    pub is_lent: bool,
 }
 
 impl LocalDef {
     pub fn new(ty: Ty, kind: LocalKind) -> Self {
-        LocalDef { name: String::new(), ty, kind, needs: Vec::new() }
+        LocalDef { name: String::new(), ty, kind, needs: Vec::new(), is_lent: false }
     }
 }
 

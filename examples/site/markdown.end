@@ -230,9 +230,9 @@ export def titles(all: Vec[Block]) -> Vec[ref Title] =
 # HTML
 
 # `link` gives the address that a link or image has on the page.
-export def toHtml(all: Slice[Block], link: (String) -> String) -> String = all.items().map(fn(block) => html(block, link)).join("")
+export def toHtml(all: Slice[Block], link: given (String) -> String) -> String = all.items().map(fn(block) => html(block, link)).join("")
 
-def html(block: Block, link: (String) -> String) -> String = match block:
+def html(block: Block, link: given (String) -> String) -> String = match block:
     | Heading({level, id, words}) =>
         let tag = f"h{level}"
         f"<{tag} id=\"{escapeHtml(id)}\">{inlineHtml(words, link)}</{tag}>\n"
@@ -247,7 +247,7 @@ def html(block: Block, link: (String) -> String) -> String = match block:
     | Line => "<hr>\n"
 
 # An item with only one paragraph is a line, and not a paragraph of its own.
-def itemsHtml(items: Vec[Vec[Block]], link: (String) -> String) -> String = items.items().map(fn(item) =>
+def itemsHtml(items: Vec[Vec[Block]], link: given (String) -> String) -> String = items.items().map(fn(item) =>
     let inside = match item.first():
         | Some(Paragraph(words)) => inlineHtml(words, link) + (if item.len() == 1: "" else: "\n" + toHtml(item[1..], link))
         | _ => toHtml(item, link)
@@ -256,7 +256,7 @@ def itemsHtml(items: Vec[Vec[Block]], link: (String) -> String) -> String = item
 def rowHtml(tag: String, cells: Vec[String]) -> String =
     "<tr>" + cells.items().map(fn(cell) => f"<{tag}>{escapeHtml(cell)}</{tag}>").join("") + "</tr>\n"
 
-def inlineHtml(words: Vec[Inline], link: (String) -> String) -> String = words.items().map(fn(part) => match part:
+def inlineHtml(words: Vec[Inline], link: given (String) -> String) -> String = words.items().map(fn(part) => match part:
     | Plain(text) => escapeHtml(text)
     | CodeSpan(text) => f"<code>{escapeHtml(text)}</code>"
     | Break => "\n"

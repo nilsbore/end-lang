@@ -490,7 +490,7 @@ fn check_ownership_with(
     body.gives = found.gives.clone();
     for (local, mode) in body.locals.iter_mut().zip(&found.modes) {
         local.holding = match mode {
-            permissions::Mode::Owned | permissions::Mode::Shared => Holding::Own,
+            permissions::Mode::Owned | permissions::Mode::Shared | permissions::Mode::Lent => Holding::Own,
             permissions::Mode::Borrowed => Holding::Borrow,
             permissions::Mode::Mut => Holding::Pointer,
         };

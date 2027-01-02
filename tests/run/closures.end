@@ -4,7 +4,7 @@ def type Op = (i32) -> i32
 def type Button = {label: String, press: (String) -> String}
 
 def adder(n: i32) -> (i32) -> i32 = fn(x) => x + n
-def compose(f: (B) -> C, g: (A) -> B) -> (A) -> C for A: type, B: type, C: type = fn(x) => f(g(x))
+def compose(f: given (B) -> C, g: given (A) -> B) -> (A) -> C for A: type, B: type, C: type = fn(x) => f(g(x))
 def twice(f: (T) -> T, x: T) -> T for T: type = f(f(x))
 def always(x: String) -> () -> String = fn() => x
 def leaf(n: i32) -> Tree = {n = n, children = []}

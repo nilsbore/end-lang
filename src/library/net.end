@@ -164,7 +164,7 @@ export def Listener.stop(self: Listener) -> () = stopWaiting(self.stopper)
 # after `stop`, once all are done.
 #
 # A `panic` in there stops the whole program, as in every task. So what others send must never lead to one.
-export def Listener.serve(self: Listener, most: i32, answer: (Connection) -> ()) -> () =
+export def Listener.serve(self: Listener, most: i32, answer: given (Connection) -> ()) -> () =
     if most < 1: panic("a listener has to serve at least one at the same time")
     # Has as many values as there are tasks
     let (start, end) = boundedChannel(most)

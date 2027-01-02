@@ -9,7 +9,7 @@ from std.files import temporaryDirectory
 def said(bytes: String, size: i32) -> String = saidWith(bytes, size, fn(request) =>
     Response.text(request.method + " " + request.path + " " + request.query.toString() + " " + request.text().or("?")))
 
-def saidWith(bytes: String, size: i32, answer: (Request) -> Response) -> String =
+def saidWith(bytes: String, size: i32, answer: given (Request) -> Response) -> String =
     let (all, position) = (bytes.bytes(), Mutex.new(0))
     let answers: Mutex[Vec[u8]] = Mutex.new([])
     let wire: Wire = {

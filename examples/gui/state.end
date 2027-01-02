@@ -95,6 +95,6 @@ export def type Binding for T: type = {get: () -> T, change: ((mut T) -> ()) -> 
 export def State[T].binding(self: State[T]) -> Binding[T] for T: type =
     {get = fn() => self.get(), change = fn(f) => self.change(f)}
 
-export def Binding[T].part(self: Binding[T], get: (T) -> U, change: (mut T, (mut U) -> ()) -> ()) -> Binding[U]
+export def Binding[T].part(self: Binding[T], get: given (T) -> U, change: given (mut T, (mut U) -> ()) -> ()) -> Binding[U]
     for T: type, U: type =
     {get = fn() => get(self.get()), change = fn(f) => self.change(fn(whole) => change(whole.mut, f))}

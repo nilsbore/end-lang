@@ -1004,9 +1004,9 @@ fn results_of_functions_only_hold_what_they_can_give() {
         let code = code.replace('\n', "\n    ");
         format!(
             "def type Row = {{name: String, make: () -> i32}}
-def wrap(f: () -> T) -> () -> T for T: type = f
+def wrap(f: given () -> T) -> () -> T for T: type = f
 def call(f: () -> T) -> T for T: type = f()
-def put(all: mut Vec[() -> i32], f: () -> i32) -> () = all.mut.push(f)
+def put(all: mut Vec[() -> i32], f: given () -> i32) -> () = all.mut.push(f)
 def f(v: given Vec[i32], b: bool) -> i32 =\n    {}\n    v.mut.push(1)\n    g()",
             code
         )

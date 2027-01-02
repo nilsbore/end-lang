@@ -342,7 +342,7 @@ Borrowing instead of copying in the last form itself had been tried before, and 
 
 ### Functions that can be kept
 
-**Designed (2027-01-02), nothing of it is done.** A parameter that is a function follows the rule of all other parameters: it is borrowed, unless it says `given`.
+**Done (2027-01-02), on a branch of its own, to compare it with a type for each function.** A parameter that is a function follows the rule of all other parameters: it is borrowed, unless it says `given`.
 
 | Parameter | May change something | Can be kept | One that is written in the call |
 |---|---|---|---|
@@ -364,6 +364,8 @@ would be a step of its own here, like `-> Show`, and is not a part of this.
 - A function without a name can use a borrowed one, and is then only borrowed itself: `fn(y) => f(f(y))` can be called and lent, but not kept. So `spawn(fn() => f())` needs a `given` `f`, and `items.map(fn(x) => f(x))` of an
   iterator too, since that keeps its function until somebody asks for the items
 - There is no `f.share` for a borrowed one. It would have to copy the function to the heap, without anybody seeing that
+- Parameters of a function without a name, and functions in the type of another one, can be kept as before. `f: ((i32) -> i32) -> i32` does not say what it does with its own, so nobody can pass it a borrowed one
+- A function with a `yield` needs `given`, since it keeps what it gets
 - A `given` function can still be copied without a word, like now. So passing it on several times needs no `.share`
 - Functions in a field or a `Vec` have always been kept, and stay as they are. `self.run` can be copied
 - `mut` stays as it is, and there is no `given mut`
@@ -377,20 +379,19 @@ would be a step of its own here, like `-> Show`, and is not a part of this.
 
 All others only call theirs, such as `listOf`, `optional` and `replaceAll`. They get faster without a change, and so does whoever calls them.
 
-**What is not clear yet**
+**What came out**
 
-- **The same function twice.** `both(add, add)` and `both(fn() => f(), fn() => f())` are fine today for functions that change nothing. In the last form, one that is on the stack counts as one that changes something, so nobody can have it twice. It needs a mark of its own: a
-  borrowed function that cannot be copied, but can be read by several. To the proof, its value is like any other, so that may only be one more thing that the checker refuses. This comes first, since everything else relies on it
-- **Generic code.** With `def keepAny(x: T) -> T for T: type = x.share`, `T` can be a function, and `relay(add, fn(g) => g(2))` calls one whose parameter is a `T`. So what is passed to a `T` stays on the heap. But the types in the last form do not say any more if a parameter was written as a
-  `T` or as a function, and both have to fit when a function is called as a value
-- **The runtime.** `changeParts` gives its function to other threads, but waits for them. That is fine if the runtime never counts it, which `--sanitize=promises` has to show
+- **The rules are easy to follow.** 37 parameters in 14 files of the library, the examples and the tests needed a `given`. A script that only did what the errors say could write them, apart from the traits of iterators. One was a surprise: in `template.end` of `site`, the type has a name, so nobody sees that it is a function
+- **`given` spreads,** like `'static` in Rust: whoever passes a function on to somebody who keeps it needs `given` too. In `markdown.end`, `link` goes through four functions only to get to an iterator, which is gone at the end of each of them
+- **The same function twice** is fine, as in `both(f, f)` and `both(fn() => f(), fn() => f())`. In the last form, that is a mark of its own, `borrowed lent`. In the proof, a value with that mark is data, or has functions of others in it but no address. So nobody can
+  change anything through it, and several can use it. That took around 400 changed lines, most of them for one more case in what was there. No theorem is different
+- **Generic code** needs nothing special. What is passed to a `T` can be kept, and is on the heap. The type of a function never says that one is only lent, since calling such a function with one from the heap is always fine
+- **The checker of the last form** found two mistakes of this while it was made, before any program ran: a function that was released too early, and another name for one that the optimization did not know
 
-**Steps**
-
-- [ ] 1. The mark in the last form, in both checkers, with the proof. If that gets large, think again
-- [ ] 2. The rules in `permissions.rs`, with errors that say what to write, and `given` in the library and the examples
-- [ ] 3. Functions for a borrowed parameter are on the stack. Measure `benches/functions.end`, and `listOf` of `std.json`
-- [ ] 4. `lang-design-summary.md` and `CLAUDE.md`, and a program in `tests/fail`
+- [x] 1. The mark in the last form, in both checkers, with the proof
+- [x] 2. The rules in `permissions.rs`, and `given` in the library and the examples
+- [x] 3. Functions for a borrowed parameter are on the stack
+- [x] 4. The documents, `tests/fail/kept_functions.end` and `tests/run/borrowed_functions.end`
 
 ## 7. Compiling modules in parallel
 

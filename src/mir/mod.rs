@@ -92,7 +92,8 @@ pub struct Signature {
 pub struct Param {
     pub ty: TypeId,
     pub kind: Kind,
-    /// A function that may change variables of the caller. It can be called, but never kept. Its kind is always `Pointer`, but it is passed as it is.
+    /// A function that can be called, but never kept, since it may be on the stack. As a `Pointer`, it may also change variables of the caller, but it is passed as it is.
+    /// As `Borrowed`, it changes nothing, so several can use it at the same time.
     pub is_lent: bool,
 }
 
@@ -130,7 +131,7 @@ impl Function {
 pub struct Local {
     pub ty: TypeId,
     pub kind: Kind,
-    /// A function that can only be called and lent. If it is owned, it was made for this variable, and is in there instead of on the heap. So it can never leave it.
+    /// A function that can only be called and lent. Nobody has a copy. If it is owned, it was made for this variable, and is in there instead of on the heap. So it can never leave it.
     pub is_lent: bool,
 }
 

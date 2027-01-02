@@ -1,0 +1,51 @@
+# A function that is only borrowed can be called and passed on, by several at the same time. So nobody needs the heap for it
+def type Handler = (i32) -> i32
+def type Row = {name: String, count: i32}
+
+def both(f: (i32) -> i32, g: (i32) -> i32) -> i32 = f(1) * 100 + g(1)
+def twice(f: (i32) -> i32) -> i32 = both(f, f)
+def nested(f: (i32) -> i32) -> i32 = both(fn(x) => f(x) + 1, fn(x) => f(f(x)))
+
+# In variables, with other names, and next to something of their own
+def stays(f: (i32) -> i32, words: Vec[String]) -> i32 =
+    let g = fn(x: i32) => f(x) + words.len()
+    let h = g
+    let k = f
+    both(g, h) + both(k, g) + f(words.len())
+
+# Used by functions that change something, and the other way around
+def count(all: Vec[i32], fits: (i32) -> bool) -> i32 =
+    let found = 0
+    all.each(fn(x) => if fits(x): found += 1)
+    found + all.fold(0, fn(sum, x) => if fits(x): sum + x else: sum)
+
+def early(all: Vec[i32], f: (i32) -> Option[i32]) -> Option[i32] =
+    let sum = 0
+    for x in all:
+        let next = fn(y: i32) => f(x + y)
+        # It is released on the way out
+        sum += next(1)?
+        if all.any(fn(y) => next(y).isNone()): break
+    Some(sum)
+
+def deep(f: (i32) -> i32, depth: i32) -> i32 = if depth == 0: f(0)
+else: deep(fn(x) => f(x) + depth, depth - 1)
+
+def total(row: {count: i32}) -> i32 = row.count
+def rows(all: Vec[Row], f: ({count: i32}) -> i32) -> Vec[i32] = all.map(f)
+def named(h: Handler) -> i32 = twice(h)
+def relay(value: T, f: (T) -> U) -> U for T: type, U: type = f(value)
+def keepAny(x: T) -> T for T: type = x.share
+def keep(f: given (i32) -> i32) -> Vec[(i32) -> i32] = [f, fn(x) => f(x) + 1, f]
+def asks(f: ((i32) -> i32) -> i32, n: i32) -> i32 = f(fn(x) => x + n)
+
+def main() -> () =
+    let words = "some words that are no constant".split(" ")
+    let n = words.len()
+    let add = fn(x: i32) => x + n + words[0].len()
+    print(both(add, add), twice(add), nested(add), stays(add, words), deep(add, 4))
+    print(count([1, 2, 3, 4], fn(x) => x % 2 == n % 2), early([1, 2, 3], fn(x) => if x < n: Some(x) else: None), early([1], fn(x) => Some(x * n)))
+    print(rows([Row(name = words[1], count = n)], total), rows([Row(name = "b", count = 2)], fn(row) => row.count * n))
+    print(named(Handler(add)), named(Handler(fn(x) => x * n)), relay(add, fn(g) => g(2)), keepAny(add)(1), asks(twice, n))
+    for f in keep(add): print(f(1))
+    print(keep(fn(x) => x + n).map(fn(f) => keep(f)[1](1)))

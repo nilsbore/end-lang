@@ -10,7 +10,7 @@ use super::layout::{Kind as LayoutKind, Layout, Layouts};
 use super::{Ending, Generated, Graph, Program, Start};
 use crate::ast::BinaryOp;
 use crate::checker::foreign::{self, Cross, Gives};
-use crate::checker::permissions::{is_mut, passing, Passing};
+use crate::checker::permissions::{is_lent_function, is_mut, passing, Passing};
 use crate::checker::types::*;
 use crate::diagnostics::{Diagnostic, Span};
 use crate::ir::{self, LocalDef, LocalKind};
@@ -132,15 +132,15 @@ const MAX_SIZES: usize = 1000;
 
 /// The variables of a function that passes its parameters on to another one.
 pub fn passed_on(signature: &Signature) -> Vec<LocalDef> {
-    let param = |((ty, passing), is_lent): (&(Ty, Passing), &bool)| {
+    let param = |((ty, passing), lent): (&(Ty, Passing), &Lent)| {
         let kind = match passing {
             Passing::Mut => LocalKind::Pointer,
             Passing::Own => LocalKind::Owned,
             Passing::Borrow => LocalKind::Borrowed,
         };
         // The signature has types without it.
-        let ty = if *is_lent { Ty::held(Hold::Mut, ty.clone()) } else { ty.clone() };
-        LocalDef::new(ty, kind)
+        let ty = if *lent == Lent::Changes { Ty::held(Hold::Mut, ty.clone()) } else { ty.clone() };
+        LocalDef { is_lent: *lent == Lent::Reads, ..LocalDef::new(ty, kind) }
     };
     let kind = if signature.gives_mut { LocalKind::Pointer } else { LocalKind::Owned };
     let result = LocalDef::new(signature.result.clone(), kind);
@@ -252,13 +252,39 @@ impl ModuleWriter<'_> {
     }
 }
 
+/// What a function can do with another one that it gets.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Lent {
+    /// Keep it, if it wants to. Or this is no function.
+    No,
+    /// Call it, and pass it on.
+    Reads,
+    /// The same for one that can change variables of the caller.
+    Changes,
+}
+
+impl Lent {
+    fn of(env: &Env, param: &ParamDef) -> Lent {
+        match param.ty.is_changing() {
+            true => Lent::Changes,
+            false if is_lent_function(env, param) => Lent::Reads,
+            false => Lent::No,
+        }
+    }
+
+    /// In the type of a function, all others can be kept.
+    pub fn of_type(ty: &Ty) -> Lent {
+        if ty.is_changing() { Lent::Changes } else { Lent::No }
+    }
+}
+
 /// The LLVM types of a function: its result, and parameters. A result in memory is written
 /// through a first parameter.
 #[derive(Debug)]
 pub struct Signature {
     pub params: Vec<(Ty, Passing)>,
-    /// Which of them are functions that can change variables of the caller.
-    pub lent: Vec<bool>,
+    /// What may be done with those that are functions.
+    pub lent: Vec<Lent>,
     pub result: Ty,
     /// The result is a pointer to something that can be changed.
     pub gives_mut: bool,
@@ -371,7 +397,7 @@ impl<'a> ModuleWriter<'a> {
                 let params = params.map(|param| (self.program.known(&param.ty, args), passing(param)));
                 Signature {
                     params: params.collect(),
-                    lent: def.params.iter().map(|param| param.ty.is_changing()).collect(),
+                    lent: def.params.iter().map(|param| Lent::of(env, param)).collect(),
                     result: self.program.known(&def.result, args),
                     gives_mut: is_mut(&def.result_permission),
                     is_value: false,
@@ -385,7 +411,7 @@ impl<'a> ModuleWriter<'a> {
                 let params = params.map(|param| (param.ty.subst(args).erased(), passing(param)));
                 Signature {
                     params: params.collect(),
-                    lent: member.params.iter().map(|param| param.ty.is_changing()).collect(),
+                    lent: member.params.iter().map(|param| Lent::of(env, param)).collect(),
                     result: member.result.subst(args).erased(),
                     gives_mut: is_mut(&member.result_permission),
                     is_value: false,
@@ -400,6 +426,8 @@ impl<'a> ModuleWriter<'a> {
                         *passing = Passing::Borrow;
                     }
                 });
+                // The type of a value does not say more.
+                signature.lent.iter_mut().filter(|lent| **lent == Lent::Reads).for_each(|lent| *lent = Lent::No);
                 signature.is_value = true;
                 signature.is_placed = false;
                 signature
@@ -409,7 +437,7 @@ impl<'a> ModuleWriter<'a> {
                 let next = &graph.generator.as_ref().expect("it is a generator").next;
                 let result = self.program.known(&next.locals[next.result()].ty, args);
                 let state = Ty::Hidden(*id, args.clone());
-                Signature { params: vec![(state, Passing::Mut)], lent: vec![false], result, gives_mut: false, is_value: false, is_placed: false }
+                Signature { params: vec![(state, Passing::Mut)], lent: vec![Lent::No], result, gives_mut: false, is_value: false, is_placed: false }
             }
             Instance::Closure(id, args) => {
                 let whole = id.whole(self.program);
@@ -422,7 +450,7 @@ impl<'a> ModuleWriter<'a> {
                 let params = graph.locals[..graph.params].iter();
                 Signature {
                     params: params.map(|local| (ty(local), passing(local))).collect(),
-                    lent: graph.locals[..graph.params].iter().map(|local| local.ty.is_changing()).collect(),
+                    lent: graph.locals[..graph.params].iter().map(|local| Lent::of_type(&local.ty)).collect(),
                     result: ty(&graph.locals[graph.result()]),
                     gives_mut: false,
                     is_value: true,
@@ -431,7 +459,7 @@ impl<'a> ModuleWriter<'a> {
             }
             Instance::Dyn(part, types) => {
                 let boxed = || Ty::Named(env.prelude_type(DYN_BOX).expect("the prelude has it"), vec![types[1].clone()]);
-                let plain = |params: Vec<(Ty, Passing)>, result: Ty| Signature { lent: vec![false; params.len()], params, result, gives_mut: false, is_value: false, is_placed: false };
+                let plain = |params: Vec<(Ty, Passing)>, result: Ty| Signature { lent: vec![Lent::No; params.len()], params, result, gives_mut: false, is_value: false, is_placed: false };
                 match part {
                     DynPart::Make => plain(vec![(types[1].clone(), Passing::Own)], types[0].clone()),
                     DynPart::Box => plain(vec![(types[1].clone(), Passing::Own)], boxed()),
@@ -445,7 +473,7 @@ impl<'a> ModuleWriter<'a> {
                         if let DynPart::Method(_) = part {
                             params[0].0 = boxed();
                         }
-                        Signature { lent: member.params.iter().map(|param| param.ty.is_changing()).collect(), ..plain(params, member.result.subst(&args).erased()) }
+                        Signature { lent: member.params.iter().map(|param| Lent::of(env, param)).collect(), ..plain(params, member.result.subst(&args).erased()) }
                     }
                 }
             }
@@ -1341,7 +1369,8 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
         if signature.is_placed {
             self.place = Some(last_param.clone());
         }
-        let captured: Vec<_> = function.captures.iter().map(|id| (function.locals[*id].kind, function.locals[*id].ty)).collect();
+        let param = |local: &mir::Local| mir::Param { ty: local.ty, kind: local.kind, is_lent: local.is_lent };
+        let captured: Vec<_> = function.captures.iter().map(|id| param(&function.locals[*id])).collect();
         let captured = self.captured(captured.into_iter())?;
         for (index, local) in function.locals.iter().enumerate() {
             let ty = self.ty(local.ty);
@@ -1423,14 +1452,15 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
     }
 
     /// How a function without a name stores what it captured.
-    fn captured(&mut self, captured: impl Iterator<Item = (mir::Kind, TypeId)>) -> Result<Rc<Layout>, String> {
+    fn captured(&mut self, captured: impl Iterator<Item = mir::Param>) -> Result<Rc<Layout>, String> {
         let ty = self.captured_type(captured);
         self.layout(&ty)
     }
 
-    fn captured_type(&self, captured: impl Iterator<Item = (mir::Kind, TypeId)>) -> Ty {
-        let types = captured.map(|(kind, ty)| match kind {
+    fn captured_type(&self, captured: impl Iterator<Item = mir::Param>) -> Ty {
+        let types = captured.map(|mir::Param { ty, kind, is_lent }| match kind {
             // Only where it is, which nobody counts.
+            _ if is_lent => Ty::Prim(Prim::Int(64, false)),
             mir::Kind::Pointer => Ty::Prim(Prim::Int(64, false)),
             _ => self.module.interned.types.get(ty).ty.clone(),
         });
@@ -2081,7 +2111,7 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                     self.store(&object, &address, &ty);
                     return Ok(());
                 }
-                let captured_type = self.captured_type(params.iter().map(|param| (param.kind, param.ty)));
+                let captured_type = self.captured_type(params.iter().copied());
                 let captured = self.layout(&captured_type)?;
                 let release = match captured.counted {
                     true => self.reference(Instance::Release(captured_type))?,
@@ -2112,12 +2142,12 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                             self.line(format!("store ptr {}, ptr {}, align 8", address, slot));
                         }
                         // It stays with whoever has lent it.
-                        Arg::Lend(place) => {
+                        Arg::Lend(place) | Arg::Borrow(mir::Input::Place(place)) => {
                             let address = self.address(function, place)?.0;
                             let value = self.value(format!("load ptr, ptr {}, align 8", address));
                             self.line(format!("store ptr {}, ptr {}, align 8", value, slot));
                         }
-                        Arg::Borrow(_) => unreachable!("{:?} is not captured", arg),
+                        Arg::Borrow(mir::Input::Constant(..)) => unreachable!("{:?} is not captured", arg),
                     }
                 }
                 self.store(&object, &address, &ty);

@@ -20,7 +20,7 @@ export def stopwatch(ui: Ui) -> View =
         live(fn() => f"Time: {tenths.get() / 10}.{tenths.get() % 10}"))
 
 # Changes a todo that belongs to somebody else
-def todoRow(todo: Binding[Todo], remove: (i32) -> ()) -> View =
+def todoRow(todo: Binding[Todo], remove: given (i32) -> ()) -> View =
     row([
         toggle("done", todo.part(fn(todo) => todo.done, fn(todo, f) => f(todo.done.mut))),
         live(fn() => todo.get().title + (if todo.get().done: " (done)" else: "")),

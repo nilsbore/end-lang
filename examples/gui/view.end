@@ -16,15 +16,15 @@ export def type View without copy =
 export def type Row = {key: String, make: () -> View}
 
 export def text(value: String) -> View = Text(fn() => value)
-export def live(value: () -> String) -> View = Text(value)
-export def button(label: String, action: () -> ()) -> View = Button(label, action)
+export def live(value: given () -> String) -> View = Text(value)
+export def button(label: String, action: given () -> ()) -> View = Button(label, action)
 export def field(label: String, value: Binding[String]) -> View = Field(label, value)
 export def toggle(label: String, value: Binding[bool]) -> View = Toggle(label, value)
 export def column(views: given Vec[View]) -> View = Stack(false, views.give)
 export def row(views: given Vec[View]) -> View = Stack(true, views.give)
-export def when(test: () -> bool, then: () -> View) -> View = Rows(fn() => if test(): [Row(key = "then", make = then)]
+export def when(test: given () -> bool, then: given () -> View) -> View = Rows(fn() => if test(): [Row(key = "then", make = then)]
     else: [])
-export def either(test: () -> bool, then: () -> View, otherwise: () -> View) -> View =
+export def either(test: given () -> bool, then: given () -> View, otherwise: given () -> View) -> View =
     Rows(fn() => [if test(): Row(key = "then", make = then)
         else: Row(key = "otherwise", make = otherwise)])
 
@@ -33,7 +33,7 @@ export def keep(cleanup: given Cleanup, view: given View) -> View = Keeping(clea
 
 # A row for each item. Rows get a binding to their item, and stay the same while the key does. If an item
 # changes, only the parts of its row that read it are computed again.
-export def each(ui: Ui, items: Binding[Vec[T]], key: (T) -> String, show: (Binding[T]) -> View) -> View for T: Equal =
+export def each(ui: Ui, items: Binding[Vec[T]], key: given (T) -> String, show: given (Binding[T]) -> View) -> View for T: Equal =
     let known: Mutex[Map[String, State[T]]] = Mutex.new(Map.new())
     Rows(fn() =>
         let now = items.get()

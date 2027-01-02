@@ -34,6 +34,18 @@ pub fn plant_mistakes(types: &Types, function: &Function) {
             local.is_lent = false;
         });
     }
+    // Each function that is only borrowed is copied, which nobody would notice in a program until much later.
+    for id in (0..function.params()).chain(function.captures.iter().copied()).filter(|id| function.locals[*id].is_lent && function.locals[*id].kind == Kind::Borrowed) {
+        if matches!(function.blocks[0].end, End::Unreachable | End::Stop) || !function.blocks[0].entry.live.has(id) {
+            continue;
+        }
+        plant("borrowed, and copied", &mut |wrong| {
+            wrong.locals.push(Local { kind: Kind::Owned, is_lent: false, ..wrong.locals[id].clone() });
+            let other = wrong.locals.len() - 1;
+            let new = [Op::Assign(other, Value::Use(Operand::Copy(Place::local(id)))), Op::Release(other)].map(|op| Statement { op, span: 0..0 });
+            wrong.blocks[0].statements.splice(0..0, new);
+        });
+    }
     for (index, block) in function.blocks.iter().enumerate() {
         let ends = !matches!(block.end, End::Unreachable | End::Stop);
         for (at, statement) in block.statements.iter().enumerate() {
@@ -132,14 +144,14 @@ pub fn plant_mistakes(types: &Types, function: &Function) {
 /// Compile these programs, with mistakes in each function. Those of the library that they use are among them.
 #[test]
 fn planted_mistakes_are_found() {
-    let programs = ["lent_functions", "borrows", "trees", "unions", "mut", "changing_closures", "cleanup", "lists_of_functions", "map_values", "threads", "generic_unions", "union_methods", "dyn"];
+    let programs = ["lent_functions", "borrowed_functions", "borrows", "trees", "unions", "mut", "changing_closures", "cleanup", "lists_of_functions", "map_values", "threads", "generic_unions", "union_methods", "dyn"];
     for name in programs {
         let path = format!("{}/tests/run/{}.end", env!("CARGO_MANIFEST_DIR"), name);
         crate::compile_for_tests(&std::fs::read_to_string(path).unwrap());
     }
     let planted = PLANTED.lock().unwrap();
     println!("{:#?}", planted);
-    assert_eq!(planted.len(), 12);
+    assert_eq!(planted.len(), 13);
     assert!(planted.values().all(|count| *count >= 3), "{:?}", planted);
 }
 

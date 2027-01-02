@@ -44,6 +44,21 @@ pub fn passing(param: &ParamDef) -> Passing {
     }
 }
 
+/// Whether the type is that of a function, which can have a name.
+pub fn is_function(env: &Env, ty: &Ty) -> bool {
+    match ty {
+        Ty::Func(..) => true,
+        Ty::Named(..) | Ty::Meet(_) => matches!(Infer::new(env, &[]).facts(ty).base, Some(Ty::Func(..))),
+        _ => false,
+    }
+}
+
+/// A parameter that is a function which can be called and passed on, but not kept. So whoever passes one needs no place on the heap. That goes by what is
+/// written: for a parameter of type `T`, nobody knows that it is a function.
+pub fn is_lent_function(env: &Env, param: &ParamDef) -> bool {
+    passing(param) == Passing::Borrow && is_function(env, &param.ty)
+}
+
 /// For a function that is called through a value. Its type only tells what it changes.
 pub fn value_passing(param: &Ty) -> Passing {
     if param.as_param().1 { Passing::Mut } else { Passing::Borrow }
@@ -85,6 +100,11 @@ pub fn copyable(env: &Env, ty: &Ty) -> bool {
     }
 }
 
+/// Whether a function only borrows this, which is a function itself.
+fn is_lending_to(env: &Env, param: &ParamDef) -> bool {
+    passing(param) == Passing::Borrow && (param.ty.is_changing() || is_function(env, &param.ty))
+}
+
 /// The name of the variable that a loop over an iterator has, for messages. Nothing can be written that finds it.
 pub const LOOP: &str = "the iterator of this loop";
 
@@ -124,6 +144,7 @@ pub fn check(
         rounds: Vec::new(),
         stopped: HashSet::new(),
         captured: HashMap::new(),
+        is_lending: false,
         errors: Vec::new(),
     };
     if let Some(func) = func {
@@ -136,8 +157,15 @@ pub fn check(
             checker.modes[id] = match passing(param) {
                 Passing::Mut => Mode::Mut,
                 Passing::Own => Mode::Owned,
+                // The type of a function does not say what it does with another one, so those without a name can keep it.
+                Passing::Borrow if !checker.is_closure && is_lent_function(env, param) => Mode::Lent,
                 Passing::Borrow => Mode::Borrowed,
             };
+            if checker.modes[id] == Mode::Lent && body.yields.is_some() {
+                let (name, ty) = (param.name.clone().unwrap_or_default(), env.show(&param.ty));
+                checker.fail(format!("this function keeps `{}` for as long as somebody asks for its values. Take `{0}: given {}`", name, ty), &param.span);
+                checker.modes[id] = Mode::Owned;
+            }
         }
     }
     for (id, mode) in captured {
@@ -159,6 +187,8 @@ pub enum Mode {
     Borrowed,
     /// Read and change it. It belongs to the caller, or to another variable.
     Mut,
+    /// Call it, and pass it on. It is a function that somebody else has, or that uses one.
+    Lent,
 }
 
 /// What is needed from the value of an expression.
@@ -336,6 +366,8 @@ struct Checker<'a> {
     /// The iterators of loops with a `break`.
     stopped: HashSet<LocalId>,
     captured: HashMap<*const Closure, Vec<(LocalId, Mode)>>,
+    /// The next expression is called, or passed to somebody who only borrows it. So it can be a function that is lent.
+    is_lending: bool,
     errors: Vec<Diagnostic>,
 }
 
@@ -404,8 +436,51 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The mode of a variable, and nothing special for everything else.
+    fn local_mode(&self, expr: &Expr) -> Mode {
+        if let ExprKind::Local(id) = expr.kind { self.modes[id] } else { Mode::Owned }
+    }
+
+    /// Whether this is a function that is only lent, or one without a name that uses such a function.
+    fn is_lent(&self, expr: &Expr) -> bool {
+        match &unconverted(expr).kind {
+            ExprKind::Closure(closure) => closure.captures.iter().any(|capture| self.local_mode(&capture.place) == Mode::Lent),
+            _ => self.local_mode(unconverted(expr)) == Mode::Lent,
+        }
+    }
+
+    /// A function that somebody else has would be kept.
+    fn kept(&mut self, id: LocalId, span: &Span) {
+        let Local { name, ty, .. } = &self.locals[id];
+        let message = match self.is_param(id) {
+            true => format!("`{}` is only borrowed here, so it can be called and passed on, but not kept. To keep it, take `{0}: given {}`", name, self.env.show(ty)),
+            false => format!("`{}` uses a function that is only borrowed, so it can be called and passed on, but not kept. To keep it, take that function as `given`", name),
+        };
+        self.fail(message, span);
+    }
+
+    fn kept_inside(&mut self, place: &Expr, span: &Span) {
+        let ExprKind::Local(id) = place.kind else { return };
+        let Local { name, ty, .. } = &self.locals[id];
+        let advice = match self.is_param(id) {
+            true => format!("take `{}: given {}`", name, self.env.show(ty)),
+            false => format!("take what `{}` uses as `given`", name),
+        };
+        self.fail(format!("this function uses `{}`, which is only borrowed. So it can be passed on, but not kept. To keep it, {}", name, advice), span);
+    }
+
     /// Check an expression. The answer says what may be done with the value.
     fn expr(&mut self, expr: &Expr, need: Need) -> Mode {
+        let is_lending = std::mem::take(&mut self.is_lending);
+        if let ExprKind::Coerce(_) | ExprKind::Name(_) = expr.kind {
+            self.is_lending = is_lending;
+        }
+        if let (ExprKind::Local(id), Mode::Lent) = (&expr.kind, self.local_mode(expr)) {
+            if !is_lending {
+                self.kept(*id, &expr.span);
+            }
+            return Mode::Owned;
+        }
         if let (Need::Change, false) = (need, can_be_mut(expr)) {
             let message = "the result can be changed by the caller, so it must be a variable with `.mut`";
             self.fail(message, &expr.span);
@@ -435,7 +510,15 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Closure(closure) => {
                 let mut captured = Vec::new();
+                let lent = closure.captures.iter().find(|capture| self.local_mode(&capture.place) == Mode::Lent);
+                if let (Some(Capture { place, .. }), false) = (lent, is_lending) {
+                    self.kept_inside(place, &expr.span);
+                }
                 for Capture { place, id, changes } in &closure.captures {
+                    if self.local_mode(place) == Mode::Lent {
+                        captured.push((*id, Mode::Lent));
+                        continue;
+                    }
                     if *changes {
                         self.expr(place, Need::Read);
                         match place.kind {
@@ -573,6 +656,11 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Assign(target, value) => {
                 self.own(value);
+                if let (ExprKind::Local(id), Mode::Lent) = (&target.kind, self.local_mode(target)) {
+                    let message = format!("`{}` is a function that is only borrowed, so it cannot become another one. Use a new variable for that", self.locals[*id].name);
+                    self.fail(message, &target.span);
+                    return Mode::Owned;
+                }
                 self.assign(target);
                 Mode::Owned
             }
@@ -784,6 +872,11 @@ impl<'a> Checker<'a> {
             _ => Need::Read,
         };
         let known = self.errors.len();
+        if self.is_lent(value) {
+            self.is_lending = true;
+            self.expr(value, Need::Read);
+            return self.declare(id, Mode::Lent);
+        }
         let mode = self.expr(value, need);
         // Not for what a call in there needs, as in `for (i, line) in file.enumerate()`.
         let is_loop = self.locals[id].name == LOOP && Path::of(value).is_some();
@@ -890,6 +983,7 @@ impl<'a> Checker<'a> {
                         _ if path.is_element() && self.copyable(&inner.ty) => {}
                         Mode::Owned => self.give(&path, inner, span),
                         Mode::Shared => {}
+                        Mode::Lent => self.kept(path.root, span),
                         Mode::Borrowed | Mode::Mut if self.copyable(&inner.ty) => {}
                         Mode::Borrowed | Mode::Mut => self.not_owned(&path, span),
                     }
@@ -1142,6 +1236,7 @@ impl<'a> Checker<'a> {
                 (member.params.iter().map(passing).collect(), &member.result_permission)
             }
             Callee::Value(function) => {
+                self.is_lending = true;
                 self.expr(function, Need::Read);
                 (function.ty.function_params().iter().map(value_passing).collect(), &None)
             }
@@ -1151,6 +1246,11 @@ impl<'a> Checker<'a> {
         let (lent, others): (Vec<_>, Vec<_>) = args.iter().partition(|(index, arg)| passed[*index] == Passing::Mut && arg.is_lent(env));
         for (index, arg) in others.into_iter().chain(lent) {
             let known = self.errors.len();
+            self.is_lending = match callee {
+                Callee::Func(id, _) => is_lending_to(env, &env.func(*id).params[*index]),
+                Callee::TraitMember { trait_, member, .. } => is_lending_to(env, &env.trait_(trait_.id).members[*member].params[*index]),
+                Callee::Value(function) => function.ty.function_params()[*index].is_changing(),
+            };
             match passed[*index] {
                 Passing::Borrow | Passing::Own if matches!(unconverted(arg).kind, ExprKind::Access(AccessOp::Mut, _)) || arg.is_lent_part(env) => {
                     self.fail("the function does not change this, so it is passed without `.mut`", &arg.span);
@@ -1358,6 +1458,7 @@ impl<'a> Checker<'a> {
         let name = &self.locals[id].name;
         let message = match self.modes[id] {
             Mode::Owned | Mode::Mut => return true,
+            Mode::Lent => format!("`{}` is a function that is only borrowed, so it cannot be changed", name),
             Mode::Shared if !self.is_param(id) && !self.locals[id].is_captured && self.locals[id].name != LOOP => {
                 format!("`{0}` comes from a constant, so it cannot be changed. With `.share` after the constant, `{0}` is independent of it", name)
             }

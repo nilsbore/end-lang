@@ -351,6 +351,15 @@ called and passed on, so nothing else can happen to the variable in the meantime
 A function with a name can be a value too. It can ask for less than it gets: `people.map(title)` works if `title` only needs a `{name: String}`.
 It only borrows what it gets. If `eat` takes a `given Tree`, that is `trees.map(fn(tree) => eat(tree.share))`, so that every share is written.
 
+A parameter that is a function is borrowed, like all others. So it can be called and passed on, and to keep it, `given` is needed:
+
+```python
+def both(f: () -> i32, g: () -> i32) -> i32 = f() + g()
+def later(f: given () -> i32) -> Vec[() -> i32] = [f, fn() => f() + 1]
+```
+
+Whoever calls `both` needs no place on the heap for a function without a name, and `later` does, if that uses something around it. In the type of a function, as in `(() -> i32) -> i32`, nothing says that, so it can be kept.
+
 ## Collections and Iterators
 
 A **collection** has places, and stays: a list, a map, a tree. An **iterator** gives its items one after the other and is used up then:

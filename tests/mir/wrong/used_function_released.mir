@@ -1,0 +1,29 @@
+module ""
+type i32 plain 4 bits i32
+type ()->i32 function 8 counted ( ) -> i32
+
+declare "g" ( borrowed lent ()->i32 , borrowed lent ()->i32 ) -> i32
+declare "keeps" ( borrowed ()->i32 ) -> i32
+declare "make" ( ) -> ()->i32
+
+function "again" ( ) -> i32
+  captures %0
+  var %0 borrowed lent ()->i32
+  var %1 owned i32 result
+block 0
+  holds %0
+  %1 = apply lend %0
+  return
+
+function "f" ( ) -> i32
+  var %0 owned ()->i32
+  var %1 owned lent ()->i32
+  var %2 owned i32 result
+block 0
+  holds
+  %0 = call "make"
+  %1 = closure "again" borrow read %0
+  release %0
+  %2 = call "g" borrow read %1 , borrow read %1
+  release %1
+  return

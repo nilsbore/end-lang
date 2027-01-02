@@ -3,7 +3,7 @@
 //! Everything that happens to memory is a statement of its own there: conversions between types become new records, a shared `Vec` or box is
 //! copied before something in it changes, and temporary values are released.
 
-use super::emit::{passed_on, size, ClosureId, DynPart, Instance, ModuleWriter, Signature, MAX_TYPE_SIZE};
+use super::emit::{passed_on, size, ClosureId, DynPart, Instance, Lent, ModuleWriter, Signature, MAX_TYPE_SIZE};
 use super::layout::{Kind as LayoutKind, Layout};
 use crate::checker::infer::{Implementation, Infer};
 use crate::checker::permissions::{value_passing, Passing};
@@ -119,21 +119,21 @@ impl ModuleWriter<'_> {
             _ => Infer::new(self.program.env, &[]).facts(ty).base,
         };
         let Some(Ty::Func(params, result)) = plain else { unreachable!("{:?} is not a function", ty) };
-        let lent = params.iter().map(|ty| ty.as_param().0.is_changing()).collect();
+        let lent = params.iter().map(|ty| Lent::of_type(ty.as_param().0)).collect();
         let params = params.iter().map(|ty| (ty.as_param().0.erased(), value_passing(ty))).collect();
         Signature { params, lent, result: result.erased(), gives_mut: false, is_value: true, is_placed: false }
     }
 
     pub fn concrete(&mut self, signature: &Signature) -> Result<crate::mir::Signature, String> {
         let mut params = Vec::new();
-        for ((ty, passing), is_lent) in signature.params.iter().zip(&signature.lent) {
+        for ((ty, passing), lent) in signature.params.iter().zip(&signature.lent) {
             let kind = match passing {
-                _ if *is_lent => Kind::Pointer,
+                _ if *lent == Lent::Changes => Kind::Pointer,
                 Passing::Own => Kind::Owned,
                 Passing::Borrow => Kind::Borrowed,
                 Passing::Mut => Kind::Pointer,
             };
-            params.push(Param { ty: self.intern(ty)?, kind, is_lent: *is_lent });
+            params.push(Param { ty: self.intern(ty)?, kind, is_lent: *lent != Lent::No });
         }
         Ok(crate::mir::Signature { params, result: self.intern(&signature.result)?, gives_mut: signature.gives_mut })
     }
@@ -181,6 +181,7 @@ pub fn build(
         span: 0..0,
         calls: Vec::new(),
     };
+    let mut changing = Vec::new();
     for local in &graph.locals {
         let ty = builder.known(&local.ty);
         let kind = match local.kind {
@@ -188,9 +189,10 @@ pub fn build(
             ir::LocalKind::Borrowed => Kind::Borrowed,
             ir::LocalKind::Pointer => Kind::Pointer,
         };
-        let is_lent = local.ty.subst(args).is_changing() && kind != Kind::Owned;
+        let is_changing = local.ty.subst(args).is_changing() && kind != Kind::Owned;
+        changing.push(is_changing);
         let ty = builder.module.intern(&ty)?;
-        builder.locals.push(Local { ty, kind, is_lent });
+        builder.locals.push(Local { ty, kind, is_lent: is_changing || local.is_lent && kind == Kind::Borrowed });
     }
     // The others are added after them.
     builder.blocks.resize_with(graph.blocks.len(), Block::default);
@@ -200,10 +202,12 @@ pub fn build(
     }
     let Builder { mut locals, blocks, calls, .. } = builder;
     // Only parameters and captured variables are lent. Others say themselves what they came from.
-    for (id, local) in locals.iter_mut().enumerate() {
-        local.is_lent &= id < graph.params || graph.captures.contains(&id);
-        if local.is_lent {
-            local.kind = Kind::Pointer;
+    for ((id, local), is_changing) in locals.iter_mut().enumerate().zip(changing) {
+        if is_changing {
+            local.is_lent = id < graph.params || graph.captures.contains(&id);
+            if local.is_lent {
+                local.kind = Kind::Pointer;
+            }
         }
     }
     let names = graph.locals.iter().map(|local| local.name.clone()).collect();
@@ -780,9 +784,13 @@ impl Builder<'_, '_> {
         let mut args = Vec::new();
         for (capture, value) in graph.captures.iter().zip(values) {
             let local = &graph.locals[*capture];
-            let is_lent = local.ty.subst(self.args).is_changing();
+            let is_lent = local.ty.subst(self.args).is_changing() || local.is_lent;
             let ty = self.intern(&local.ty)?;
             let kind = match value {
+                ir::Argument::Value(operand) if local.is_lent => {
+                    args.push(Arg::Borrow(self.input(operand)?));
+                    Kind::Borrowed
+                }
                 ir::Argument::Value(operand) => {
                     args.push(Arg::Own(self.give(operand, ty)?));
                     Kind::Borrowed
@@ -917,7 +925,7 @@ impl Builder<'_, '_> {
                 passed.push(Arg::Borrow(self.input(operand)?));
                 continue;
             };
-            let pass = |place: Place| if param.is_lent { Arg::Lend(place) } else { Arg::Borrow(Input::Place(place)) };
+            let pass = |place: Place| if param.is_lent && param.kind == Kind::Pointer { Arg::Lend(place) } else { Arg::Borrow(Input::Place(place)) };
             let (at, from) = self.place(place, false)?;
             if self.same(from, param.ty) {
                 passed.push(pass(at));

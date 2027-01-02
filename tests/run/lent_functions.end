@@ -16,7 +16,7 @@ def count(words: Vec[String], depth: i32) -> i32 =
 
 def twice(f: mut (i32) -> i32) -> i32 = f(1) + f(2)
 def both(f: mut (i32) -> i32, g: mut (i32) -> i32) -> i32 = f(1) * 100 + g(1)
-def keep(f: (i32) -> i32) -> (i32) -> i32 = f
+def keep(f: given (i32) -> i32) -> (i32) -> i32 = f
 
 def first(words: Vec[String], wanted: String) -> Option[String] =
     for word in words:

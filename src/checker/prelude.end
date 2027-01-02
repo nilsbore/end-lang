@@ -543,7 +543,7 @@ def (HasAddAll[I] & C).addAll(self: mut C, items: given I) -> () for C: Collecti
 # A `Vec` has some with the same names, which make a new `Vec` right away.
 export def trait Iterator for I: type, T: type = {
     # Only the items for which `keep` gives `true`.
-    filter: (given I, (T) -> bool) -> Filtered[I, T],
+    filter: (given I, given (T) -> bool) -> Filtered[I, T],
     # At most this many. It does not ask for more.
     take: (given I, i32) -> Limited[I],
     # All but this many at the start.
@@ -559,7 +559,7 @@ export def trait Iterator for I: type, T: type = {
 }
 
 open Iterator[T] & I for I: Iterate[T], T: type
-def filter(self: given I, keep: (T) -> bool) -> Filtered[I, T] = {inner = self.give, keep}
+def filter(self: given I, keep: given (T) -> bool) -> Filtered[I, T] = {inner = self.give, keep}
 def take(self: given I, count: i32) -> Limited[I] = {inner = self.give, left = count}
 def skip(self: given I, count: i32) -> Skipping[I] = {inner = self.give, left = count}
 def enumerate(self: given I) -> Numbered[I] = {inner = self.give, position = 0}
@@ -618,10 +618,10 @@ def (HasJoin & I).join(self: given I, separator: String) -> String for I: Iterat
 
 # `items.map(fn(item) => ...)` gives what the function makes of each.
 export def trait HasMap for I: type, T: type, U: type = {
-    map: (given I, (T) -> U) -> Mapped[I, T, U],
+    map: (given I, given (T) -> U) -> Mapped[I, T, U],
 }
 
-def (HasMap[T, U] & I).map(self: given I, change: (T) -> U) -> Mapped[I, T, U] for I: Iterate[T], T: type, U: type = {inner = self.give, change}
+def (HasMap[T, U] & I).map(self: given I, change: given (T) -> U) -> Mapped[I, T, U] for I: Iterate[T], T: type, U: type = {inner = self.give, change}
 
 # `items.zip(others)` gives pairs, until one of them ends.
 export def trait HasZip for I: type, J: type = {
@@ -1181,7 +1181,7 @@ export def Slice[T].toArray(self: Slice[T]) -> Option[Array[T, N]] for T: type, 
     Some(Array[T, N].build(fn(i) => self[i].share))
 
 # Like `map`, on several threads. The results are in the same order.
-export def Slice[T].parallelMap(self: Slice[T], f: (T) -> U) -> Vec[U] for T: type, U: type =
+export def Slice[T].parallelMap(self: Slice[T], f: given (T) -> U) -> Vec[U] for T: type, U: type =
     # Several parts for each thread, since some may take longer than others.
     let size = self.len() / (threads() * 8) + 1
     let parts: Vec[Task[Vec[U]]] = []

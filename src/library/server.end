@@ -369,13 +369,13 @@ export def Server.stop(self: given Server) -> () =
 export def Server.wait(self: Server) -> () = self.task.wait()
 
 # Answers all requests that come from one connection, such as one of `std.tls`.
-export def answerWire(wire: given Wire, peer: Address, most: i64, answer: (Request) -> Response) -> () =
+export def answerWire(wire: given Wire, peer: Address, most: i64, answer: given (Request) -> Response) -> () =
     converse(wire.give, peer, Limits(connections = 1, bytes = most), answer, {waits = fn(_) => true, end = fn() => ()})
 
 # What the server knows about a connection. `waits` is told when it waits for a request and when it has one, and says if it should. `end` ends it.
 def type Host = {waits: (bool) -> bool, end: () -> ()}
 
-def converse(wire: given Wire, peer: Address, limits: Limits, answer: (Request) -> Response, host: Host) -> () =
+def converse(wire: given Wire, peer: Address, limits: Limits, answer: given (Request) -> Response, host: Host) -> () =
     let {waits} = host
     let write = wire.write
     let source = Source.new(wire.share)
@@ -459,7 +459,7 @@ def requestOf(method: String, target: String, headers: given Headers, peer: Addr
     Ok({method, path, query.give, headers.give, body = [], peer, segments.give, is_old = false, parts = []})
 
 # HTTP/2, where each request has a task, and one more reads what arrives.
-def converseNewer(wire: given Wire, peer: Address, limits: Limits, answer: (Request) -> Response, host: Host) -> () =
+def converseNewer(wire: given Wire, peer: Address, limits: Limits, answer: given (Request) -> Response, host: Host) -> () =
     # The rest of the greeting looks like another message.
     let source = Source.new(wire.give)
     match source.mut.head():
@@ -489,7 +489,7 @@ def answerNewer(
     peer: Address,
     limit: Duration,
     answer: (Request) -> Response,
-    stops: () -> bool,
+    stops: given () -> bool,
 ) -> Result[(), {message: String}] =
     let method = first(headers, ":method").or("")
     let response = match (body.ref, requestNewer(method, headers, peer)):
@@ -547,12 +547,12 @@ def headersOf(response: Response) -> (Headers, Option[i64], bool) =
     (headers, length, has_body)
 
 def send(
-    write: (Vec[u8]) -> Result[(), Lost],
+    write: given (Vec[u8]) -> Result[(), Lost],
     response: Response,
     is_head: bool,
     keeps: bool,
     is_old: bool,
-    stops: () -> bool,
+    stops: given () -> bool,
 ) -> Result[(), {message: String}] =
     let status = response.status
     let (headers, length, has_body) = headersOf(response).give

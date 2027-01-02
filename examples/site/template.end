@@ -81,9 +81,9 @@ def Tags.block(self: mut Tags, word: String, line: i32, ends: Vec[String]) -> Re
 
 # Filling
 
-export def Template.fill(self: Template, all: Map[String, Template], names: Names) -> Result[String, TemplateError] = fill(self, self.parts, all, names, 0)
+export def Template.fill(self: Template, all: Map[String, Template], names: given Names) -> Result[String, TemplateError] = fill(self, self.parts, all, names, 0)
 
-def fill(template: Template, parts: Vec[Part], all: Map[String, Template], names: Names, depth: i32) -> Result[String, TemplateError] =
+def fill(template: Template, parts: Vec[Part], all: Map[String, Template], names: given Names, depth: i32) -> Result[String, TemplateError] =
     let texts: Vec[String] = []
     let find = fn(name: String, line: i32) => names(name).okOr(broken(template.name, line, f"there is no `{name}` here"))
     for part in parts:

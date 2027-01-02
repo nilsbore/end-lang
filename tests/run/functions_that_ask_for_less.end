@@ -7,7 +7,7 @@ def named(x: T) -> String for T: {item: String, count: i32} = x.item + x.count.t
 def key(x: {item: String, tags: Vec[String]}) -> Vec[String] = x.tags.share
 def type Tagged without copy = {item: String, tags: Vec[String], n: i32}
 def orders() -> Vec[Order2] = [Order2(id = 1, item = "pen", count = 2), Order2(id = 2, item = "ink", count = 1)]
-def apply(f: (Order2) -> String) -> () -> String = fn() => f(Order2(id = 0, item = "x", count = 0))
+def apply(f: given (Order2) -> String) -> () -> String = fn() => f(Order2(id = 0, item = "x", count = 0))
 def main() -> () =
     let all = orders()
     print(all.map(label))

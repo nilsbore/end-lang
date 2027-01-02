@@ -3,7 +3,7 @@
 use crate::ast::{AccessOp, BinaryOp, Literal, UnaryOp};
 use crate::checker::infer::Infer;
 use crate::checker::borrows::bound;
-use crate::checker::permissions::{copyable, declared, is_mut, passing, value_passing, Passing, Path};
+use crate::checker::permissions::{copyable, declared, is_lent_function, is_mut, passing, value_passing, Passing, Path};
 use crate::checker::typed::{self, Expr, ExprKind, Holding, Pattern};
 use crate::checker::types::*;
 use crate::diagnostics::Span;
@@ -24,28 +24,32 @@ pub fn lower(env: &Env, func: Option<&FuncDef>, result: &Ty, body: &typed::Body)
         let params: Vec<LocalKind> = params.collect();
         let option = Ty::Named(env.prelude_type("Option").expect("the prelude has it"), vec![item.clone()]);
         // It has all of its arguments itself.
-        let next = lower_body(env, vec![LocalKind::Owned; params.len()], Vec::new(), false, &option, body);
+        let next = lower_body(env, vec![LocalKind::Owned; params.len()], Vec::new(), Vec::new(), false, &option, body);
         return generator::split(env, next, &params, result);
     }
     let gives_mut = func.map_or(false, |func| is_mut(&func.result_permission));
-    lower_body(env, params.collect(), Vec::new(), gives_mut, result, body)
+    let lent = func.iter().flat_map(|func| func.params.iter().enumerate());
+    let lent = lent.filter(|(_, param)| is_lent_function(env, param)).map(|(id, _)| id).collect();
+    lower_body(env, params.collect(), Vec::new(), lent, gives_mut, result, body)
 }
 
 /// Whoever calls a function without a name does not know which one it is, so it owns nothing.
-fn lower_closure(env: &Env, closure: &typed::Closure) -> Function {
+/// `lent` are the captured variables with functions that somebody else has.
+fn lower_closure(env: &Env, closure: &typed::Closure, lent: Vec<LocalId>) -> Function {
     let kind = |local: &typed::Local| match is_mut(&local.permission) {
         true => LocalKind::Pointer,
         false => LocalKind::Borrowed,
     };
     let params = closure.body.locals[..closure.params].iter().map(kind).collect();
     let captures = closure.captures.iter().map(|capture| (capture.id, capture.changes)).collect();
-    lower_body(env, params, captures, false, &closure.result, &closure.body)
+    lower_body(env, params, captures, lent, false, &closure.result, &closure.body)
 }
 
 fn lower_body(
     env: &Env,
     params: Vec<LocalKind>,
     captures: Vec<(LocalId, bool)>,
+    lent: Vec<LocalId>,
     gives_mut: bool,
     result: &Ty,
     body: &typed::Body,
@@ -62,6 +66,7 @@ fn lower_body(
     for (id, changes) in &captures {
         locals[*id].kind = if *changes { LocalKind::Pointer } else { LocalKind::Borrowed };
     }
+    lent.into_iter().for_each(|id| locals[id].is_lent = true);
     let captures = captures.into_iter().map(|(id, _)| id).collect();
     // The result comes last, which is known when all temporaries are. Until then it is this.
     const RESULT: LocalId = usize::MAX;
@@ -504,6 +509,7 @@ impl<'a> Lowering<'a> {
     fn borrow(&mut self, id: LocalId, place: Place, span: &Span) {
         self.locals[id].kind = LocalKind::Borrowed;
         self.locals[id].needs = vec![place.local];
+        self.locals[id].is_lent = self.locals[place.local].is_lent;
         self.assign(Place::local(id), Value::Use(Operand::Place(place, Mode::Borrow)), span);
     }
 
@@ -520,9 +526,23 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    /// Whether this is a function that somebody else has, and that nobody can keep.
+    fn is_lent(&self, place: &Expr) -> bool {
+        matches!(unconverted(place).kind, ExprKind::Local(id) if self.locals[id].is_lent)
+    }
+
     /// Evaluate an expression and store its value.
     fn store(&mut self, expr: &Expr, target: Place) {
         let span = &expr.span;
+        if let ExprKind::Closure(closure) = &unconverted(expr).kind {
+            // What it has borrowed has to be there for as long as somebody has it, and it can only be lent itself.
+            let lent = closure.captures.iter().filter(|capture| !capture.changes && self.is_lent(&capture.place));
+            let needed: Vec<_> = lent.filter_map(|capture| root(&capture.place)).collect();
+            if !needed.is_empty() {
+                self.locals[target.local].is_lent = true;
+                self.locals[target.local].needs.extend(needed);
+            }
+        }
         if expr.ty.is_changing() && target.local != self.result {
             // What it changes must be there for as long as it can be called.
             let mut needed = Vec::new();
@@ -565,10 +585,13 @@ impl<'a> Lowering<'a> {
             ExprKind::Closure(closure) => {
                 let capture = |capture: &typed::Capture| match capture.changes {
                     true => Argument::Mut(self.place(&capture.place)),
+                    false if self.is_lent(&capture.place) => Argument::Value(Operand::Place(self.place(&capture.place), Mode::Borrow)),
                     false => Argument::Value(self.operand(&capture.place, Mode::Copy, &[])),
                 };
                 let captures = closure.captures.iter().map(capture).collect();
-                self.closures.push(lower_closure(self.env, closure));
+                let lent: Vec<_> = closure.captures.iter().filter(|capture| !capture.changes && self.is_lent(&capture.place)).collect();
+                let lent = lent.into_iter().map(|capture| capture.id).collect();
+                self.closures.push(lower_closure(self.env, closure, lent));
                 self.assign(target, Value::Closure(self.closures.len() - 1, captures), span);
             }
             ExprKind::Tuple(items) => {
@@ -672,7 +695,7 @@ impl<'a> Lowering<'a> {
                         self.borrow(*id, place, span);
                     }
                     // Another name for a function that changes variables, which nobody can have twice.
-                    _ if value.ty.is_changing() && source.map_or(false, |source| matches!(source.kind, ExprKind::Local(_))) => {
+                    _ if (value.ty.is_changing() || self.is_lent(value)) && source.map_or(false, |source| matches!(source.kind, ExprKind::Local(_))) => {
                         let place = self.place(value);
                         self.borrow(*id, place, span);
                     }

@@ -1,0 +1,46 @@
+# A function that is only borrowed cannot be kept, unless the parameter says `given`
+# error: 21: `action` is only borrowed here, so it can be called and passed on, but not kept. To keep it, take `action: given () -> ()`
+# error: 22: `action` is only borrowed here, so it can be called and passed on, but not kept. To keep it, take `action: given Handler`
+# error: 23: this function uses `f`, which is only borrowed. So it can be passed on, but not kept. To keep it, take `f: given (i32) -> i32`
+# error: 26: `g` uses a function that is only borrowed, so it can be called and passed on, but not kept. To keep it, take that function as `given`
+# error: 27: `f` is only borrowed here, so it can be called and passed on, but not kept. To keep it, take `f: given () -> ()`
+# error: 28: `f` is only borrowed here, so it can be called and passed on, but not kept. To keep it, take `f: given () -> ()`
+# error: 30: this function uses `f`, which is only borrowed. So it can be passed on, but not kept. To keep it, take `f: given () -> ()`
+# error: 31: this function uses `f`, which is only borrowed. So it can be passed on, but not kept. To keep it, take `f: given (i32) -> i32`
+# error: 34: `f` is only borrowed here, so it can be called and passed on, but not kept. To keep it, take `f: given () -> ()`
+# error: 36: `f` is a function that is only borrowed, so it cannot become another one. Use a new variable for that
+# error: 36: `g` is only borrowed here, so it can be called and passed on, but not kept. To keep it, take `g: given () -> ()`
+# error: 37: `f` is a function that is only borrowed, so it cannot become another one. Use a new variable for that
+# error: 39: `f` is only borrowed here, so it can be called and passed on, but not kept. To keep it, take `f: given () -> ()`
+# error: 39: `g` is only borrowed here, so it can be called and passed on, but not kept. To keep it, take `g: given () -> ()`
+# error: 41: `f` is only borrowed here, so it can be called and passed on, but not kept. To keep it, take `f: given () -> ()`
+# error: 42: this function keeps `f` for as long as somebody asks for its values. Take `f: given () -> i32`
+def type Button = {label: String, action: () -> ()}
+def type Handler = () -> ()
+
+def button(label: String, action: () -> ()) -> Button = {label, action}
+def named(label: String, action: Handler) -> Button = {label, action}
+def adder(f: (i32) -> i32) -> (i32) -> i32 = fn(x) => f(x) + 1
+def list(f: () -> ()) -> Vec[() -> ()] =
+    let g = fn() => f()
+    [g]
+def shared(f: () -> ()) -> () -> () = f.share
+def moved(f: () -> ()) -> () -> () = f.give
+def task(f: () -> ()) -> () =
+    spawn(fn() => f()).wait()
+def lazily(all: Vec[i32], f: (i32) -> i32) -> Vec[i32] = collect(all.items().map(fn(x) => f(x)))
+def anything(x: T) -> T for T: type = x.share
+def generic(f: () -> ()) -> () =
+    anything(f)()
+def other(f: () -> (), g: () -> ()) -> () =
+    f = g
+    f = fn() => ()
+def either(b: bool, f: () -> (), g: () -> ()) -> () =
+    let h = if b: f else: g
+    h()
+def through(f: () -> (), run: (() -> ()) -> ()) -> () = run(f)
+def values(f: () -> i32) -> Iterate[i32] =
+    yield f()
+def fine(f: () -> (), g: given () -> ()) -> Vec[() -> ()] =
+    f()
+    [g, fn() => g()]

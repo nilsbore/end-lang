@@ -680,6 +680,9 @@ def main() -> () =
 - A function with a name, or in a variable, can be passed too, as in `rows.map(total)`. It can ask for less than a row has, and means `fn(row) => total(row)` then.
   One that takes a `Vec` or the like over, as in `def eat(t: given Tree)`, is `fn(t) => eat(t.share)`, since a function value only borrows
 - They can be returned and stored, because they keep what they use. They cannot move it
+- A parameter `f: (A) -> B` is only borrowed, like all others: it can be called and passed on, by several at the same time. To return or store it, or to use it in a function that is kept, take `f: given (A) -> B`. That also goes for whoever passes it
+  on to a `given` one, such as `items.map(f)` of an iterator. There is no `f.share`. In the type of a function, as in `((A) -> B) -> C`, and for a `T`, it can always be kept
+- So a function without a name that is passed to a borrowed parameter, or to a `mut (A) -> B`, is on the stack. One that is kept, and uses something around it, is on the heap
 
 One that changes a variable around it has the type `mut (A) -> B`:
 
@@ -1518,9 +1521,10 @@ Rules that are easy to miss:
 - A function value points at its code and what it captured, with a count of owners. The code gets that pointer as its
   last argument. The value owns what it captured, although the borrow checker treats it as borrowed. Of what it
   changes, it only knows the address
-- A function that is made and then only lent, to parameters such as `f: mut (A) -> B`, is on the stack. `lend` in `mir/optimize.rs` finds these variables, which are `owned lent` then, and the checker makes sure that
-  such a function never leaves its variable. One for a plain `(A) -> B` is on the heap if it captures something, since whoever gets it could keep it. That is no reason to write `mut`,
-  which is only for functions that may change something. `PLAN.md` has the plan, under "Counting less"
+- A function that is made and then only lent, to parameters such as `f: (A) -> B` and `f: mut (A) -> B`, is on the stack. `lend` in `mir/optimize.rs` finds these variables, which are `owned lent` then, and the checker makes sure that
+  such a function never leaves its variable. In the function that gets it, it is `borrowed lent` or `pointer lent`
+- Whether a parameter only borrows a function goes by what is written (`is_lent_function` in `permissions.rs`), and `Lent` in `emit.rs` says it for a signature. So a `T` that is a function is never lent. A variable with one is `Mode::Lent`, and so is one with a function
+  that uses it, which the last form could not put on the heap. `is_lending` is set for an expression that is called or passed to such a parameter
 - Counts are changed atomically once `end_threads` is set, which happens when the first task is made. Whoever sees a
   count of one is the only owner. After copying a value to change it, the old one may have no owner left
 - `src/codegen/unicode.c` has tables about characters, which `tests/unicode.rs` makes from Rust and compares with it.

@@ -63,7 +63,7 @@ export def retry(tries: i32, wait: Duration, tell: (String) -> (), work: () -> R
     work()
 
 # A store that does not give up right away
-export def patient(store: Store, tries: i32, wait: Duration, tell: (String) -> ()) -> Store = {
+export def patient(store: Store, tries: i32, wait: Duration, tell: given (String) -> ()) -> Store = {
     name = store.name,
     read = fn(name) => retry(tries, wait, tell, fn() => store.read(name)),
     write = fn(name, bytes) => retry(tries, wait, tell, fn() => store.write(name, bytes)),

@@ -24,7 +24,7 @@ def key: String = join([
 ], "\n") + "\n"
 
 # Calls a function with both sides of a connection, each in a task of its own.
-def together(host: String, server: (TlsConnection) -> (), client: (TlsConnection) -> Result[(), {message: String}]) -> Result[(), {message: String}] =
+def together(host: String, server: given (TlsConnection) -> (), client: (TlsConnection) -> Result[(), {message: String}]) -> Result[(), {message: String}] =
     let listener = listen("127.0.0.1", 0)?
     let port = listener.address.port
     let task = spawn(fn() => match listener.accept():

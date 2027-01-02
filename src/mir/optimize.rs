@@ -43,37 +43,62 @@ pub fn lend(types: &Types, function: &mut Function) {
 
     // What is known about a variable, until something else is done with it.
     let mut fits: Vec<bool> = (0..function.locals.len()).map(|id| is_function(function, id)).collect();
-    let (mut is_made, mut always_changes, mut is_captured) = (vec![false; fits.len()], vec![true; fits.len()], vec![false; fits.len()]);
+    let (mut is_made, mut always_changes, mut sometimes_changes) = (vec![false; fits.len()], vec![true; fits.len()], vec![false; fits.len()]);
+    let (mut is_captured, mut is_shared) = (vec![false; fits.len()], vec![false; fits.len()]);
     for block in &function.blocks {
         for statement in &block.statements {
-            let mut times = Vec::new();
-            uses(&statement.op, &mut |id| if fits[id] { times.push(id) });
+            let (mut used, mut lent, mut read) = (Vec::new(), Vec::new(), Vec::new());
+            uses(&statement.op, &mut |id| if fits[id] { used.push(id) });
             if let Op::Assign(id, value) = &statement.op {
                 match value {
                     Value::Closure(_, _, args) if !args.is_empty() => {
                         is_made[*id] = true;
-                        always_changes[*id] &= args.iter().any(|arg| matches!(arg, Arg::Mut(_) | Arg::Lend(_)));
+                        let changes = args.iter().any(|arg| matches!(arg, Arg::Mut(_) | Arg::Lend(_)));
+                        always_changes[*id] &= changes;
+                        sometimes_changes[*id] |= changes;
                     }
                     _ => fits[*id] = false,
                 }
             }
-            let (args, captures) = match &statement.op {
-                Op::Assign(_, Value::Call(_, _, args)) => (&args[..], false),
-                Op::Assign(_, Value::Closure(_, _, args)) => (&args[..], true),
-                _ => (&[][..], false),
+            let nothing: (&[Arg], &[Param], bool) = (&[], &[], false);
+            let (args, params, captures) = match &statement.op {
+                Op::Assign(_, Value::Call(Callee::Value, signature, args)) => {
+                    // The first argument is the function itself.
+                    if let Some(Arg::Lend(place)) = args.first() {
+                        lent.push(place.local);
+                    }
+                    (&args[1..], &signature.params[..], false)
+                }
+                Op::Assign(_, Value::Call(_, signature, args)) => (&args[..], &signature.params[..], false),
+                Op::Assign(_, Value::Closure(_, params, args)) => (&args[..], &params[..], true),
+                _ => nothing,
             };
-            for id in &times {
-                // Nobody gets the same one twice.
-                let lent = args.iter().filter(|arg| matches!(arg, Arg::Lend(place) if place.local == *id && place.path.is_empty())).count();
-                fits[*id] &= lent == 1 && times.iter().filter(|other| *other == id).count() == 1;
-                is_captured[*id] |= captures;
+            // Another name for it, which nobody can copy either.
+            if let Op::Assign(name, Value::Borrow(place)) = &statement.op {
+                if function.locals[*name].is_lent {
+                    read.push(place.local);
+                }
+            }
+            for (arg, param) in args.iter().zip(params) {
+                match arg {
+                    Arg::Lend(place) => lent.push(place.local),
+                    Arg::Borrow(Input::Place(place)) if param.is_lent => read.push(place.local),
+                    _ => {}
+                }
+            }
+            for id in &used {
+                let count = |all: &[LocalId]| all.iter().filter(|other| *other == id).count();
+                // If it changes something, nobody gets it twice.
+                fits[*id] &= count(&lent) + count(&read) == count(&used);
+                is_shared[*id] |= count(&used) > 1 || !read.is_empty() && read.contains(id);
+                is_captured[*id] |= captures && lent.contains(id);
             }
         }
         end_uses(&block.end, &mut |id| fits[id] = false);
     }
     for (id, local) in function.locals.iter_mut().enumerate() {
         // While another function has one that changes something, nobody else uses it. For others, that is not so.
-        local.is_lent |= fits[id] && is_made[id] && (always_changes[id] || !is_captured[id]);
+        local.is_lent |= fits[id] && is_made[id] && (always_changes[id] || !is_captured[id]) && !(sometimes_changes[id] && is_shared[id]);
     }
 }
 

@@ -532,6 +532,27 @@ impl Maker {
                     world.set(&name, Value::number(sum))
                 })
             }
+            // Functions that are only borrowed, which several can use
+            15 if self.random.chance(60) => {
+                let (place, tree) = (self.any(), self.place(&[T])?);
+                let function = format!("fn() => sum{:?}({})", place.kind, place.text);
+                let pairs = |a: i64, b: i64| cap(a * 3 + b);
+                let used = move |f: i64| pairs(f, cap(f + 1));
+                match self.random.below(3) {
+                    0 => plain(format!("print(pairs({0}, {0}))", function), move |world| {
+                        let sum = world.get(&place).sum();
+                        world.print(pairs(sum, sum))
+                    }),
+                    1 => plain(format!("print(used({}))", function), move |world| {
+                        let sum = world.get(&place).sum();
+                        world.print(used(sum))
+                    }),
+                    _ => plain(format!("print(named({}, {}))", function, tree.text), move |world| {
+                        let g = cap(world.get(&place).sum() + world.get(&tree).sum());
+                        world.print(pairs(g, used(g)))
+                    }),
+                }
+            }
             15 if !self.names.functions.is_empty() => {
                 let name = self.random.pick(&self.names.functions);
                 plain(format!("print(called({}))", name), move |world| {

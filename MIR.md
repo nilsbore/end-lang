@@ -47,6 +47,8 @@ block 1
   **pointer** (the address of a place, for `mut`)
 - `pointer lent` is a function that may change something, and `lend %1_f` passes one. The program passes it as it is, without an address
 - `owned lent` is a function that is made for this variable, and then only called and lent, such as the one in `list.any(fn(x) => x == y)`. It is in the variable, and not on the heap
+- `borrowed lent` is a function that somebody else has, and that changes nothing. It can be in a variable of the caller, so it can be called and passed on, but not copied. A function without a name can capture one with `borrow read %1_f`, and
+  is `owned lent` itself then
 
 | Statement | What it does |
 |---|---|
@@ -83,8 +85,8 @@ So each block can be checked on its own, and nothing has to be searched for.
   function is called, whatever the other arguments are
 - A value of a case can only be read if the value is known to have that case
 - A function that can change variables can be called and lent, but not copied, stored or returned. While somebody has it, nobody else has what it changes, so it cannot be lent twice in one call
-- A function in an `owned lent` variable can never leave that, and nothing else gets into one. To the checker, it changes something `%outside`, whatever it does, so all rules for functions that change something
-  are also those for this one. What it has captured has owners as always, and is released with it
+- A function in an `owned lent` variable can never leave that, and nothing else gets into one. No function that is lent can be copied, stored or returned. If it changes nothing, several can use it at the same time. What it has captured with a `copy` or
+  `move` has owners as always, and is released with it. What it has borrowed has to stay as it is for as long as it can be called
 - `unreachable` needs a contradiction, such as a value without any possible case. Where the checker finds none, there is a `stop`, which ends the program
 
 ## The two checkers
