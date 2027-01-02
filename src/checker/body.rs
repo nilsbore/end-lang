@@ -2548,7 +2548,8 @@ impl<'a> BodyChecker<'a> {
         let changes = closure.captures.iter().any(|capture| capture.changes);
         let ty = match self.home {
             _ if changes => Ty::held(Hold::Mut, Ty::Func(params, Box::new(closure.result.clone()))),
-            Some((home, args)) if !is_dyn && !is_in_const => {
+            // What a `const for` goes through can become a constant of its own.
+            Some((home, args)) if !is_dyn && !is_in_const && !self.frame.is_head && !self.outer.iter().any(|frame| frame.is_head) => {
                 let number = self.numbers;
                 self.numbers += 1;
                 closure.number = Some(number);
@@ -5618,6 +5619,11 @@ impl<'a> BodyChecker<'a> {
                 let trait_id = trait_.id;
                 let trait_ = TraitRef { id: trait_id, args: trait_args };
                 let self_type = trait_.with(&ty);
+                // The others are known already. What a function has to be says what an argument without a name is.
+                for (param, arg) in env.trait_(trait_id).generics.iter().zip(&self_type).filter(|(param, _)| param.is_function()) {
+                    let asked_by = (env.trait_(trait_id).name.clone(), param.written.clone());
+                    self.obligations.push(Obligation { ty: arg.clone(), bound: param.bound.subst(&self_type), span: name.1.clone(), asked_by, of_parts: None });
+                }
                 let params: Vec<_> =
                     member.params.iter().map(|param| (None, param.ty.subst(&self_type))).collect();
                 let result = member.result.subst(&self_type);
