@@ -257,7 +257,9 @@ def test "large files have several parts" =
 def test "a change that keeps the size and the time is found" =
     let place = newPlace()
     let file = place.source / "a.txt"
-    let {modified} = fileInfo(file).orPanic()
+    # As if the backup came right after the file, however long this takes here.
+    let modified = Moment.now() + minutes(5)
+    setModified(file, modified).orPanic()
     makeBackup(place.store, place.source, []).orPanic()
     write(file, "two")
     setModified(file, modified).orPanic()
