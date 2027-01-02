@@ -232,6 +232,43 @@ example : isFine [.assign 5 (.closure "nested" [.lend ⟨some 2, []⟩]), callTw
 -- Nobody can have a second one.
 example : isFine [.assign 0 (.boxed five), callTwice] = false := by native_decide
 
+/-- `fn() => y.share`, which changes nothing, and has its own `y`. -/
+def look : Function := ⟨"look", ⟨[], 0, false⟩, [1], [number, ⟨1, .borrowed, false⟩], 0, [⟨{ live := [1] }, [.assign 0 (.use five)], .return⟩]⟩
+
+/-- A number on the heap, and `look` in variable 2, which is made to be lent. Variable 5 is not. -/
+def maker (isLent : Bool) (ops : List Op) : Function := ⟨"maker", ⟨[], 1, false⟩, [], [⟨1, .owned, false⟩, number, ⟨2, .owned, isLent⟩, number, number, ⟨2, .owned, false⟩, ⟨2, .owned, true⟩], 0,
+  [⟨{}, [.assign 0 (.boxed five), .assign 2 (.closure "look" [.own (.copy ⟨some 0, []⟩)])] ++ ops, .return⟩]⟩
+
+def makes (isLent : Bool) (ops : List Op) : Module :=
+  { types, functions := [maker isLent ops, once, twice, look], signatures := [maker isLent ops, once, twice, look].map fun f => (f.symbol, f.signature) }
+
+def isMade (isLent : Bool) (ops : List Op) : Bool := (makes isLent ops).check.isEmpty
+
+example : isMade true [callTwice, callTwice, .release 2] = true := by native_decide
+-- What it has captured is independent.
+example : isMade true [callTwice, .unique ⟨some 0, []⟩, .replace ⟨some 0, [.inside]⟩ five, callTwice, .release 2] = true := by native_decide
+example : isMade true [callTwice, .release 2, .assign 2 (.closure "look" [.own (.copy ⟨some 0, []⟩)]), callTwice, .release 2] = true := by native_decide
+-- It cannot leave its variable, and nobody gets a copy. That is fine for one on the heap.
+def kept : List Op := [.assign 5 (.use (.copy ⟨some 2, []⟩)), .release 5, .release 2]
+def moved : List Op := [.assign 5 (.use (.move 2)), .release 5]
+example : isMade true kept = false ∧ isMade false kept = true := by native_decide
+example : isMade true moved = false ∧ isMade false moved = true := by native_decide
+-- And no other function gets into such a variable.
+example : isMade false [.assign 6 (.use (.move 2)), .release 6] = false := by native_decide
+example : isMade true [] = false := by native_decide
+
+/-- What is on the heap at the end, with the owners. -/
+def left (isLent : Bool) (ops : List Op) : Run (List (Option Nat)) := do
+  let m := makes isLent ops
+  let f := maker isLent ops
+  let some main := ((linked [m]).begin f f.blocks.head!).threads.head? | throw .types
+  let k ← (linked [m]).runs 7 100 main
+  pure ((List.range k.mem.size).map fun a => (k.mem.heap a).map (·.count))
+
+-- There is no object for it, and what it has captured is released with it.
+example : is (left true [callTwice, .release 2]) [some 1] = true := by native_decide
+example : is (left false [callTwice, .release 2]) [some 1, none] = true := by native_decide
+
 /-- The first number at the end, and what is left on the heap. -/
 def result (between : List Op) : Run (Option V × List (Option Nat)) := do
   let f := main between

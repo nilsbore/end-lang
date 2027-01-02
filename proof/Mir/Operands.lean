@@ -205,6 +205,7 @@ theorem operand_sound (h : Inv c extra m s) {o : Operand} (n : Int) {ty : Nat} (
     obtain ⟨hk, h₂⟩ := ok_if h₂
     have hk : (c.var id).kind = .owned := by simpa using hk
     obtain ⟨_, _, h₂⟩ := ok_bind h₂
+    obtain ⟨_, _, h₂⟩ := ok_bind h₂
     obtain ⟨s₁, h₃, h₄⟩ := ok_bind h₂
     have h₄ := ok_pure h₄
     simp only [Prod.mk.injEq] at h₄

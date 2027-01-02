@@ -47,6 +47,7 @@ theorem operand_small {o : Operand} {r : State × Nat × Loans} (h : Mir.operand
     obtain ⟨_, _, h⟩ := ok_bind h
     obtain ⟨_, h⟩ := ok_if h
     obtain ⟨_, _, h⟩ := ok_bind h
+    obtain ⟨_, _, h⟩ := ok_bind h
     obtain ⟨_, h₁, h⟩ := ok_bind h
     cases ok_pure h; exact (use_ok h₁).1.small.trans (gone_small _ _)
 

@@ -358,6 +358,7 @@ def operand (s : State) : Operand → Checked (State × Nat × Loans)
   | .move id => do
     let ty ← read c s ⟨some id, []⟩
     if (c.var id).kind ≠ .owned then throw s!"variable {id} does not own its value"
+    unless' (!(c.var id).isLent) s!"the function in variable {id} cannot leave it"
     let s ← use c s ⟨some id, []⟩ .write
     pure (gone c s id, ty, (s.loans.filter (·.1 = id)).map (·.2))
 
@@ -438,6 +439,15 @@ def pass (isCaptured : Bool) (s : State) : List Arg → List Param → Checked (
 def Arg.loan? : Arg → Option Loan
   | .mut place | .lend place => some ⟨.changes, place⟩
   | _ => none
+
+/-- The loans of a new function without a name. One that is made to be lent is in its variable, and not on the heap. So nobody may have a copy of it, as if it changed something
+that nobody here knows. -/
+def captured (target : Nat) (args : List Arg) : Loans :=
+  args.filterMap (·.loan?) ++ if (c.var target).isLent then [⟨.changes, none, []⟩] else []
+
+def Value.isClosure : Value → Bool
+  | .closure _ _ => true
+  | _ => false
 
 /-- What can be made in place, on the heap. -/
 def built (ty : Nat) : Shape := match c.shape ty with
@@ -595,7 +605,7 @@ def value (s : State) (target : Nat) (v : Value) : Checked (State × Loans) := d
     match c.shape ty, c.signatures symbol, c.captures symbol with
     | .func expected, some found, some params => do
       unless' (c.sameSignature found expected) s!"`{symbol}` has another type"
-      pure (← give c true s args params, args.filterMap (·.loan?))
+      pure (← give c true s args params, captured c target args)
     | _, _, _ => throw s!"there is no function `{symbol}`"
 
 /-! ## Statements and blocks -/
@@ -603,6 +613,7 @@ def value (s : State) (target : Nat) (v : Value) : Checked (State × Loans) := d
 def op (s : State) : Op → Checked State
   | .assign target v => do
     unless' (target < c.function.locals.length) s!"there is no variable {target}"
+    unless' (!(c.var target).isLent || v.isClosure) s!"variable {target} is only for a function that is made there"
     let (s, loans) ← value c s target v
     if c.isOwner target && s.live.contains target then throw s!"nobody releases the old value of variable {target}"
     if (c.isGiven target || (c.var target).isLent) && (c.var target).kind ≠ .owned then throw s!"variable {target} belongs to the caller"
@@ -631,6 +642,8 @@ def op (s : State) : Op → Checked State
       pure { s with alone := place :: s.alone }
   | .release id => do
     if (c.var id).kind ≠ .owned || !s.live.contains id then throw s!"variable {id} has nothing to release"
+    -- Nobody passes a function in this way.
+    unless' (!(c.var id).isLent || !c.isGiven id) s!"the function in variable {id} was not made there"
     pure (gone c s id)
 
 /-- Know nothing about a variable any more. What came from it comes from what that points at, or was borrowed from. -/

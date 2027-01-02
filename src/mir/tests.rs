@@ -51,6 +51,18 @@ pub fn plant_mistakes(types: &Types, function: &Function) {
             let statements = |wrong: &mut Function, change: &dyn Fn(&mut Vec<Statement>)| change(&mut wrong.blocks[index].statements);
             match &statement.op {
                 Op::Release(id) => {
+                    // It is on the stack, so nobody may still have it after that.
+                    if function.locals[*id].is_lent && ends {
+                        let kept = |wrong: &mut Function, value: Operand, is_moved: bool| {
+                            wrong.locals.push(Local { is_lent: false, ..wrong.locals[*id].clone() });
+                            let other = wrong.locals.len() - 1;
+                            let all = &mut wrong.blocks[index].statements;
+                            let new = [Op::Assign(other, Value::Use(value)), Op::Release(other)].map(|op| Statement { op, span: 0..0 });
+                            all.splice(at..at + is_moved as usize, new);
+                        };
+                        plant("lent, and copied", &mut |wrong| kept(wrong, Operand::Copy(Place::local(*id)), false));
+                        plant("lent, and moved", &mut |wrong| kept(wrong, Operand::Move(*id), true));
+                    }
                     // It does not matter if the program stops.
                     if ends {
                         plant("never released", &mut |wrong| statements(wrong, &|all| drop(all.remove(at))));
@@ -120,14 +132,14 @@ pub fn plant_mistakes(types: &Types, function: &Function) {
 /// Compile these programs, with mistakes in each function. Those of the library that they use are among them.
 #[test]
 fn planted_mistakes_are_found() {
-    let programs = ["borrows", "trees", "unions", "mut", "changing_closures", "cleanup", "lists_of_functions", "map_values", "threads", "generic_unions", "union_methods", "dyn"];
+    let programs = ["lent_functions", "borrows", "trees", "unions", "mut", "changing_closures", "cleanup", "lists_of_functions", "map_values", "threads", "generic_unions", "union_methods", "dyn"];
     for name in programs {
         let path = format!("{}/tests/run/{}.end", env!("CARGO_MANIFEST_DIR"), name);
         crate::compile_for_tests(&std::fs::read_to_string(path).unwrap());
     }
     let planted = PLANTED.lock().unwrap();
     println!("{:#?}", planted);
-    assert_eq!(planted.len(), 10);
+    assert_eq!(planted.len(), 12);
     assert!(planted.values().all(|count| *count >= 3), "{:?}", planted);
 }
 
@@ -255,6 +267,53 @@ fn gaps_are_closed() {
     // That a function changes something is never forgotten, also if nothing else is known about that. Otherwise it could be copied.
     let two = vec![block(&[0], vec![make.clone()], End::Goto(1)), block(&[1], vec![call(vec![lend(), lend()]), Op::Release(1)], End::Return)];
     assert!(function(vec![param(0, Kind::Pointer)], two).is_err());
+}
+
+/// A function that is made to be lent is on the stack, and nobody may have it after its variable. The files in `tests/mir/wrong` with such names are the same.
+#[test]
+fn lent_functions_stay_in_their_variables() {
+    let nothing = Signature { params: Vec::new(), result: 0, gives_mut: false };
+    let types = Types(vec![
+        plain("i32", 4, false, Shape::Plain("i32")),
+        plain("() -> i32", 8, true, Shape::Func(Box::new(nothing.clone()))),
+        plain("String", 8, true, Shape::Text),
+    ]);
+    let is_right = |given: usize, all: &[(TypeId, bool)], ops: Vec<Op>| {
+        let params: Vec<_> = all.iter().map(|(ty, is_lent)| Param { ty: *ty, kind: Kind::Owned, is_lent: *is_lent }).collect();
+        let result = all.len() - 1;
+        let mut entry = check::State::default();
+        entry.live.add(0);
+        if all[0].1 {
+            entry.loans.insert(0, vec![check::Loan { kind: check::LoanKind::Captured, place: Place::local(check::OUTSIDE) }]);
+        }
+        let statements = ops.into_iter().map(|op| Statement { op, span: 0..0 }).collect();
+        let function = Function {
+            symbol: "f".to_string(),
+            signature: Signature { params: params[..given].to_vec(), result: all[result].0, gives_mut: false },
+            locals: params.iter().map(|param| Local { ty: param.ty, kind: param.kind, is_lent: param.is_lent }).collect(),
+            captures: Vec::new(),
+            result,
+            blocks: vec![Block { entry, statements, end: End::Return }],
+        };
+        check(&types, &function).is_ok()
+    };
+    let make = |target: LocalId| Op::Assign(target, Value::Closure("c".to_string(), vec![param(2, Kind::Borrowed)], vec![Arg::Own(Operand::Move(0))]));
+    let call = |target: LocalId, id: LocalId| {
+        let signature = Signature { params: vec![Param { ty: 1, kind: Kind::Pointer, is_lent: true }], result: 0, gives_mut: false };
+        Op::Assign(target, Value::Call(Callee::Func("g".to_string(), false), Box::new(signature), vec![Arg::Lend(Place::local(id))]))
+    };
+    let give = |target: LocalId, value: Operand| Op::Assign(target, Value::Use(value));
+    for is_lent in [true, false] {
+        assert!(is_right(1, &[(2, false), (1, is_lent), (0, false)], vec![make(1), call(2, 1), call(2, 1), Op::Release(1)]));
+        let copied = vec![make(1), give(2, Operand::Copy(Place::local(1))), Op::Release(1), call(3, 2), Op::Release(2)];
+        assert_eq!(is_right(1, &[(2, false), (1, is_lent), (1, false), (0, false)], copied), !is_lent);
+        let returned = vec![make(1), give(2, Operand::Move(1))];
+        assert_eq!(is_right(1, &[(2, false), (1, is_lent), (1, false)], returned), !is_lent);
+        // One that is on the heap would never be released from such a variable.
+        let other = vec![make(1), give(2, Operand::Move(1)), call(3, 2), Op::Release(2)];
+        assert_eq!(is_right(1, &[(2, false), (1, false), (1, is_lent), (0, false)], other), !is_lent);
+        assert_eq!(is_right(1, &[(1, is_lent), (0, false)], vec![call(1, 0), Op::Release(0)]), !is_lent);
+    }
 }
 
 /// Pointers that lead to something that is not there any more. The files in `tests/mir/wrong` with the same names are easier to read.

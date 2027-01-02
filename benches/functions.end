@@ -1,0 +1,15 @@
+# Functions without a name that are only lent, such as those for `any` and `fold`, which use something around them
+def type Rule without copy = {name: String, words: Vec[String], least: i32}
+def type Line without copy = {text: String, words: Vec[String]}
+def fits(rule: Rule, line: Line) -> bool = line.words.any(fn(word) => rule.words.contains(word) and word.len() >= rule.least)
+def main() -> () =
+    let words = "the quick brown fox jumps over the lazy dog and runs away from the angry bear".split(" ")
+    let rules: Vec[Rule] = []
+    for i in range(0, 20): rules.mut.push(Rule(name = f"rule {i}", words = [words[i % 16], f"word {i}"], least = i % 5))
+    let lines: Vec[Line] = []
+    for i in range(0, 1000): lines.mut.push(Line(text = f"line {i}", words = [words[i % 16], words[i * 7 % 16], words[i * 3 % 16]]))
+    let found = 0
+    for _ in range(0, 50):
+        for line in lines:
+            found += rules.fold(0, fn(sum, rule) => if fits(rule, line): sum + 1 else: sum)
+    print(found)

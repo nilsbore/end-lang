@@ -81,7 +81,7 @@ theorem all_own {args : List Arg} (h : args.all (·.isOwn) = true) : args.filter
 /-- To make a function without a name. -/
 theorem closure_sound (h : Inv c extra m s) {t : Nat} (hk : (c.var t).kind = .owned ∨ (c.var t).kind = .borrowed ∧ c.counted (c.var t).ty = false) {symbol : String}
     {args : List Arg} {params : List Param} (n : Nat → Int) (hc : give c true s args params = .ok s') :
-    ValueSound c extra m s' t (args.filterMap (·.loan?)) (m.value c n t (.closure symbol args)) := by
+    ValueSound c extra m s' t (captured c t args) (m.value c n t (.closure symbol args)) := by
   obtain ⟨⟨s₁, ch, rd⟩, hc, ha⟩ := ok_bind hc
   obtain ⟨_, ha, hs⟩ := ok_bind ha
   cases ok_pure hs
@@ -89,6 +89,7 @@ theorem closure_sound (h : Inv c extra m s) {t : Nat} (hk : (c.var t).kind = .ow
   obtain ⟨he, hok⟩ := pass_sound h n hc
   obtain ⟨h₁, h₂, h₃⟩ := apart_ok ha
   obtain ⟨hl₁, hl₂⟩ := passed_loans hp rfl
+  replace hl₁ : ∀ p ∈ ch ++ rd, (⟨.changes, p⟩ : Loan) ∈ captured c t args := fun p hp => List.mem_append_left _ (hl₁ p hp)
   have hnp : c.isPointer t = false := by rcases hk with hk | ⟨hk, _⟩ <;> simp [Context.isPointer, hk]
   refine ValueSound.bind (fun e h' => ?_) ?_
   · rcases run_error h' with h' | ⟨⟨m₁, vs₀⟩, hv, h'⟩
@@ -105,7 +106,7 @@ theorem closure_sound (h : Inv c extra m s) {t : Nat} (hk : (c.var t).kind = .ow
     cases run_pure hv
     obtain ⟨hI, hpend, hg⟩ := hok _ vs₀ hv₀
     -- What is true in every state that knows less.
-    have gifts : ∀ s₀, Less c s' s₀ → (∀ p ∈ ch ++ rd, ∀ x, p.root = some x → Usable s₀ x) → Gifts c m₁ s₀ (args.filterMap (·.loan?)) true ch rd args vs ∧ _ :=
+    have gifts : ∀ s₀, Less c s' s₀ → (∀ p ∈ ch ++ rd, ∀ x, p.root = some x → Usable s₀ x) → Gifts c m₁ s₀ (captured c t args) true ch rd args vs ∧ _ :=
       fun s₀ h₀ hr => (looks_sound hI h₀ hp h₁ h₂ h₃ hl₁ hr hg).2 vs hvs
     have hroots' : ∀ p ∈ ch ++ rd, ∀ x, p.root = some x → Usable s' x := fun p hp x hx => by
       obtain ⟨_, hr⟩ := h₂ p hp; obtain ⟨_, _, hr', hu, _⟩ := read_ok hr; rw [hx] at hr'; cases hr'; exact hu
@@ -115,19 +116,21 @@ theorem closure_sound (h : Inv c extra m s) {t : Nat} (hk : (c.var t).kind = .ow
       have : (fun a => extra a + occ a (.cons (.code symbol) (ofList vs))) = fun a => extra a + occ a (ofList vs₀) := by
         funext a; simp only [occ]; rw [hocc a, hocc₂ a]; omega
       rw [this]; exact hI
-    by_cases hown : args.all (·.isOwn) = true
+    by_cases hown : (args.all (·.isOwn) && !(c.var t).isLent) = true
     · -- It has only what it owns, and is on the heap.
+      obtain ⟨hown', hlent⟩ := Bool.and_eq_true_iff.mp hown
+      have hnone : captured c t args = [] := by simp at hlent; simp [captured, all_own hown', hlent]
       have hd : (V.cons (.code symbol) (ofList vs)).isData = true := by
         simp only [V.isData, Bool.true_and]
         refine data_ofList fun v hv => ?_
         obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hv
         have hi' : i < args.length := by rw [g₀.shapes.1]; exact hi
         have hs := g₀.shapes.2 i args[i] vs[i] (by simp [hi']) (by simp [hi])
-        have := List.all_eq_true.mp hown args[i] (List.getElem_mem hi')
+        have := List.all_eq_true.mp hown' args[i] (List.getElem_mem hi')
         cases hs' : args[i] <;> rw [hs'] at hs this <;> simp [Arg.isOwn] at this
         cases hs; assumption
       dsimp only
-      rw [if_pos hown, all_own hown]
+      rw [if_pos hown, hnone]
       exact data_sound hk (hI.alloc hd) hpend rfl
     · dsimp only
       rw [if_neg hown]
@@ -148,7 +151,10 @@ theorem closure_sound (h : Inv c extra m s) {t : Nat} (hk : (c.var t).kind = .ow
           cases h₁.points.unique hI₀.counts hb; exact h₂
         refine ⟨fun h => (by rw [hnp] at h; cases h), fun _ => .inr ?_, hbits, hr, fun a ha => ?_, by rw [haddrs]; exact g.self, fun u hu => ?_, seen_of hI₀.toInv₀ hfree,
           fun h => by rw [hnp] at h; cases h⟩
-        · simp only [List.all_eq_true, Classical.not_forall] at hown
+        · cases hlent : (c.var t).isLent with
+          | true => exact ⟨⟨none, []⟩, List.mem_append_right _ (by simp [hlent])⟩
+          | false =>
+          simp only [hlent, Bool.not_false, Bool.and_true, List.all_eq_true, Classical.not_forall] at hown
           obtain ⟨arg, harg, hno⟩ := hown
           have hin : ∃ l, arg.loan? = some l := by
             cases arg with
@@ -159,7 +165,7 @@ theorem closure_sound (h : Inv c extra m s) {t : Nat} (hk : (c.var t).kind = .ow
           have hmem := List.mem_filterMap.mpr ⟨arg, harg, hl⟩
           have := (hl₂ l hmem).1
           obtain ⟨k, p⟩ := l; dsimp only at this; subst this
-          exact ⟨p, hmem⟩
+          exact ⟨p, List.mem_append_left _ hmem⟩
         · rw [haddrs] at ha
           obtain ⟨w, h₁, _⟩ := g.opens a ha; exact ⟨w, h₁⟩
         · have hall : u ∈ allSeen true args vs ∨ u.refs = [] := by
@@ -389,6 +395,7 @@ theorem assign_ok {t : Nat} {v : Value} (hc : Mir.op c s (.assign t v) = .ok s')
     (c.isOwner t = true → t ∉ s₁.live) ∧ ((c.var t).kind = .pointer → (c.var t).isLent = false) ∧
     (∀ l ∈ loans, ∀ x, l.place.root = some x → x ≠ t ∧ Usable ((endLoans c s₁ t).forget t) x) ∧ s' = assigned c s₁ t loans := by
   obtain ⟨_, h₁, hc⟩ := ok_bind hc
+  obtain ⟨_, _, hc⟩ := ok_bind hc
   obtain ⟨⟨s₁, loans⟩, h₂, hc⟩ := ok_bind hc
   obtain ⟨h₃, hc⟩ := ok_if hc
   obtain ⟨h₄, hc⟩ := ok_if hc
