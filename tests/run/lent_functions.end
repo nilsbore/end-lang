@@ -42,7 +42,7 @@ def main() -> () =
     let add = fn(x: i32) => x + n + sizes.len()
     print(twice(add), both(add, add))
     n = 20
-    let other = if words.len() > 100: fn(x: i32) => x else: fn(x: i32) => x + n + sizes.len()
+    let other = if words.len() > 100: (fn(x: i32) => x).dyn else: (fn(x: i32) => x + n + sizes.len()).dyn
     print(twice(other), twice(add))
     let kept = keep(add)
     print(kept(1), twice(kept))

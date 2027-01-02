@@ -1,11 +1,11 @@
 # Answers questions of browsers and other programs, with HTTP.
 #
-#     from std.server import startServer, routes, Request, Response
+#     from std.server import startServer, route, routes, Request, Response
 #
 #     def main() -> Result[(), Unreachable] =
 #         let server = startServer("127.0.0.1", 8000, routes([
-#             ("GET", "/", fn(_) => Response.text("hello")),
-#             ("GET", "/users/{name}", fn(request) => Response.text("this is " + request.part("name"))),
+#             route("GET", "/", fn(_) => Response.text("hello")),
+#             route("GET", "/users/{name}", fn(request) => Response.text("this is " + request.part("name"))),
 #         ]))?
 #         print("http://" + server.address.toString())
 #         server.wait()
@@ -215,15 +215,20 @@ def nameOf(status: i32) -> String = match status:
     | 503 => "Service Unavailable"
     | _ => "Other"
 
-# Answers requests with the first of these that fits. In a path, `{name}` stands for one part, and `{name...}` at the end for all that is left.
-# Without one, the answer is 404, or 405 if there is one for another method.
-export def routes(all: given Vec[(String, String, dyn (Request) -> Response)]) -> (Request) -> Response =
-    for (method, path, _) in all:
-        if not path.startsWith("/"): panic(f"the route `{path}` has to start with a `/`")
-        if method.isEmpty() or method.toUpper() != method: panic(f"`{method}` is not a method, such as `GET`")
+# What a server does for one method and path, for `routes`
+export def type Route = {private method: String, private path: String, private answer: dyn (Request) -> Response}
+
+# In a path, `{name}` stands for one part, and `{name...}` at the end for all that is left. `request.part("name")` is what was there.
+export def route(method: String, path: String, answer: (Request) -> Response) -> Route =
+    if not path.startsWith("/"): panic(f"the route `{path}` has to start with a `/`")
+    if method.isEmpty() or method.toUpper() != method: panic(f"`{method}` is not a method, such as `GET`")
+    {method, path, answer.dyn}
+
+# Answers requests with the first of these that fits. Without one, the answer is 404, or 405 if there is one for another method.
+export def routes(all: given Vec[Route]) -> (Request) -> Response =
     fn(request) =>
         let others: Vec[String] = []
-        for (method, path, answer) in all:
+        for {method, path, answer} in all:
             if let Some(found) = fits(path.split("/"), request.segments):
                 if method == request.method: return answer(request.share.withParts(found.share))
                 if not others.contains(method): others.mut.push(method)
@@ -247,7 +252,7 @@ def fits(route: Vec[String], path: Vec[String]) -> Option[Vec[(String, String)]]
     if route.len() == path.len(): Some(found)
     else: None
 
-# The files in a directory: `("GET", "/static/{path...}", fn(request) => fileResponse(path("static"), request.part("path")))`. Nothing outside of the
+# The files in a directory: `route("GET", "/static/{path...}", fn(request) => fileResponse(path("static"), request.part("path")))`. Nothing outside of the
 # directory can be reached, and names that start with a `.` are not there.
 export def fileResponse(directory: Path, name: String) -> Response =
     let parts = name.split("/")

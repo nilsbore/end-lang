@@ -868,7 +868,7 @@ Other parts have to be imported, so that programs without them do not need to ch
   is a `BadStatus`, and `sendAny` gives it anyway. `download(path)?` writes to a file, `receive(fn(bytes) => ...)?` and `receiveLines` give it bit by bit, and
   `upload(kind, path)` sends a file. `Client.new()` keeps connections for its next requests, also for several tasks, and uses HTTP/2 if the server knows it. Then
   all requests at the same time go through one connection. `connectWebSocket("wss://...")?` is the client for WebSockets
-- `from std.server import startServer, routes, Response`: `routes([("GET", "/users/{name}", fn(request) => Response.text(request.part("name")))])`. A `panic` in an
+- `from std.server import startServer, route, routes, Response`: `routes([route("GET", "/users/{name}", fn(request) => Response.text(request.part("name")))])`. A `panic` in an
   answer stops the program, so what others send must not lead to one. Texts from others go through `escapeHtml` into a page.
   `Response.stream(kind, fn(out) => ...)` is written bit by bit, `Response.events` is for a page with `EventSource`, and `fileResponse` never has a large file in the memory.
   `webSocket(request, fn(socket) => ...)` answers with a WebSocket, which ends with the function. Pages of other sites are refused, unless the `origins` name them

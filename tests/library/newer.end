@@ -2,7 +2,7 @@
 from std.hpack import Decoder, packed, BadHeaders
 from std.encoding import fromHex, toHex
 from std.http import Client, get, request, HttpError, BadStatus
-from std.server import answerWire, Limits, Response, routes
+from std.server import answerWire, Limits, Response, route, routes
 from std.https import startSecureServer, Identity
 from std.headers import Wire
 from std.net import Address, ConnectionLost
@@ -96,18 +96,18 @@ def saidTo(frames: Vec[Vec[u8]], size: i32) -> String =
     }
     let (asked, others) = channel()
     answerWire(wire.give, Address(host = "test", port = 1), 1000, routes([
-        ("GET", "/", (fn(_) =>
+        route("GET", "/", fn(_) =>
             asked.put(())
-            Response.text("home")).dyn),
+            Response.text("home")),
         # Only if another request is answered in the meantime
-        ("GET", "/together", (fn(_) => Response.text(if others.getWithin(seconds(20)).isOk(): "both" else: "alone")).dyn),
-        ("POST", "/size", (fn(request) => Response.text(request.body.len().toString())).dyn),
-        ("GET", "/slow", (fn(_) =>
+        route("GET", "/together", fn(_) => Response.text(if others.getWithin(seconds(20)).isOk(): "both" else: "alone")),
+        route("POST", "/size", fn(request) => Response.text(request.body.len().toString())),
+        route("GET", "/slow", fn(_) =>
             sleep(milliseconds(30))
-            Response.text("slow")).dyn),
-        ("GET", "/cut", (fn(_) => Response.stream("text/plain", fn(out) =>
+            Response.text("slow")),
+        route("GET", "/cut", fn(_) => Response.stream("text/plain", fn(out) =>
             out.write("half")?
-            Err({message = "this went wrong"}))).dyn),
+            Err({message = "this went wrong"}))),
     ]))
     let found = answers.get()
     let shown: Vec[String] = []

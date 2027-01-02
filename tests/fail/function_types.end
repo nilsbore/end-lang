@@ -2,11 +2,11 @@
 # error: 21: each function has a type of its own, and `(i32) -> i32` is only what a parameter or result asks for. Write `dyn (i32) -> i32` for any of them, which are on the heap
 # error: 22: each function has a type of its own, and `(i32) -> i32` is only what a parameter or result asks for. Write `dyn (i32) -> i32` for any of them, which are on the heap
 # error: 27: expected `dyn () -> i32`, found `() -> i32`. Write `.dyn` after the function, in parentheses if it has no name. That puts it on the heap
-# error: 28: expected `(i32) -> i32`, found `(_) -> _`. All values that this function gives need the same type, since others cannot know which one it is. To give any of several, make the result a `dyn (i32) -> i32`, and write `.dyn` after each
+# error: 28: expected the same function, found another one. All values that this function gives need the same type, since others cannot know which one it is. To give any of several, make the result a `dyn (i32) -> i32`, and write `.dyn` after each
 # error: 29: a function that is made here is always a value of its own, which can still borrow from the parameters. Write `-> () -> i32`, or `-> ref dyn () -> i32` for one that was there before
 # error: 31: expected `Names`, found `(String) -> i32`. Write `.dyn` after the function, in parentheses if it has no name. That puts it on the heap
 # error: 33: expected `dyn (i32) -> i32`, found `(i32) -> i32`. Write `.dyn` after the function, in parentheses if it has no name. That puts it on the heap
-# error: 35: expected `(i32) -> i32`, found `(i32) -> i32`. Each function has a type of its own. To have any of several, put each on the heap with `.dyn`
+# error: 35: expected the same function, found another one. Each function has a type of its own. To have any of several, put each on the heap with `.dyn`
 # error: 36: each function has a type of its own, and `(i32) -> i32` is only what a parameter or result asks for. Write `dyn (i32) -> i32` for any of them, which are on the heap
 # error: 38: this is a `dyn (i32) -> i32` already. Leave out the `.dyn`
 # error: 40: expected `i32`, found `String`

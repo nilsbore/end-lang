@@ -4,7 +4,7 @@
 from std.date import Moment, Zone
 from std.files import replaceFile
 from std.json import parseJson, object, ToJson, Part
-from std.server import startServer, routes, Request, Response, escapeHtml
+from std.server import startServer, route, routes, Request, Response, escapeHtml
 
 def type Note = {text: String, at: Moment}
 
@@ -41,15 +41,15 @@ def page(notes: Vec[Note], problem: String) -> String =
 def main() -> Result[(), {message: String}] =
     let notes = Notes.load(args().map(path).first().or(path("notes.json")))?
     let server = startServer("127.0.0.1", 8000, routes([
-        ("GET", "/", (fn(_) => Response.html(page(notes.all.get(), ""))).dyn),
-        ("POST", "/", (fn(request) =>
+        route("GET", "/", fn(_) => Response.html(page(notes.all.get(), ""))),
+        route("POST", "/", fn(request) =>
             let values = request.form().or([])
             let text = values.items().filter(fn((name, _)) => name == "text").map(fn((_, text)) => text).first().or("")
             match notes.add(text):
             # So that a reload of the page does not add it again
             | Ok(_) => Response.redirect("/")
-            | Err(problem) => Response.html(page(notes.all.get(), problem)).withStatus(400)).dyn),
-        ("GET", "/api/notes", (fn(_) => Response.json(notes.json())).dyn)
+            | Err(problem) => Response.html(page(notes.all.get(), problem)).withStatus(400)),
+        route("GET", "/api/notes", fn(_) => Response.json(notes.json()))
     ]))?
     print(f"http://{server.address}")
     server.wait()

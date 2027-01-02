@@ -1,4 +1,4 @@
-from std.server import startServer, routes, Limits, Request, Response, Output, answerWire, escapeHtml, fileResponse, httpDate
+from std.server import startServer, route, routes, Limits, Request, Response, Output, answerWire, escapeHtml, fileResponse, httpDate
 from std.http import get
 from std.net import connect, Address
 from std.headers import Wire
@@ -70,9 +70,9 @@ def test "requests that are wrong" =
 
 def test "routes" =
     let answer = routes([
-        ("GET", "/a/{x}/b", (fn(request) => Response.text("1 " + request.part("x"))).dyn),
-        ("GET", "/a/{x}/{y}", (fn(request) => Response.text("2 " + request.part("x") + request.part("y"))).dyn),
-        ("GET", "/files/{all...}", (fn(request) => Response.text("3 " + request.part("all"))).dyn),
+        route("GET", "/a/{x}/b", fn(request) => Response.text("1 " + request.part("x"))),
+        route("GET", "/a/{x}/{y}", fn(request) => Response.text("2 " + request.part("x") + request.part("y"))),
+        route("GET", "/files/{all...}", fn(request) => Response.text("3 " + request.part("all"))),
     ])
     let asks = fn(path: String) =>
         let answers = Mutex.new("")
@@ -160,3 +160,11 @@ def test "texts for pages and headers" -> Result[(), {message: String}] =
     assertEqual(httpDate(parseMoment("1994-11-06T08:49:37Z")?), "Sun, 06 Nov 1994 08:49:37 GMT")
     assertEqual(Response.of(404).header("A", "x\r\nSet-Cookie: y").headers.get("a"), Some("x  Set-Cookie: y"))
     Ok(())
+
+def test "a route starts with a slash" =
+    shouldStop("the route `users` has to start with a `/`")
+    let _ = route("GET", "users", fn(_) => Response.of(200))
+
+def test "a method is written in capital letters" =
+    shouldStop("`get` is not a method, such as `GET`")
+    let _ = route("get", "/", fn(_) => Response.of(200))

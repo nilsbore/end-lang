@@ -1812,7 +1812,7 @@ def button(label: String, action: () -> ()) -> Button = {label, action.dyn}
 - Each `fn(x) => ...` has a type of its own (`Ty::Own`), whose values are what it has captured. So it is a record, and a call goes right to its function. Both are nothing new to the rules of the last form and the proof, which did not have to change
 - It can be kept, returned and stored without the heap, if the type says for which function: `Mapped[I, T, U, F]` of an iterator has it inside
 - A parameter that is a function can still be copied without a word, as before. So nobody has to write `given`, and nothing spreads to callers
-- `mut (A) -> B` is the same for functions that can change something. One that does has no type of its own yet, and is passed as an address, as before. All of these share one version
+- `mut (A) -> B` is the same for functions that can change something. One that does has no type of its own yet. It is on the stack, as it is only lent (see "Counting less"), and called through its address. All of these share one version
 - `dyn (A) -> B` is what `(A) -> B` was. For C and methods of traits, there is also `mut dyn (A) -> B`, for which nobody writes `.dyn`
 
 **What came out**
@@ -1828,15 +1828,14 @@ def button(label: String, action: () -> ()) -> Button = {label, action.dyn}
 
 - **The compiler** is 1 to 3 % slower when it checks `site` and `backup`, and builds them in the same time. The programs are around 1 % larger. A large function that takes another one is there once for each, so `std.server` passes on a `.dyn`
 - **What has to be written:** nothing where a function is only passed, which is by far the most common. `dyn` is in the types of 14 lines of the library, and `.dyn` at 30 places of it and 92 of the examples. Most of these are in records of functions, such as the `Store` of `backup` and the `Wire` of `std.headers`, and in lists of them:
-  `("GET", "/", (fn(request) => ...).dyn)` for each route of a server is the worst
+  `Store` could be a trait with a `dyn Store` instead. Routes of a server had one each too, until `route("GET", "/", fn(request) => ...)` of `std.server` did it for them. That is what a library should do wherever it keeps functions
 - **The iterators need more traits:** a method of a trait cannot have type parameters, so `filter` and `any` moved out of `Iterator` into `HasFilter` and `HasTest`, which have one for the function, like `HasMap` and `HasFold`
 - **Types with functions in them cannot be written,** such as `Filtered[Range, i32, ...]`. `-> Iterate[i32]` is for that. Two different ones need a `dyn Iterate[i32]`, where there could be an `A | B` before
 - Functions in what a trait offers, with any number of arguments, or in a `const` are still a `dyn` inside, and so on the heap
 
 **Open**
 
-- [ ] The same for functions that change something. Their record would have addresses in it, which needs a rule in both checkers, as `claude/given-functions` has for functions on the stack. That one could be used here too
-- [ ] Routes of `std.server` without `.dyn`, such as by a function `route("GET", "/", fn(request) => ...)`, which puts it on the heap by itself
+- [ ] Types of their own for functions that change something, so that they are called directly too. Their record would have addresses in it, which needs a rule in both checkers
 - [ ] Types of their own in what a trait offers
 
 M3 comes before M4 on purpose. It tests the typed tree and backend while they are still simple, and

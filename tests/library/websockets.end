@@ -1,4 +1,4 @@
-from std.server import startServer, routes, Server, webSocket
+from std.server import startServer, route, routes, Server, webSocket
 from std.http import connectWebSocket, request, BadStatus
 from std.websocket import WebSocket, Message, SocketError, newWebSocket, acceptedKey, EndedWith
 from std.https import startSecureServer, Identity
@@ -14,14 +14,14 @@ def talk() -> (WebSocket) -> () = fn(socket) =>
         | Binary(bytes) => socket.sendBytes(bytes).or(())
 
 def start() -> Server = match startServer("127.0.0.1", 0, routes([
-    ("GET", "/talk", (fn(request) => webSocket(request, talk())).dyn),
-    ("GET", "/others", (fn(request) => webSocket(request, talk(), origins = ["https://example.org"])).dyn),
-    ("GET", "/count", (fn(request) => webSocket(request, fn(socket) =>
-        for i in range(0, 100): socket.send(i.toString()).or(()))).dyn),
-    ("GET", "/code", (fn(request) => webSocket(request, fn(socket) => socket.share.close(4001, "Grüße"))).dyn),
-    ("GET", "/who", (fn(request) =>
+    route("GET", "/talk", fn(request) => webSocket(request, talk())),
+    route("GET", "/others", fn(request) => webSocket(request, talk(), origins = ["https://example.org"])),
+    route("GET", "/count", fn(request) => webSocket(request, fn(socket) =>
+        for i in range(0, 100): socket.send(i.toString()).or(()))),
+    route("GET", "/code", fn(request) => webSocket(request, fn(socket) => socket.share.close(4001, "Grüße"))),
+    route("GET", "/who", fn(request) =>
         let who = request.headers.get("Authorization").or("nobody")
-        webSocket(request, fn(socket) => socket.send(who).or(()))).dyn),
+        webSocket(request, fn(socket) => socket.send(who).or(()))),
 ])):
             | Ok(server) => server
             | Err(e) => panic(e.message)

@@ -5,7 +5,7 @@
 #     from std.tls import Identity
 #
 #     let identity = Identity.of(readFile(path("chain.pem"))?, readFile(path("key.pem"))?)?
-#     let server = startSecureServer("0.0.0.0", 443, identity, routes([("GET", "/", fn(_) => Response.text("hello"))]))?
+#     let server = startSecureServer("0.0.0.0", 443, identity, routes([route("GET", "/", fn(_) => Response.text("hello"))]))?
 #
 # Browsers use HTTP/2 with it, where many requests go through one connection at the same time. Authorities such as Let's Encrypt give certificates for a
 # name in the internet.

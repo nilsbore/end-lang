@@ -1632,6 +1632,14 @@ impl<'a> Infer<'a> {
         if to.is_unit() && matches!(from.unheld(), Ty::Named(id, _) if Some(*id) == result) {
             return IGNORED_RESULT.to_string();
         }
+        // Both would look the same.
+        let is_own = |ty: &Ty| ty.any(&mut |ty| matches!(ty, Ty::Own(_)));
+        if let (Ty::Own(_), Ty::Own(_)) = (to.unheld(), from.unheld()) {
+            return "expected the same function, found another one".to_string();
+        }
+        if is_own(&to) && is_own(&from) && self.env.show(&to) == self.env.show(&from) {
+            return format!("expected a {} with the same function in it, found one with another. Each function has a type of its own. Write `.dyn` after each of them, in parentheses if it has no name", show(&to));
+        }
         let mut message = format!("expected {}, found {}", show(&to), show(&from));
         if let Some(difference) = self.namesakes(&to, &from) {
             return message + &difference;
