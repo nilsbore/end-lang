@@ -381,6 +381,15 @@ All others only call theirs, such as `listOf`, `optional` and `replaceAll`. They
 
 **What came out**
 
+- **How fast it is,** in ms, compared with the version before lent functions were on the stack:
+
+  | | Before | `mut (A) -> B` on the stack | And `(A) -> B` |
+  |---|---|---|---|
+  | `borrowed_functions`: parameters without `mut` | 38.9 | 38.9 | 24.2 (-38 %) |
+  | `functions`: `any` and `fold` | 72.6 | 60.0 (-17 %) | 59.8 (-18 %) |
+  | `pools`, `words`, and JSON | | within 5 % | within 2 % |
+
+  Checking `examples/site` and `examples/backup` takes as long as before
 - **The rules are easy to follow.** 37 parameters in 14 files of the library, the examples and the tests needed a `given`. A script that only did what the errors say could write them, apart from the traits of iterators. One was a surprise: in `template.end` of `site`, the type has a name, so nobody sees that it is a function
 - **`given` spreads,** like `'static` in Rust: whoever passes a function on to somebody who keeps it needs `given` too. In `markdown.end`, `link` goes through four functions only to get to an iterator, which is gone at the end of each of them
 - **The same function twice** is fine, as in `both(f, f)` and `both(fn() => f(), fn() => f())`. In the last form, that is a mark of its own, `borrowed lent`. In the proof, a value with that mark is data, or has functions of others in it but no address. So nobody can
