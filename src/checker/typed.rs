@@ -564,6 +564,7 @@ impl Expr {
                 on_type(ty);
                 trait_.args.iter_mut().for_each(|ty| on_type(ty));
             }
+            ExprKind::Call(Callee::Value(_, shape), _) => on_type(shape),
             ExprKind::Closure(closure) => {
                 closure.body.locals.iter_mut().for_each(|local| on_type(&mut local.ty));
                 on_type(&mut closure.result);

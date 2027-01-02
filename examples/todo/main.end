@@ -60,15 +60,15 @@ def bench() -> () =
     let view = each(ui, todos.binding(), fn(todo) => todo.id.toString(), fn(todo) => live(fn() => todo.get().title))
     let screen = Screen.new(ui, view)
     print(f"make {size} rows: {screen.mut.takeWork()}")
-    let change = fn(name: String, f: (mut Vec[Todo]) -> ()) =>
+    let change = fn(name: String, f: dyn (mut Vec[Todo]) -> ()) =>
         let start = Instant.now()
         todos.change(f)
         screen.mut.refresh()
         print(f"{name}: {screen.mut.takeWork()}, {start.elapsed()}")
-    change("change one title", fn(todos) => todos[5000].title = "new")
-    change("change nothing that shows", fn(todos) => todos[5000].done = true)
-    change("add one", fn(todos) => todos.mut.push({id = size, title = "last"}))
-    change("remove one", fn(todos) => todos.mut.remove(0))
-    change("move the last to the front", fn(todos) =>
-        if let Some(todo) = todos.mut.pop(): todos.mut.insert(0, todo))
-    change("turn the list around", fn(todos) => todos.mut.reverse())
+    change("change one title", (fn(todos) => todos[5000].title = "new").dyn)
+    change("change nothing that shows", (fn(todos) => todos[5000].done = true).dyn)
+    change("add one", (fn(todos) => todos.mut.push({id = size, title = "last"})).dyn)
+    change("remove one", (fn(todos) => todos.mut.remove(0)).dyn)
+    change("move the last to the front", (fn(todos) =>
+        if let Some(todo) = todos.mut.pop(): todos.mut.insert(0, todo)).dyn)
+    change("turn the list around", (fn(todos) => todos.mut.reverse()).dyn)

@@ -17,7 +17,7 @@ def move_all(from_: mut Vec[i32], to: mut Vec[i32]) -> i32 =
 def with(v: given Vec[i32], w: given Vec[i32], f: (mut Vec[i32], mut Vec[i32]) -> i32) -> (Vec[i32], Vec[i32], i32) =
     let n = f(v.mut, w.mut)
     (v.give, w.give, n)
-def steps: Vec[(mut i32) -> ()] = [bump, fn(x) => x = x * 10, fn(x) => bump(x.mut)]
+def steps: Vec[dyn (mut i32) -> ()] = [bump, (fn(x) => x = x * 10).dyn, (fn(x) => bump(x.mut)).dyn]
 def run(f: mut (mut String, i32) -> i32) -> i32 =
     let text = "t"
     let n = f(text.mut, 1) + f(text.mut, 2)

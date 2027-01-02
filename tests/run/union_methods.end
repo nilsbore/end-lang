@@ -1,8 +1,8 @@
 # An `A | B` has the traits of both, also those whose methods change the value or take it over
-def type It = Filtered[Range, i32] | Mapped[Range, i32, i32]
+def type It = Filtered[Range, i32, dyn (i32) -> bool] | Mapped[Range, i32, i32, dyn (i32) -> i32]
 def numbers(up: bool) -> It =
-    if up: range(0, 9).filter(fn(x) => x % 2 == 0)
-    else: range(0, 3).map(fn(x) => x * 2)
+    if up: range(0, 9).filter((fn(x) => x % 2 == 0).dyn)
+    else: range(0, 3).map((fn(x) => x * 2).dyn)
 def hidden(up: bool) -> Iterate[i32] = numbers(up)
 def trait Part for T: type = {finish: (given T, i32) -> Vec[i32], name: (t: T) -> ref[t] String, at: (t: mut T) -> mut[t] i32}
 def type X without copy = {v: Vec[i32], s: String}
@@ -56,7 +56,7 @@ def main() -> () =
     one = Small(n = 1)
     one.mut.grow()
     print(one.turn(), one.n)
-    let lines: Reader | Mapped[Range, i32, String] = range(0, 2).map(fn(x) => x.toString())
+    let lines: Reader | Mapped[Range, i32, String, dyn (i32) -> String] = range(0, 2).map((fn(x) => x.toString()).dyn)
     for line in lines.give: print(line)
     let kept: Temp | Small = temp("t")
     kept.mut.grow()

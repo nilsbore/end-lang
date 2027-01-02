@@ -31,7 +31,7 @@ def lazy endless: i32 = forever(1)
 def lazy uses_start: bool = start.elapsed() < seconds(60)
 
 # Functions, with what they have captured
-def adder: (i32) -> i32 = plus(day)
+def adder: dyn (i32) -> i32 = plus(day).dyn
 def plus(n: i32) -> (i32) -> i32 = fn(x) => x + n
 def sum: i32 = plus(1)(2)
 def uses_adder: i32 = adder(1)
@@ -39,8 +39,8 @@ def many: Vec[i64] = collect(range(0, 200000)).map(fn(x) => i64(x))
 def deep: i32 = count(30000)
 def count(n: i32) -> i32 = if n == 0: 0 else: 1 + count(n - 1)
 def wave: f64 = sin(0.0) + cos(0.0)
-def one_more: (i32) -> i32 = fn(x) => x + 1
-def speakers: Vec[(String) -> String] = [loud, fn(s) => s + letter.toString(), named(primes.share, "-")]
+def one_more: dyn (i32) -> i32 = (fn(x) => x + 1).dyn
+def speakers: Vec[dyn (String) -> String] = [loud, (fn(s) => s + letter.toString()).dyn, named(primes.share, "-").dyn]
 def loud(s: String) -> String = s.toUpper()
 def named(list: Vec[i32], between: String) -> (String) -> String = fn(s) => s + between + list.len().toString()
 def not_a_number: f64 = 0.0 / 0.0
@@ -97,7 +97,7 @@ def main() -> () =
     print(counter.get())
     print(speakers.map(fn(f) => f("abc")).items().join(" "))
     let more = speakers.share
-    more.mut.push(fn(s) => s)
+    more.mut.push((fn(s) => s).dyn)
     print(one_more(more.len() - speakers.len()))
     print((not_a_number == not_a_number, not_a_number, flags.len(), config.name()))
     print((adder(1), sum, uses_adder, many.len(), many[199999], deep, wave))

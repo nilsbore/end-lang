@@ -1005,7 +1005,7 @@ impl<'a> Builder<'a> {
                 let param = params.get(*index).map(|param| param.ty.unheld());
                 Some(match param {
                     _ if is_inside(*index).is_some() => is_inside(*index)?,
-                    Some(Ty::Func(..)) if is_unknown => Source::ResultOf((*held)?),
+                    Some(Ty::Func(..) | Ty::Own(_) | Ty::Param(Param { is_function: true, .. })) if is_unknown => Source::ResultOf((*held)?),
                     _ if changing_args.contains(index) => Source::HeldToRead((*held)?),
                     _ => Source::All((*held)?),
                 })
@@ -1079,7 +1079,15 @@ impl<'a> Builder<'a> {
         };
         // A `(A) -> T` can also make it from an `A`.
         let mut sources = mentioned(&func.result);
-        let params: Vec<_> = func.params.iter().map(|param| mentioned(&param.ty)).collect();
+        // What a function takes and gives is in its bound.
+        let with_bound = |ty: &Ty| {
+            let mut found = mentioned(ty);
+            if let Ty::Param(Param { index, is_function: true, .. }) = ty.unheld() {
+                found.extend(func.generics[*index].bound.ty.iter().flat_map(|ty| mentioned(ty)));
+            }
+            found
+        };
+        let params: Vec<_> = func.params.iter().map(|param| with_bound(&param.ty)).collect();
         for _ in 0..func.generics.len() {
             for param in &params {
                 if !param.is_disjoint(&sources) {
@@ -1095,7 +1103,7 @@ impl<'a> Builder<'a> {
             let has_bound = bound.ty.is_some() || !bound.traits.is_empty();
             has_bound && (sources.contains(&index) || types.any(|ty| !mentioned(ty).is_disjoint(&sources)))
         };
-        if func.generics.iter().enumerate().any(is_bound) {
+        if func.generics.iter().enumerate().filter(|(_, param)| !param.is_function()).any(is_bound) {
             return None;
         }
         let gives = |index: &usize| !params[*index].is_disjoint(&sources);

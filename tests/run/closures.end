@@ -1,7 +1,7 @@
 def type Tree without copy = {n: i32, children: Vec[Tree]}
 def type Person = {name: String, age: i32}
-def type Op = (i32) -> i32
-def type Button = {label: String, press: (String) -> String}
+def type Op = dyn (i32) -> i32
+def type Button = {label: String, press: dyn (String) -> String}
 
 def adder(n: i32) -> (i32) -> i32 = fn(x) => x + n
 def compose(f: (B) -> C, g: (A) -> B) -> (A) -> C for A: type, B: type, C: type = fn(x) => f(g(x))
@@ -10,8 +10,8 @@ def always(x: String) -> () -> String = fn() => x
 def leaf(n: i32) -> Tree = {n = n, children = []}
 def owned(t: given Tree) -> i32 = t.n
 def double(x: i32) -> i32 = x * 2
-def shout: (String) -> String = fn(s) => s + "!"
-def tables: Vec[(i32) -> i32] = [double, fn(x) => x + 1, adder(100)]
+def shout: dyn (String) -> String = (fn(s) => s + "!").dyn
+def tables: Vec[dyn (i32) -> i32] = [double, (fn(x) => x + 1).dyn, adder(100).dyn]
 def reader(v: Vec[Tree]) -> (i32) -> i32 = fn(i) => v[i].n
 
 def main() -> () =
@@ -68,9 +68,9 @@ def main() -> () =
     let op = Op(double)
     print(op(4))
     let suffix = "?" + word
-    let button = Button(label = "ok", press = fn(who) => who + suffix)
+    let button = Button(label = "ok", press = (fn(who) => who + suffix).dyn)
     print((button.press)(button.label))
-    let maybe: Option[(i32) -> i32] = Some(adder(1))
+    let maybe: Option[dyn (i32) -> i32] = Some(adder(1).dyn)
     match maybe:
     | Some(f) => print(f(1))
     | None => print("none")
@@ -82,10 +82,10 @@ def main() -> () =
     print(Some(3).map(fn(x) => f64(x) * 1.5))
 
     # A long chain is released without overflowing the stack
-    let chain: (i32) -> i32 = fn(x) => x
+    let chain: dyn (i32) -> i32 = (fn(x) => x).dyn
     for i in range(0, 100000):
         let inner = chain
         let first = i == 0
-        chain = fn(x) => if first: inner(x)
+        chain = (fn(x) => if first: inner(x)).dyn
         else: x
     print(chain(1))

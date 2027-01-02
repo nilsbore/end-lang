@@ -1,1 +1,1 @@
-def type Callback = ((i32) -> i32)
+def type Callback = dyn ((i32) -> i32)

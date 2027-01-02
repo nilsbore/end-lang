@@ -1336,7 +1336,11 @@ impl Env {
             Ty::Hidden(id, args) => {
                 let def = self.func(*id);
                 let Some(bound) = def.hides.as_ref().map(|bound| bound.subst(args)) else { return def.name.clone() };
-                let parts = bound.ty.iter().map(|ty| self.show(ty)).chain(bound.traits.iter().map(|trait_| self.show_trait_of(ty, trait_)));
+                let of_type = |ty: &Ty| match ty {
+                    Ty::Func(params, result) => format!("({}) -> {}", list(params), self.show(result)),
+                    ty => self.show(ty),
+                };
+                let parts = bound.ty.iter().map(of_type).chain(bound.traits.iter().map(|trait_| self.show_trait_of(ty, trait_)));
                 // As for the second `a: Show` of two parameters
                 format!("{} of {}", parts.collect::<Vec<_>>().join(" & "), def.name)
             }

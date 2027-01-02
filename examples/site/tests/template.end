@@ -6,7 +6,7 @@ def filled(text: String) -> Result[String, TemplateError] =
     let all = toMap([("footer", footer.give), ("itself", itself.give)])
     let tags = List([toMap([("name", Text("a"))]), toMap([("name", Text("<b>")), ("title", Text("own"))])])
     let names = toMap([("title", Text("A & B")), ("content", Html("<p>")), ("tags", tags.give), ("none", List([])), ("draft", Flag(false))])
-    parseTemplate("page", text)?.fill(all, fn(name) => names.get(name).shared())
+    parseTemplate("page", text)?.fill(all, (fn(name) => names.get(name).shared()).dyn)
 
 def test "values" =
     let cases = [

@@ -32,4 +32,4 @@ export def startSecureServerRenewing(
     | Err(_) => None
     | Ok(secure) =>
         let secure = secure.give.within(limits.time)
-        Some({read = fn() => secure.read(), write = fn(bytes) => secure.writeBytes(bytes)}), answer.give)
+        Some({read = (fn() => secure.read()).dyn, write = (fn(bytes) => secure.writeBytes(bytes)).dyn}), answer.give)

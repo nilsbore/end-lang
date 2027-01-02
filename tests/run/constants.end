@@ -6,7 +6,7 @@ def double(x: i32) -> i32 =
 def type P = {x: i32, y: f64}
 def lazy origin: P = {x = twice, y = 0.5}
 def greeting: String = "hello " + "world"
-def f: (i32) -> i32 = double
+def f: dyn (i32) -> i32 = double
 def lazy nothing: () = print("nothing")
 
 def main() -> i32 =

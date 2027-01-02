@@ -53,8 +53,8 @@ def main() -> Result[(), Unreachable | HttpError] =
     let port = words.first().map(fn(port) => port.toInt().or(8000)).or(8000)
     let room = Room.new()
     let server = startServer("127.0.0.1", u16(port), routes([
-        ("GET", "/", fn(_) => Response.html(page)),
-        ("GET", "/live", fn(request) => webSocket(request, fn(socket) => talk(room, socket))),
+        ("GET", "/", (fn(_) => Response.html(page)).dyn),
+        ("GET", "/live", (fn(request) => webSocket(request, fn(socket) => talk(room, socket))).dyn),
     ]))?
     print(f"http://{server.address}")
     server.wait()

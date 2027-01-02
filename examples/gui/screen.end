@@ -12,7 +12,7 @@ export def type Look =
     | Group(bool)
 
 # What to call when somebody uses it: a button or a toggle is pressed, and an input gets a new text.
-export def type Use = {press: () -> (), enter: (String) -> ()}
+export def type Use = {press: dyn () -> (), enter: dyn (String) -> ()}
 
 # What happens to a screen, in this order. Each part has a number, which is never used again.
 export def type Change without copy =
@@ -26,10 +26,10 @@ export def type Change without copy =
 # How to find out again what a node shows
 def type Live =
     | Fixed
-    | LiveText(() -> String)
-    | LiveInput(String, () -> String)
-    | LiveCheck(String, () -> bool)
-    | LiveRows(() -> Vec[Row])
+    | LiveText(dyn () -> String)
+    | LiveInput(String, dyn () -> String)
+    | LiveCheck(String, dyn () -> bool)
+    | LiveRows(dyn () -> Vec[Row])
 
 def type Node without copy = {
     look: Look,
@@ -80,7 +80,7 @@ export def Screen.refresh(self: mut Screen) -> Vec[Change] =
 def Screen.mount(self: mut Screen, view: View) -> i32 =
     let id = self.ui.newId()
     let children: Vec[i32] = []
-    let use = Use(press = fn() => (), enter = fn(_) => ())
+    let use = Use(press = (fn() => ()).dyn, enter = (fn(_) => ()).dyn)
     let kept: Option[Cleanup] = None
     let (look, live): (Look, Live) = match view:
         | Text(value) => (Label(""), LiveText(value))
@@ -88,10 +88,10 @@ def Screen.mount(self: mut Screen, view: View) -> i32 =
             use.press = pressed
             (Press(label), Fixed)
         | Field(label, value) =>
-            use.enter = fn(text) => value.change(fn(old) => old = text)
+            use.enter = (fn(text) => value.change((fn(old) => old = text).dyn)).dyn
             (Input(label, ""), LiveInput(label, value.get))
         | Toggle(label, value) =>
-            use.press = fn() => value.change(fn(on) => on = not on)
+            use.press = (fn() => value.change((fn(on) => on = not on).dyn)).dyn
             (Check(label, false), LiveCheck(label, value.get))
         | Stack(is_row, views) =>
             for view in views: children.mut.push(self.mut.mount(view))

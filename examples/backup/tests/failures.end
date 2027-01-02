@@ -55,27 +55,27 @@ def flaky(store: Store, seed: i32, chance: f64) -> Store =
     let lost = Unavailable(message = "the connection was lost")
     {
         name = "flaky",
-        read = fn(name) =>
+        read = (fn(name) =>
             if breaks(): return Err(lost)
             let bytes = store.read(name)?
             if breaks() and not bytes.isEmpty(): bytes[0] = 255 - bytes[0]
             # Or it is something else, which is not damaged at all.
             if breaks() and name.contains("/"): return Ok(gzip("six".bytes()))
-            Ok(bytes.give),
-        write = fn(name, bytes) =>
+            Ok(bytes.give)).dyn,
+        write = (fn(name, bytes) =>
             if breaks(): return Err(lost)
             store.write(name, bytes)?
-            if breaks(): Err(lost) else: Ok(()),
-        create = fn(name, bytes) =>
+            if breaks(): Err(lost) else: Ok(())).dyn,
+        create = (fn(name, bytes) =>
             if breaks(): return Err(lost)
             store.create(name, bytes)?
-            if breaks(): Err(lost) else: Ok(()),
-        remove = fn(name) =>
+            if breaks(): Err(lost) else: Ok(())).dyn,
+        remove = (fn(name) =>
             if breaks(): return Err(lost)
             store.remove(name)?
-            if breaks(): Err(lost) else: Ok(()),
-        list = fn(start) => if breaks(): Err(lost) else: store.list(start),
-        tidy = fn(before) => if breaks(): Err(lost) else: store.tidy(before),
+            if breaks(): Err(lost) else: Ok(())).dyn,
+        list = (fn(start) => if breaks(): Err(lost) else: store.list(start)).dyn,
+        tidy = (fn(before) => if breaks(): Err(lost) else: store.tidy(before)).dyn,
     }
 
 def test "whatever fails, every backup is whole" =
@@ -297,9 +297,9 @@ def test "no file could be stored" =
     writeFile(source / "a", "a").orPanic()
     let store = place.store.share
     # It is gone when somebody wants to read it.
-    store.list = fn(start) =>
+    store.list = (fn(start) =>
         removeFile(source / "a").or(())
-        place.store.list(start)
+        place.store.list(start)).dyn
     makeBackup(place.store, place.source, []).orPanic()
     let Err(NotMade({message})) = makeBackup(store, source, []) else: panic("there is no file")
     assert(message.startsWith("none of the files could be stored"))

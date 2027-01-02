@@ -23,14 +23,14 @@ def kept(name: String, **fields: given T) -> T for T: fields type =
     fields
 
 # Another type parameter, functions without a name, and one that is called for other lengths
-def adders(n: U, *values: T) -> Vec[() -> String] for U: ToString, T: tuple ToString =
-    let all: Vec[() -> String] = []
+def adders(n: U, *values: T) -> Vec[dyn () -> String] for U: ToString, T: tuple ToString =
+    let all: Vec[dyn () -> String] = []
     const for x in values:
         let text = x.toString()
         all.mut.push(fn() => text + n.toString())
     all
-def names(**fields: T) -> Vec[() -> String] for T: fields ToString =
-    let all: Vec[() -> String] = []
+def names(**fields: T) -> Vec[dyn () -> String] for T: fields ToString =
+    let all: Vec[dyn () -> String] = []
     const for field in T.fields:
         let text = field.of(fields).toString()
         all.mut.push(fn() => field.name + text)
@@ -81,5 +81,5 @@ def main() -> () =
     print()
     print("")
     [1, 2].each(print)
-    let show: (i32, String) -> () = print
+    let show: dyn (i32, String) -> () = print
     show(1, "one")

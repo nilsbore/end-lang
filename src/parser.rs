@@ -1978,9 +1978,11 @@ impl Parser {
             return Ok((Some(self.field_name()?), self.value()?));
         }
         let value = self.value()?;
-        let variable = match &value.0 {
+        // `{action.dyn}` too
+        let whole = if let Expr::Dyn(inner) = &value.0 { &**inner } else { &value };
+        let variable = match &whole.0 {
             Expr::Access(inner, AccessOp::Give | AccessOp::Share | AccessOp::Ref) => inner,
-            _ => &value,
+            _ => whole,
         };
         if let Expr::QualifiedIdent(QualifiedType { path, type_args }) = &variable.0 {
             if let ([name], true) = (&path[..], type_args.is_empty()) {
@@ -2860,10 +2862,10 @@ def localHelper() -> i32 = 42
 
     #[test]
     fn fields_without_their_value() {
-        let program = parse_program("def f() -> R = {a, b.give, c.share, d.ref, e = e.f, **g}").unwrap();
+        let program = parse_program("def f() -> R = {a, b.give, c.share, d.ref, e = e.f, h.dyn, i.give.dyn, **g}").unwrap();
         let Def::Func(def) = &program.defs[0] else { panic!("{:?}", program) };
         let shown = format!("{:?}", def.body);
-        for name in ["a", "b", "c", "d", "e"] {
+        for name in ["a", "b", "c", "d", "e", "h", "i"] {
             assert!(shown.contains(&format!("(Some((\"{}\"", name)), "{}", shown);
         }
         for (value, advice) in [("a.b", "Write `b = ...`"), ("a.b.give", "Write `b = ...`"), ("a.mut", "Write `a = ...`"), ("a.b()", "Write `name = ...`")] {

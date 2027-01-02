@@ -13,11 +13,11 @@ def saidWith(bytes: String, size: i32, answer: (Request) -> Response) -> String 
     let (all, position) = (bytes.bytes(), Mutex.new(0))
     let answers: Mutex[Vec[u8]] = Mutex.new([])
     let wire: Wire = {
-        read = fn() => Ok(position.change(fn(at) =>
+        read = (fn() => Ok(position.change(fn(at) =>
             let start = at
             at = min(at + size, all.len())
-            all[start..at].toVec())),
-        write = fn(bytes) => Ok(answers.change(fn(all) => all.mut.extend(bytes))),
+            all[start..at].toVec()))).dyn,
+        write = (fn(bytes) => Ok(answers.change(fn(all) => all.mut.extend(bytes)))).dyn,
     }
     answerWire(wire.give, Address(host = "test", port = 1), 100, answer)
     let lines = fromUtf8Lossy(answers.get()).split("\r\n")
@@ -70,16 +70,16 @@ def test "requests that are wrong" =
 
 def test "routes" =
     let answer = routes([
-        ("GET", "/a/{x}/b", fn(request) => Response.text("1 " + request.part("x"))),
-        ("GET", "/a/{x}/{y}", fn(request) => Response.text("2 " + request.part("x") + request.part("y"))),
-        ("GET", "/files/{all...}", fn(request) => Response.text("3 " + request.part("all"))),
+        ("GET", "/a/{x}/b", (fn(request) => Response.text("1 " + request.part("x"))).dyn),
+        ("GET", "/a/{x}/{y}", (fn(request) => Response.text("2 " + request.part("x") + request.part("y"))).dyn),
+        ("GET", "/files/{all...}", (fn(request) => Response.text("3 " + request.part("all"))).dyn),
     ])
     let asks = fn(path: String) =>
         let answers = Mutex.new("")
         let sent = Mutex.new(false)
         let wire: Wire = {
-            read = fn() => Ok(if sent.change(fn(sent) => replace(sent.mut, true)): [] else: ("GET " + path + " HTTP/1.0\r\n\r\n").bytes()),
-            write = fn(bytes) => Ok(answers.change(fn(all) => all = all + fromUtf8Lossy(bytes))),
+            read = (fn() => Ok(if sent.change(fn(sent) => replace(sent.mut, true)): [] else: ("GET " + path + " HTTP/1.0\r\n\r\n").bytes())).dyn,
+            write = (fn(bytes) => Ok(answers.change(fn(all) => all = all + fromUtf8Lossy(bytes)))).dyn,
         }
         answerWire(wire.give, Address(host = "test", port = 1), 100, answer)
         answers.get().splitOnce("\r\n\r\n").map(fn((_, body)) => body).or("").trim()

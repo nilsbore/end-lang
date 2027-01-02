@@ -9,17 +9,17 @@ def refused(error: {message: String}) -> Refused = {message = error.message}
 
 export def directoryStore(directory: Path) -> Store = {
     name = directory.toString(),
-    read = fn(name) => match readBytes(placeOf(directory, name)?):
+    read = (fn(name) => match readBytes(placeOf(directory, name)?):
         | Ok(bytes) => Ok(bytes.give)
         | Err(NotFound(e)) => Err(NotStored(message = e.message))
-        | Err(e) => Err(refused(e)),
-    write = fn(name, bytes) => write(directory, name, bytes),
-    create = fn(name, bytes) => create(directory, name, bytes),
-    remove = fn(name) => match removeFile(placeOf(directory, name)?):
+        | Err(e) => Err(refused(e))).dyn,
+    write = (fn(name, bytes) => write(directory, name, bytes)).dyn,
+    create = (fn(name, bytes) => create(directory, name, bytes)).dyn,
+    remove = (fn(name) => match removeFile(placeOf(directory, name)?):
         | Err(NotFound) => Ok(())
-        | other => other.mapErr(refused),
-    list = fn(start) => list(directory, start),
-    tidy = fn(before) => tidy(directory, before),
+        | other => other.mapErr(refused)).dyn,
+    list = (fn(start) => list(directory, start)).dyn,
+    tidy = (fn(before) => tidy(directory, before)).dyn,
 }
 
 def placeOf(directory: Path, name: String) -> Result[Path, Refused] =

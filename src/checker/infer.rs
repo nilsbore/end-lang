@@ -708,6 +708,10 @@ impl<'a> Infer<'a> {
                 return types.iter().all(|ty| self.satisfies(ty, bound));
             }
         }
+        // It can be any type with this, and not only a `dyn`.
+        if let (Some(Kind::Any), Ty::Func(..)) = (self.open_kind(ty), self.shallow(bound)) {
+            return true;
+        }
         let before = std::mem::replace(&mut self.in_place, true);
         let result = self.coerce(ty, bound);
         self.in_place = before;
@@ -774,6 +778,8 @@ impl<'a> Infer<'a> {
                 None => false,
             },
             (Ty::Param(a), Ty::Param(b)) if a == b => true,
+            // That only says what it can do. To be any function, it has to go on the heap first.
+            (Ty::Param(_) | Ty::Hidden(..), Ty::Func(..)) if !self.in_place => false,
             (Ty::Param(param), _) => {
                 match self.generics.get(param.index).and_then(|param| param.bound.ty.clone()) {
                     Some(bound) => self.coerce(&bound, &to),
@@ -1479,6 +1485,15 @@ impl<'a> Infer<'a> {
                 return ". Each of these parameters can have another type. For the same one, write `a: T, b: T` with a bound such as `for T: Show`".to_string();
             }
         }
+        // A type can also be a name for any function.
+        if let (Some(needed), false, Some(shape)) = (self.function_shape(&to), matches!(to, Ty::Own(_) | Ty::Hidden(..) | Ty::Param(_)), self.function_shape(&from)) {
+            if !matches!(from, Ty::Func(..)) && self.attempt(|infer| infer.coerce_functions(&shape, &needed)) {
+                return ". Write `.dyn` after the function, in parentheses if it has no name. That puts it on the heap".to_string();
+            }
+        }
+        if let (true, Some(_)) = (matches!(from, Ty::Own(_)), self.function_shape(&to)) {
+            return ". Each function has a type of its own. To have any of several, put each on the heap with `.dyn`".to_string();
+        }
         if let Ty::Hidden(id, _) = &from {
             let name = &self.env.func(*id).name;
             return match &to {
@@ -1486,14 +1501,6 @@ impl<'a> Infer<'a> {
                 Ty::Hidden(..) => ". Each function gives a type of its own. If they are the same, write it as the result of both. Otherwise, put each on the heap with `.dyn`".to_string(),
                 _ => format!(". Nothing else is known about what `{}` gives. If others have to know the type, write it there", name),
             };
-        }
-        if let (Ty::Func(..), Some(shape)) = (&to, self.function_shape(&from)) {
-            if !matches!(from, Ty::Func(..)) && self.attempt(|infer| infer.coerce_functions(&shape, &to)) {
-                return ". Write `.dyn` after the function, in parentheses if it has no name. That puts it on the heap".to_string();
-            }
-        }
-        if let (true, Some(_)) = (matches!(from, Ty::Own(_)), self.function_shape(&to)) {
-            return ". Each function has a type of its own. To have any of several, put each on the heap with `.dyn`".to_string();
         }
         if let Ty::Dyn(trait_) = &to {
             return match &from {

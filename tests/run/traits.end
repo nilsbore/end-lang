@@ -14,7 +14,7 @@ def next(self: mut Every[I]) -> Option[T] =
     result
 close Iterate[T] & Every[I]
 
-def type Mapped for A: type, B: type, I: type without copy = {values: I, f: (A) -> B}
+def type Mapped for A: type, B: type, I: type without copy = {values: I, f: dyn (A) -> B}
 def (Iterate[B] & Mapped[A, B, I]).next(self: mut Mapped[A, B, I]) -> Option[B] for A: type, B: type, I: Iterate[A] =
     match self.values.mut.next():
     | Some(x) => Some((self.f)(x))
@@ -85,7 +85,7 @@ def main() -> () =
     print(total(Every(values = [1, 2, 3, 4].items(), step = 2)))
     print(total(range(0, 5)) + total(Countdown(left_ = 3)))
     each(Countdown(left_ = 2), fn(x) => print(x + 100))
-    print(collect(Mapped(values = range(0, 3), f = fn(x: i32) => "n" + x.toString())))
+    print(collect(Mapped(values = range(0, 3), f = (fn(x: i32) => "n" + x.toString()).dyn)))
     let tree: Tree = {n = 2, left = Some(leaf(1)), right = Some({n = 4, left = Some(leaf(3)), right = None})}
     for t in tree.walk(): print(t.n)
     let walk: Walk = tree.walk()

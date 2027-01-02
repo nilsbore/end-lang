@@ -18,7 +18,7 @@ def main() -> () =
     all.mut.sortBy(label)
     print(all.map(label))
     print(apply(label)())
-    let f: (Order2) -> String = label
+    let f: dyn (Order2) -> String = label
     print(f(all[0]))
     let tagged = [Tagged(item = "a", tags = ["x", "y"], n = 1)]
     print(tagged.map(key).flatten())

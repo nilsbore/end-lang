@@ -11,7 +11,7 @@ from std.server import escapeHtml
 export def type Value without copy = | Text(String) | Html(String) | Flag(bool) | List(Vec[Map[String, Value]])
 
 # What a name stands for. Inside of `each`, those of the item come first.
-export def type Names = (String) -> Option[Value]
+export def type Names = dyn (String) -> Option[Value]
 
 export def type Template without copy = {name: String, parts: Vec[Part]}
 
@@ -105,9 +105,9 @@ def fill(template: Template, parts: Vec[Part], all: Map[String, Template], names
                 fill(template, if is_there: inside else: other, all, names, depth)?
             | Each(name, line, inside) => match find(name, line)?:
                 | List(items) =>
-                    let filled = items.items().map(fn(item) => fill(template, inside, all, fn(name) => match item.get(name):
+                    let filled = items.items().map(fn(item) => fill(template, inside, all, (fn(name) => match item.get(name):
                         | Some(value) => Some(value.share)
-                        | None => names(name), depth))
+                        | None => names(name)).dyn, depth))
                     let filled: Vec[String] = gatherOk(filled.give)?
                     join(filled, "")
                 | _ => return Err(broken(template.name, line, f"`{name}` is not a list")))

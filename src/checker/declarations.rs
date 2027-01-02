@@ -184,7 +184,11 @@ fn implementation(env: &Env, id: ImplId, def: &ImplDef, errors: &mut Vec<Diagnos
             continue;
         };
         if func.generics != def.generics {
-            error(format!("`{}` must have the type parameters of its implementation", name), &func.span, Vec::new());
+            let advice = match func.generics[def.generics.len().min(func.generics.len())..].iter().any(GenericParam::is_function) {
+                true => ". A method of a trait takes any function as a `dyn (A) -> B`, or as a `mut dyn (A) -> B` if that can change something",
+                false => "",
+            };
+            error(format!("`{}` must have the type parameters of its implementation{}", name, advice), &func.span, Vec::new());
             continue;
         }
         // A function that only reads also does where it could change something.

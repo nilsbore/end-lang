@@ -1450,7 +1450,11 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
             is_asked: false,
             is_lazy: def.is_lazy,
             span: def.name.1.clone(),
-            ty: resolver.value(&def.ty),
+            ty: match &def.ty.0 {
+                // The default of a parameter that takes any function. A constant has a type that everybody knows.
+                Type::Func(..) if known.is_some() => resolver.value(&(Type::Dyn(Box::new(def.ty.clone())), def.ty.1.clone())),
+                _ => resolver.value(&def.ty),
+            },
             claims: resolver.finish(),
         };
         if let Some((index, errors)) = known {

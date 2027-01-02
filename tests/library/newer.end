@@ -83,7 +83,7 @@ def saidTo(frames: Vec[Vec[u8]], size: i32) -> String =
     let position = Mutex.new(0)
     let answers: Mutex[Vec[u8]] = Mutex.new([])
     let wire: Wire = {
-        read = fn() -> Result[Vec[u8], ConnectionLost | TimedOut] =>
+        read = (fn() -> Result[Vec[u8], ConnectionLost | TimedOut] =>
             let part = position.change(fn(at) =>
                 let start = at
                 at = min(at + size, all.len())
@@ -91,23 +91,23 @@ def saidTo(frames: Vec[Vec[u8]], size: i32) -> String =
             if not part.isEmpty(): return Ok(part)
             # As if the client waits for the answers
             sleep(milliseconds(10))
-            Err(TimedOut(message = "nothing more")),
-        write = fn(bytes) => Ok(answers.change(fn(all) => all.mut.extend(bytes))),
+            Err(TimedOut(message = "nothing more"))).dyn,
+        write = (fn(bytes) => Ok(answers.change(fn(all) => all.mut.extend(bytes)))).dyn,
     }
     let (asked, others) = channel()
     answerWire(wire.give, Address(host = "test", port = 1), 1000, routes([
-        ("GET", "/", fn(_) =>
+        ("GET", "/", (fn(_) =>
             asked.put(())
-            Response.text("home")),
+            Response.text("home")).dyn),
         # Only if another request is answered in the meantime
-        ("GET", "/together", fn(_) => Response.text(if others.getWithin(seconds(20)).isOk(): "both" else: "alone")),
-        ("POST", "/size", fn(request) => Response.text(request.body.len().toString())),
-        ("GET", "/slow", fn(_) =>
+        ("GET", "/together", (fn(_) => Response.text(if others.getWithin(seconds(20)).isOk(): "both" else: "alone")).dyn),
+        ("POST", "/size", (fn(request) => Response.text(request.body.len().toString())).dyn),
+        ("GET", "/slow", (fn(_) =>
             sleep(milliseconds(30))
-            Response.text("slow")),
-        ("GET", "/cut", fn(_) => Response.stream("text/plain", fn(out) =>
+            Response.text("slow")).dyn),
+        ("GET", "/cut", (fn(_) => Response.stream("text/plain", fn(out) =>
             out.write("half")?
-            Err({message = "this went wrong"}))),
+            Err({message = "this went wrong"}))).dyn),
     ]))
     let found = answers.get()
     let shown: Vec[String] = []

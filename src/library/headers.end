@@ -57,7 +57,7 @@ def bad(what: String) -> BadMessage = {status = 400, message = what}
 def type Lost = ConnectionLost | TimedOut
 
 # Something that bytes go through in both directions, such as a `Connection` or a `TlsConnection`.
-export def type Wire = {read: () -> Result[Vec[u8], Lost], write: (Vec[u8]) -> Result[(), Lost]}
+export def type Wire = {read: dyn () -> Result[Vec[u8], Lost], write: dyn (Vec[u8]) -> Result[(), Lost]}
 
 # Reads messages from a wire. What came with the end of one belongs to the next one.
 export def type Source without copy = {private wire: Wire, private bytes: Vec[u8], private at: i32}
