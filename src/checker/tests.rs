@@ -144,6 +144,55 @@ def V.divide(self: V, by: i32) -> V = self
     rejects_with_common("def double(x: T) -> T for T: Show = x + x", "needs the trait `Add`, which `T` does not implement. Write `for T: Show & Add`");
 }
 
+#[test]
+fn a_minus_in_front_uses_a_trait() {
+    accepts("def type V = {x: i32}\ndef (Negate & V).negate(self: V) -> V = {x = -self.x}\ndef f(a: V) -> V = - -a\ndef g(x: T) -> T for T: Negate = -x\ndef h(a: V) -> i32 = g(a).x + g(1)");
+    rejects("def type V = {x: i32}\ndef f(a: V) -> V = -a", "Other types need the trait `Negate`. Write `def (Negate & V).negate(self: V) -> V = ...`");
+    rejects("def f(a: T) -> T for T: Add = -a", "Write `for T: Add & Negate`");
+    rejects("def f(a: T) -> T for T: Negate = -a\ndef g(a: u8) -> u8 = f(a)", "`u8` does not implement `Negate`");
+    // A method with that name is not enough.
+    rejects("def type V = {x: i32}\ndef V.negate(self: V) -> V = self\ndef f(a: V) -> V = -a", "`-` needs a number, found `V`");
+}
+
+#[test]
+fn an_index_uses_a_trait() {
+    let rows = "
+def type Rows without copy = {all: Vec[Vec[i32]]}
+def (Index[String, Vec[i32]] & Rows).elementAt(self: Rows, key: String) -> ref[self] Vec[i32] = self.all[key.len()]
+def (IndexMut[String, Vec[i32]] & Rows).changeElementAt(self: mut Rows, key: String) -> mut[self] Vec[i32] = self.all[key.len()].mut
+def type Fixed without copy = {all: Vec[i32]}
+def (Index[i32, i32] & Fixed).elementAt(self: Fixed, key: i32) -> i32 = self.all[key]
+";
+    let with = |body: &str| format!("{}{}", rows, body);
+    accepts(&with("def f(r: mut Rows) -> () =\n    r[\"a\"][0] += r[\"b\"][1]\n    r[\"a\"].mut.push(r[\"a\"].len())\n    r[\"\"] = r[\"a\"].share"));
+    accepts(&with("def f(r: Rows) -> ref[r] Vec[i32] = r[\"a\"]"));
+    accepts("def f(c: mut C, key: K) -> () for C: IndexMut[K, i32], K: type = c[key] += c[key]\ndef g(v: mut Vec[i32]) -> () = f(v.mut, 0)");
+    rejects(&with("def f(r: Rows) -> Vec[i32] = r[1]"), "expected `String`, found an integer");
+    rejects(&with("def f(r: Rows) -> () = r[\"a\"][0] = 1"), "`r` can only be read here");
+    rejects(&with("def f(r: Rows) -> Vec[i32] = r[\"a\"]"), "this is only borrowed");
+    for change in ["f[0] = 1", "f[0] += 1", "change(f[0].mut)"] {
+        rejects(&with(&format!("def change(n: mut i32) -> () = n = 1\ndef g(f: mut Fixed) -> () = {}", change)), "the elements of `Fixed` can only be read with `[...]`. To change them, `Fixed` needs the trait `IndexMut`");
+    }
+    // What is borrowed cannot change, as with a list.
+    rejects(&with("def f(r: mut Rows) -> i32 =\n    let row = r[\"a\"]\n    r[\"b\"] = []\n    row.len()"), "cannot be changed while it is borrowed");
+    rejects(&with("def f(r: mut Rows) -> () =\n    let row = r[\"a\"].mut\n    r[\"b\"] = []\n    row.mut.push(1)"), "cannot be changed while it is borrowed");
+    rejects(&with("def keep(*values: T) -> T for T: tuple type = values.share\ndef f(r: mut Rows) -> () =\n    let kept = keep(r[\"a\"])\n    r[\"b\"] = []\n    print(kept)"), "cannot be changed while it is borrowed");
+    // What a loop goes through is only there for an index if the type says so.
+    let bag = "
+def type Bag without copy = {all: Vec[String]}
+open Collection[String, i32] & Bag
+def nextPlace(self: Bag, place: given Option[i32]) -> Option[i32] = self.all.nextPlace(place.give)
+def itemAt(self: Bag, place: i32) -> ref[self] String = self.all[place]
+close Collection[String, i32] & Bag
+";
+    rejects(&format!("{}def f(b: Bag) -> String = b[0]", bag), "Write `def Index[i32, String] & Bag` to use the places of a loop");
+    accepts(&format!("{}def Index[i32, String] & Bag\ndef f(b: Bag) -> String = b[0]", bag));
+    rejects(&format!("{}def Index[i32, String] & Bag\ndef IndexMut[i32, String] & Bag", bag), "CollectionMut");
+    rejects("def type P = {x: i32}\ndef f(p: P) -> i32 = p[0]", "as in `def (Index[i32, T] & P).elementAt(self: P, key: i32) -> ref[self] T = ...`");
+    // `map[key] = value` adds a key, which the trait does not say.
+    rejects("def f(c: mut IndexMut[String, i32]) -> () = c[\"a\"] = 1\ndef g(m: mut Map[String, i32]) -> () = f(m.mut)", "does not implement `IndexMut[String, i32]`");
+}
+
 // Structure and names
 
 #[test]

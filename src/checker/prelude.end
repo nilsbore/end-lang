@@ -92,6 +92,11 @@ export def trait Remainder for T: type, Other: type = T, Rest: type = T = {
     remainder: (T, Other) -> Rest,
 }
 
+# `-a`
+export def trait Negate for T: type, Result: type = T = {
+    negate: (T) -> Result,
+}
+
 # So generic code can use them too. Where the type is known, an operator is a single instruction.
 def (Add & i8).add(self: i8, other: i8) -> i8 = self + other
 def (Add & i16).add(self: i16, other: i16) -> i16 = self + other
@@ -143,6 +148,12 @@ def (Remainder & u32).remainder(self: u32, other: u32) -> u32 = self % other
 def (Remainder & u64).remainder(self: u64, other: u64) -> u64 = self % other
 def (Remainder & f32).remainder(self: f32, other: f32) -> f32 = self % other
 def (Remainder & f64).remainder(self: f64, other: f64) -> f64 = self % other
+def (Negate & i8).negate(self: i8) -> i8 = -self
+def (Negate & i16).negate(self: i16) -> i16 = -self
+def (Negate & i32).negate(self: i32) -> i32 = -self
+def (Negate & i64).negate(self: i64) -> i64 = -self
+def (Negate & f32).negate(self: f32) -> f32 = -self
+def (Negate & f64).negate(self: f64) -> f64 = -self
 def (Add & String).add(self: String, other: String) -> String = self + other
 
 # `a += b` needs this, and changes `a` where it is. A type that only has `Add` can take what this offers, which is `self = self + other`, with `def AddInPlace & Vec2`.
@@ -547,6 +558,19 @@ export def trait Collection for C: type, Item: type, Place: type = {
 export def trait CollectionMut for C: Collection[Item, Place], Item: type, Place: type = {
     changeAt: (collection: mut C, place: Place) -> mut[collection] Item,
 }
+
+# `c[key]` needs this, and loops do not. A key can be of any type, and a type can have several kinds of them. If there is nothing for a key, this stops the program.
+# A collection can take what this offers, which finds an element by its place in a loop: `def Index[i32, String] & Names`.
+export def trait Index for C: type, Key: type, Item: type = {
+    elementAt: (collection: C, key: Key) -> ref[collection] Item,
+}
+def Index[Place, Item].elementAt(self: C, key: Place) -> ref[self] Item for C: Collection[Item, Place], Place: type, Item: type = self.itemAt(key)
+
+# `c[key] = x`, `c[key] += x`, `c[key].name = x` and `c[key].mut` need this.
+export def trait IndexMut for C: Index[Key, Item], Key: type, Item: type = {
+    changeElementAt: (collection: mut C, key: Key) -> mut[collection] Item,
+}
+def IndexMut[Place, Item].changeElementAt(self: mut C, key: Place) -> mut[self] Item for C: CollectionMut[Item, Place], Place: type, Item: type = self.mut.changeAt(key)
 
 # Implement this too for `for item in collection.give`, where each item belongs to the loop. Nothing is left to go through then, so
 # this gives an iterator that has the items. A type around a `Vec` can use `self.things.give.taken()`.
@@ -996,6 +1020,8 @@ def itemAt(self: Vec[T], place: i32) -> ref[self] T = self[place]
 close Collection[T, i32] & Vec[T]
 
 def (CollectionMut[T, i32] & Vec[T]).changeAt(self: mut Vec[T], place: i32) -> mut[self] T for T: type = self[place].mut
+def Index[i32, T] & Vec[T] for T: type
+def IndexMut[i32, T] & Vec[T] for T: type
 
 open CollectionFrom[T] & Vec[T] for T: type
 def empty() -> Vec[T] = []
@@ -1209,6 +1235,7 @@ def nextPlace(self: Slice[T], place: given Option[i32]) -> Option[i32] =
     else: None
 def itemAt(self: Slice[T], place: i32) -> ref[self] T = self[place]
 close Collection[T, i32] & Slice[T]
+def Index[i32, T] & Slice[T] for T: type
 
 # The element at this position, or `None` if there is none. `list[index]` stops the program then.
 export def Slice[T].get(self: Slice[T], index: i32) -> Option[ref T] for T: type =
@@ -1424,6 +1451,8 @@ def itemAt(self: Array[T, N], place: i32) -> ref[self] T = self[place]
 close Collection[T, i32] & Array[T, N]
 
 def (CollectionMut[T, i32] & Array[T, N]).changeAt(self: mut Array[T, N], place: i32) -> mut[self] T for T: type, N: size = self[place].mut
+def Index[i32, T] & Array[T, N] for T: type, N: size
+def IndexMut[i32, T] & Array[T, N] for T: type, N: size
 
 def (CollectionGive[Taken[T]] & Array[T, N]).taken(self: given Array[T, N]) -> Taken[T] for T: type, N: size = self.toVec().taken()
 
@@ -1583,6 +1612,9 @@ open Collection[(ref K, ref V), i32] & Map[K, V] for K: type, V: type
 def nextPlace(self: Map[K, V], place: given Option[i32]) -> Option[i32] = self.allKeys.nextPlace(place.give)
 def itemAt(self: Map[K, V], place: i32) -> (ref[self] K, ref[self] V) = (self.allKeys[place].ref, self.kept.allValues[place].ref)
 close Collection[(ref K, ref V), i32] & Map[K, V]
+
+# There is no `IndexMut`, since `map[key] = value` also adds a key, which a function that only knows the trait could not do.
+def (Index[K, V] & Map[K, V]).elementAt(self: Map[K, V], key: K) -> ref[self] V for K: Hash, V: type = self[key]
 
 # A later pair replaces one with the same key.
 open CollectionFrom[(K, V)] & Map[K, V] for K: Hash, V: type

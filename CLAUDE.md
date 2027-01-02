@@ -409,6 +409,17 @@ def sum(all: Vec[T], zero: T) -> T for T: Add = ...
 
 - The traits are `Add`, `Subtract`, `Multiply`, `Divide` and `Remainder`, and `Equal` and `Order` for comparisons. Only these count: a method that is called `add` does not give a type a `+`
 - Numbers have all of them, and a `String` has `Add`. Two numbers still need the same type
+- `-a` needs `Negate`, as in `def (Negate & Vec2).negate(self: Vec2) -> Vec2 = ...`. Numbers without a sign do not have it
+
+```python
+def (Index[(i32, i32), T] & Grid[T]).elementAt(self: Grid[T], key: (i32, i32)) -> ref[self] T for T: type = ...               # grid[(y, x)]
+def (IndexMut[(i32, i32), T] & Grid[T]).changeElementAt(self: mut Grid[T], key: (i32, i32)) -> mut[self] T for T: type = ...   # grid[(y, x)] = 1
+def Index[i32, String] & Names                                                                     # takes the places of its `Collection`
+```
+
+- `a[key]` needs `Index`, and everything that changes an element needs `IndexMut`: `=`, `+=`, `a[key].name = x` and `a[key].mut`. A key can be of any type, and a type can have several kinds of them. `elementAt` can also give a value of its own, as in `-> i32`
+- It has nothing to do with loops, since a `Map` has other places for these than keys. A type with a `Collection` can take both from it, if it says so
+- `Vec`, `Slice`, `Array` and `Map` have `Index`, for generic code such as `def f(c: Index[i32, String])`, and `Vec` and `Array` have `IndexMut`. A `Map` does not, since `map[key] = value` adds a key
 
 ```python
 count += 1
@@ -1372,6 +1383,8 @@ Rules that are easy to miss:
   so `a == not b` needs parentheses. After a dot, they are names, as in `option.or(0)` (`member_name`)
 - `a + b` on types that are not built in calls the method of the trait `Add` of the prelude (`operator_call`), and no other method with that name. Built-in types never get there, but have the traits for generic code, where `operator` in `build.rs`
   makes the instruction of a call once the type is known. `n += 1` is an `Assign` with a `Binary` for numbers (`change_number`), and a call of `addInPlace` for everything else. A literal on the left becomes the type that has the operator, as in `2 * v`
+- `a[key]` of a type of the program is a call of `elementAt` of the trait `Index` (`index_call` in `body.rs`). Where something changes, `place` goes through the text of a place, and makes a call of `changeElementAt` instead, which is what every call with a `mut` is. So
+  nothing after `body.rs` knows about it. A new way to change something has to use `place` if `has_index`, and not `expr`
 - The parser cannot tell `v[i]` from type arguments. A `QualifiedIdent` with one is an index if it names a variable
 - All elements of a `Vec` count as the same place for borrows, because an index is only known when the program runs
 - `dyn (A) -> B` is a `Ty::Func`. A function without a name has a `Ty::Own`, with the definition around it and a number. Everywhere else, `(A) -> B` is only a bound: `any_type_with` makes a type parameter from it, and `Param::is_function` says that it can be copied, which a `T` cannot.

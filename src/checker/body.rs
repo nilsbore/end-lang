@@ -1499,7 +1499,7 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
                 if *op == ast::AccessOp::Mut && is_in_part(object) {
-                    let place = self.place_in_part(object);
+                    let place = self.place(object);
                     return self.changed_place(place, &span);
                 }
                 if let ast::Expr::Index(list, index) = &object.0 {
@@ -1515,7 +1515,10 @@ impl<'a> BodyChecker<'a> {
                         return self.slice(list, start.as_deref(), end.as_deref(), &span);
                     }
                 }
-                let inner = self.expr(object, hint);
+                let inner = match *op == ast::AccessOp::Mut && has_index(object) {
+                    true => self.place(object),
+                    false => self.expr(object, hint),
+                };
                 let expects_function = *op == ast::AccessOp::Mut && hint.map_or(false, Ty::is_changing);
                 if inner.ty.is_changing() || expects_function {
                     let op = match op {
@@ -2075,35 +2078,45 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
-    /// A place such as `list[a..b][i].name`, that something is assigned to, or that is passed as a `mut`. For `list[a..b]` itself, it is a call that is only
-    /// possible as an argument: `lower.rs` moves the list into a slice, and back afterwards.
-    fn place_in_part(&mut self, place: &Spanned<ast::Expr>) -> Expr {
+    /// A place such as `grid[i].name`, that something is assigned to, or that is passed as a `mut`. So an index calls a method that gives a `mut`, if it is not
+    /// that of a list. For `list[a..b]` itself, it is a call that is only possible as an argument: `lower.rs` moves the list into a slice, and back afterwards.
+    fn place(&mut self, place: &Spanned<ast::Expr>) -> Expr {
         let span = &place.1;
+        if let Some(value) = self.checked.remove(&(place as *const _)) {
+            return value;
+        }
         match &place.0 {
-            ast::Expr::Member(object, name) if is_in_part(object) => {
+            // In `grid[i]`, the parser took the `i` for a type argument.
+            ast::Expr::QualifiedIdent(name) if has_index(place) => {
+                let (text, at) = &name.path[0];
+                let (Some(id), Some(index)) = (self.local(text, span), type_as_expr(&name.type_args[0])) else { return self.expr(place, None) };
+                let ty = self.frame.locals[id].ty.clone();
+                self.index_with(Expr { kind: ExprKind::Local(id), ty, span: at.clone() }, &index, span, true)
+            }
+            ast::Expr::Member(object, name) if has_index(object) => {
                 let stand_in = (ast::Expr::Tuple(Vec::new()), object.1.clone());
-                let object = self.place_in_part(object);
+                let object = self.place(object);
                 self.checked.insert(&stand_in, object);
                 self.field(&stand_in, name, span)
             }
-            ast::Expr::Index(list, index) => {
+            ast::Expr::Index(list, index) if self.type_receiver(list).is_none() => {
                 if let ast::Expr::Range(start, end) = &index.0 {
-                    let list = self.place_in_part(list);
+                    let list = self.place(list);
                     let list = self.changed_place(list, span);
                     return self.mut_slice(list, "mut", start.as_deref(), end.as_deref(), Vec::new(), span);
                 }
                 let ast::Expr::Index(inner, range) = &list.0 else {
-                    let list = self.place_in_part(list);
-                    return self.index(list, index, span);
+                    let list = self.place(list);
+                    return self.index_with(list, index, span, true);
                 };
                 let ast::Expr::Range(start, end) = &range.0 else {
-                    let list = self.place_in_part(list);
-                    return self.index(list, index, span);
+                    let list = self.place(list);
+                    return self.index_with(list, index, span, true);
                 };
                 if matches!(&inner.0, ast::Expr::Index(_, index) if matches!(index.0, ast::Expr::Range(..))) {
                     return self.failed("only one part can come before an element that changes. Write a single `a..b`", &inner.1);
                 }
-                let list = self.place_in_part(inner);
+                let list = self.place(inner);
                 let list = self.changed_place(list, &inner.1);
                 self.mut_slice(list, "element", start.as_deref(), end.as_deref(), vec![(None, (**index).clone())], span)
             }
@@ -2163,13 +2176,23 @@ impl<'a> BodyChecker<'a> {
 
     /// `v[i]`
     fn index(&mut self, object: Expr, index: &Spanned<ast::Expr>, span: &Span) -> Expr {
+        self.index_with(object, index, span, false)
+    }
+
+    /// `v[i]`, which `is_changed` if it is a place that gets another value, or is passed as a `mut`.
+    fn index_with(&mut self, object: Expr, index: &Spanned<ast::Expr>, span: &Span, is_changed: bool) -> Expr {
         if let Some(element) = self.infer.as_slice(&object.ty) {
             return self.slice_index(object, index, element, span);
         }
         if let Some((ty, args)) = self.prelude_type(&object.ty, "Map") {
             return self.map_index(object, ty, args, index, span);
         }
-        let index = self.expr(index, None);
+        let is_known = !object.ty.has_error() && self.infer.open_kind(&object.ty).is_none();
+        if is_known && self.infer.element(&object.ty).is_none() && self.implements_index(&object.ty) {
+            return self.index_call(object, index.clone(), span, is_changed);
+        }
+        let key = index;
+        let index = self.expr(key, None);
         if object.ty.has_error() || index.ty.has_error() {
             return error_expr(span);
         }
@@ -2177,6 +2200,8 @@ impl<'a> BodyChecker<'a> {
             let mut message = format!("this is {}, which has no elements to index", self.described(&object.ty));
             if self.operand_type(&object.ty) == Some(Ty::Prim(Prim::String)) {
                 message += ". Use `.chars()` for its characters, or `text[start..end]` with positions in bytes";
+            } else {
+                message += &self.how_to_index(&object.ty, &index.ty);
             }
             return self.failed(message, &object.span);
         };
@@ -2184,6 +2209,11 @@ impl<'a> BodyChecker<'a> {
             self.infer.open_kind(ty) == Some(Kind::Int) || matches!(ty, Ty::Prim(Prim::Int(..)))
         });
         let Some(integer) = integer else {
+            // A type that is based on a list can have others, such as a pair.
+            let trait_ = self.env.prelude_trait("Index").expect("the prelude has it");
+            if self.has_trait_for(&object.ty, trait_, &index.ty) {
+                return self.index_call(object, key.clone(), span, is_changed);
+            }
             let message = format!("an index must be an integer, not `{}`", self.show(&index.ty));
             return self.failed(message, &index.span);
         };
@@ -2197,6 +2227,49 @@ impl<'a> BodyChecker<'a> {
         }
         let index = Box::new(self.fit(index, &integer));
         Expr { kind: ExprKind::Index(Box::new(object), index), ty, span: span.clone() }
+    }
+
+    fn implements_index(&mut self, ty: &Ty) -> bool {
+        ["Index", "IndexMut"].iter().any(|name| {
+            let trait_ = self.env.prelude_trait(name).expect("the prelude has it");
+            self.has_trait(ty, trait_, "")
+        })
+    }
+
+    /// `grid[key]` is `grid.elementAt(key)` of the trait `Index`, or `grid.mut.changeElementAt(key)` of `IndexMut`.
+    fn index_call(&mut self, object: Expr, key: Spanned<ast::Expr>, span: &Span, is_changed: bool) -> Expr {
+        let (name, method) = if is_changed { ("IndexMut", "changeElementAt") } else { ("Index", "elementAt") };
+        let trait_ = self.env.prelude_trait(name).expect("the prelude has it");
+        let args = [(None, key)];
+        if !self.has_trait(&object.ty, trait_, method) {
+            self.infer_args(&args);
+            let ty = self.show(&object.ty);
+            return self.failed(format!("the elements of `{0}` can only be read with `[...]`. To change them, `{0}` needs the trait `IndexMut`", ty), span);
+        }
+        let object = match is_changed {
+            true => {
+                let place = object.span.clone();
+                self.changed_place(object, &place)
+            }
+            false => object,
+        };
+        self.operator_call(object, trait_, method, &args, span)
+    }
+
+    /// Advice for a type without the trait `Index`
+    fn how_to_index(&mut self, ty: &Ty, key: &Ty) -> String {
+        self.infer.default_literals(key);
+        let (ty, key) = (self.infer.resolve(ty).unheld().clone(), self.infer.resolve(key).unheld().clone());
+        let (Ty::Named(id, args), true) = (&ty, self.infer.open_kind(&key).is_none()) else { return String::new() };
+        if id.module == PRELUDE || !args.is_empty() {
+            return String::new();
+        }
+        let shown = self.show(&ty);
+        if let Some((trait_, _)) = self.implements("Collection", &ty) {
+            let (item, place) = (self.show(&trait_.args[0]), self.show(&trait_.args[1]));
+            return format!(". Write `def Index[{}, {}] & {}` to use the places of a loop", place, item, shown);
+        }
+        format!(". It needs the trait `Index`, as in `def (Index[{0}, T] & {1}).elementAt(self: {1}, key: {0}) -> ref[self] T = ...`, where `T` is the type of an element", self.show(&key), shown)
     }
 
     /// The type arguments of a type of the prelude, also if the type is based on it.
@@ -2217,6 +2290,14 @@ impl<'a> BodyChecker<'a> {
     ) -> Expr {
         // The map is needed twice, so a new one has to be in a variable first.
         if permissions::Path::of(&object).is_none() {
+            // A part of what a call lends, which can be changed through the variable too
+            let object = match object.whole().is_some() && self.gives_mut(object.start()) {
+                true => {
+                    let place = object.span.clone();
+                    self.changed_place(object, &place)
+                }
+                false => object,
+            };
             let id = self.declare(String::new(), object.ty.clone());
             self.frame.locals[id].name = "this map".to_string();
             let local = Expr { kind: ExprKind::Local(id), ty: object.ty.clone(), span: object.span.clone() };
@@ -2236,10 +2317,13 @@ impl<'a> BodyChecker<'a> {
     fn map_assign(&mut self, assign: &ast::Assign, span: &Span) -> Option<Expr> {
         let (object, key) = match &assign.target.0 {
             ast::Expr::Index(object, key) => {
-                let ty = self.type_of(object);
-                // If it is something else, what was found out about it is used again.
-                self.prelude_type(&ty, "Map")?;
-                (self.expr(object, None), (**key).clone())
+                let found = if has_index(object) { self.place(object) } else { self.expr(object, None) };
+                if self.prelude_type(&found.ty, "Map").is_none() {
+                    // If it is something else, what was found out about it is used again.
+                    self.checked.insert(&**object, found);
+                    return None;
+                }
+                (found, (**key).clone())
             }
             // The parser cannot tell this from type arguments.
             ast::Expr::QualifiedIdent(name) => {
@@ -3710,7 +3794,20 @@ impl<'a> BodyChecker<'a> {
             ty => ty,
         };
         let Some(ty) = ty else {
-            let message = format!("`-` needs a number, found `{}`", self.show(&inner.ty));
+            let trait_ = self.env.prelude_trait("Negate").expect("the prelude has it");
+            let is_known = self.infer.open_kind(&inner.ty).is_none();
+            if is_known && self.has_trait(&inner.ty, trait_, "negate") {
+                return self.operator_call(inner, trait_, "negate", &[], span);
+            }
+            let mut message = format!("`-` needs a number, found `{}`", self.show(&inner.ty));
+            if is_known {
+                let ty = self.infer.resolve(&inner.ty).unheld().clone();
+                let trait_ = TraitRef { id: trait_, args: vec![ty.clone()] };
+                let advice = self.infer.how_to_implement(&ty, &trait_);
+                if !advice.is_empty() {
+                    message += &format!(". Other types need the trait `Negate`{}", advice);
+                }
+            }
             return self.failed(message, span);
         };
         let inner = Box::new(self.fit(inner, &ty));
@@ -4525,7 +4622,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 None => self.failed("an index must be an integer, not a type", &index.1),
             },
-            _ => self.failed("there can only be one index", &span),
+            _ => self.failed("there can only be one index. For a pair, write `[(a, b)]`", &span),
         }
     }
 
@@ -5101,7 +5198,10 @@ impl<'a> BodyChecker<'a> {
         if let ExprKind::Access(ast::AccessOp::Mut, _) = &value.kind {
             return self.failed("a function with any number of arguments can only read them, so leave out the `.mut`", &value.span);
         }
-        if is_given || permissions::Path::of(permissions::unconverted(&value)).is_none() || matches!(value.kind, ExprKind::Access(..)) || value.ty.has_error() {
+        // Also a part of what a call only lends, as in `people[name].tags`.
+        let plain = permissions::unconverted(&value);
+        let is_place = permissions::Path::of(plain).is_some() || plain.whole().is_some() && matches!(self.infer.shallow(&plain.start().ty), Ty::Held(Hold::Ref, _));
+        if is_given || !is_place || matches!(value.kind, ExprKind::Access(..)) || value.ty.has_error() {
             return value;
         }
         let ty = self.infer.shallow(&value.ty);
@@ -6334,9 +6434,11 @@ impl<'a> BodyChecker<'a> {
             return self.assign_with(assign, op, span);
         }
         let target = if is_in_part(&assign.target) {
-            self.place_in_part(&assign.target)
+            self.place(&assign.target)
         } else if let Some(value) = self.map_assign(assign, span) {
             return value;
+        } else if has_index(&assign.target) {
+            self.place(&assign.target)
         } else {
             self.expr(&assign.target, None)
         };
@@ -6365,8 +6467,8 @@ impl<'a> BodyChecker<'a> {
 
     /// `target += value`. For numbers that is an instruction, and for everything else a method that changes the target.
     fn assign_with(&mut self, assign: &ast::Assign, op: BinaryOp, span: &Span) -> Expr {
-        let mut target = match is_in_part(&assign.target) {
-            true => self.place_in_part(&assign.target),
+        let mut target = match has_index(&assign.target) {
+            true => self.place(&assign.target),
             false => self.expr(&assign.target, None),
         };
         if target.ty.has_error() {
@@ -6489,7 +6591,12 @@ let method = &self.env.trait_(trait_).members[0].name;
         // What is computed comes before the place, as it could change what is there.
         let right = match permissions::unconverted(&right).kind {
             ExprKind::Literal(_) | ExprKind::Const(_) => right,
-            _ => Box::new(self.kept(*right, &mut items)),
+            _ => {
+                let mut first = Vec::new();
+                let right = Box::new(self.kept(*right, &mut first));
+                items.splice(0..0, first);
+                right
+            }
         };
         let (target, left) = match permissions::Path::of(&target) {
             Some(_) => {
@@ -6621,7 +6728,7 @@ let method = &self.env.trait_(trait_).members[0].name;
                     if matches!(&list.0, ast::Expr::Index(_, index) if matches!(index.0, ast::Expr::Range(..))) {
                         return self.failed("only one part can come before a loop that changes its elements. Write a single `a..b`", &list.1);
                     }
-                    let list = self.place_in_part(list);
+                    let list = self.place(list);
                     let list = self.changed_place(list, &part.1);
                     return self.at_runtime(|checker| checker.for_mut_slice(for_, list, Some((start.as_deref(), end.as_deref())), span));
                 }
@@ -8763,6 +8870,16 @@ fn is_in_part(place: &Spanned<ast::Expr>) -> bool {
     match &place.0 {
         ast::Expr::Index(object, index) => matches!(index.0, ast::Expr::Range(..)) || is_in_part(object),
         ast::Expr::Member(object, _) => is_in_part(object),
+        _ => false,
+    }
+}
+
+/// Whether there is an index in this place, as in `grid[i].name`.
+fn has_index(place: &Spanned<ast::Expr>) -> bool {
+    match &place.0 {
+        ast::Expr::Index(..) => true,
+        ast::Expr::Member(object, _) => has_index(object),
+        ast::Expr::QualifiedIdent(name) => name.path.len() == 1 && name.type_args.len() == 1,
         _ => false,
     }
 }

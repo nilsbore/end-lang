@@ -1624,6 +1624,26 @@ About the defaults:
 - The name of a type in a default means what it does in the module with the definition, also if that is private there
 - Errors leave out what is the default: "`V` does not implement `Add`", and not `Add[V, V]`
 
+#### An index and a minus as traits
+
+Decided on 2027-01-02, with the user.
+
+```python
+def trait Negate for T: type, Result: type = T = {negate: (T) -> Result}
+def trait Index for C: type, Key: type, Item: type = {elementAt: (collection: C, key: Key) -> ref[collection] Item}
+def trait IndexMut for C: Index[Key, Item], Key: type, Item: type = {changeElementAt: (collection: mut C, key: Key) -> mut[collection] Item}
+```
+
+- **`Index` is a trait of its own,** and not a part of `Collection`. The place of a loop and a key are not always the same: those of a `Map` are positions, and something that is computed has no end to loop to. But if they are, `def Index[i32, String] & Names` takes `itemAt`.
+  A type has to ask for it, as for everything that a trait offers
+- **Reading and changing are two traits,** like `Collection` and `CollectionMut`. What is an element of a place that changes calls `changeElementAt`, also in the middle, as in `grid[a].rows[b][0] += 1`
+- **A `Map` has no `IndexMut`.** `map[key] = value` adds a key, and a function with `c: mut IndexMut[K, V]` would stop the program instead. A third trait for adding could be made if something needs it
+- Lists and maps keep their own way, which is faster, and knows that different fields of `list[i]` do not conflict. Two elements of a type of the program are the whole value to the borrow checker, so `swap(g[a].mut, g[b].mut)` is an error, as it is for a list
+- `Negate` has no offer. `self * -1` would need to know what `-1` is for the type
+- The names `elementAt` and `changeElementAt` are long, as nobody has to write them except in an implementation, and `Map` has an `at` already
+- [x] Both, for the types of the library too
+- [ ] `grid[a..b]` for types of the program. A method can give a `Slice`
+
 #### Parts of lists
 
 Decided on 2027-01-01, with the user. Until then, `list.slice(a, b)` copied, and 40 % of all calls had to write `x.slice(a, x.len())`.

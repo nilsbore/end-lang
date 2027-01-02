@@ -1,0 +1,156 @@
+# `a[key]` for types of the program, and `-a`
+
+def type Grid for T: type without copy = {cells: Vec[T], width: i32}
+def Grid[T].at(self: Grid[T], key: (i32, i32)) -> i32 for T: type =
+    let (y, x) = key
+    if x < 0 or x >= self.width: panic(f"there is no column {x}")
+    y * self.width + x
+def (Index[(i32, i32), T] & Grid[T]).elementAt(self: Grid[T], key: (i32, i32)) -> ref[self] T for T: type = self.cells[self.at(key)]
+def (IndexMut[(i32, i32), T] & Grid[T]).changeElementAt(self: mut Grid[T], key: (i32, i32)) -> mut[self] T for T: type =
+    let at = self.at(key)
+    self.cells[at].mut
+# A second kind of key: a whole row
+def (Index[i32, Slice[T]] & Grid[T]).elementAt(self: Grid[T], key: i32) -> ref[self] Slice[T] for T: type = self.cells[key * self.width..(key + 1) * self.width]
+
+# What a loop has already
+def type Names without copy = {all: Vec[String]}
+open Collection[String, i32] & Names
+def nextPlace(self: Names, place: given Option[i32]) -> Option[i32] = self.all.nextPlace(place.give)
+def itemAt(self: Names, place: i32) -> ref[self] String = self.all[place]
+close Collection[String, i32] & Names
+def (CollectionMut[String, i32] & Names).changeAt(self: mut Names, place: i32) -> mut[self] String = self.all[place].mut
+def Index[i32, String] & Names
+def IndexMut[i32, String] & Names
+
+# Nothing is stored
+def type Squares = {offset: i32}
+def (Index[i32, i32] & Squares).elementAt(self: Squares, key: i32) -> i32 = key * key + self.offset
+
+# Adds what is not there. `added` is how often that happened.
+def type Sparse without copy = {values: Map[i32, f64], added: i32}
+def (Index[i32, f64] & Sparse).elementAt(self: Sparse, key: i32) -> f64 = self.values.get(key).or(0.0)
+def (IndexMut[i32, f64] & Sparse).changeElementAt(self: mut Sparse, key: i32) -> mut[self] f64 =
+    if not self.values.contains(key): self.added += 1
+    self.values.mut.at(key, 0.0)
+
+def type Player without copy = {name: String, scores: Vec[i32], best: Map[String, i32]}
+def player(name: String) -> Player = {name, scores = [1, 2, 3], best = Map.new()}
+
+# Based on a list, which keeps its own index
+def type Board without copy = Vec[i32]
+def (Index[(i32, i32), i32] & Board).elementAt(self: Board, key: (i32, i32)) -> i32 =
+    let (y, x) = key
+    self[y * 2 + x]
+
+def total(c: C, keys: Vec[K]) -> T for C: Index[K, T], K: type, T: Add =
+    let sum = c[keys[0]] + c[keys[1]]
+    for key in keys[2..]: sum = sum + c[key]
+    sum
+def exchange(c: mut C, a: K, b: K) -> () for C: IndexMut[K, T], K: type, T: type =
+    let old = c[a].share
+    c[a] = c[b].share
+    c[b] = old.give
+def raise(c: mut IndexMut[i32, i32], at: i32) -> () = c[at] += 1
+def change(n: mut i32) -> () = n = n * 10
+
+def once(log: mut Vec[String], n: i32) -> i32 =
+    log.mut.push(f"key {n}")
+    n
+
+def grids() -> () =
+    let g: Grid[i32] = {cells = [1, 2, 3, 4, 5, 6], width = 3}
+    let (y, x) = (1, 1)
+    print(g[(0, 0)], g[(y, x)], g[(y, x + 1)], g[1].toVec(), -g[(0, 1)])
+    g[(0, 0)] = 7
+    g[(y, x)] += 10
+    g[(y, x)] *= 2
+    change(g[(0, 2)].mut)
+    let old = g.share
+    g[(1, 0)] = g[(1, 0)] + g[(0, 0)]
+    print(g.cells, old.cells)
+    let key = (0, 1)
+    g[key] = g.cells.len()
+    exchange(g.mut, (0, 0), (1, 2))
+    print(g.cells, total(g, [(0, 0), (0, 1), (1, 2)]))
+    let log: Vec[String] = []
+    g[(once(log.mut, 1), once(log.mut, 2))] += 5
+    print(log, g[(1, 2)])
+
+def nested() -> () =
+    let players = Grid(cells = [player("Ada"), player("Bob")], width = 2)
+    players[(0, 1)].name = "Eve"
+    players[(0, 1)].name += "!"
+    players[(0, 0)].scores[1] = 20
+    players[(0, 0)].scores[2] += 30
+    players[(0, 0)].scores.mut.push(4)
+    players[(0, 0)].scores[1..3].mut.reverse()
+    players[(0, 1)].best["chess"] = 5
+    players[(0, 1)].best["chess"] += 1
+    for s in players[(0, 1)].scores.mut: s = s * 2
+    for s in players[(0, 1)].scores[..1].mut: s = 0
+    for p in players.cells: print(p.name, p.scores, p.best.len(), p.best.get("chess"))
+    let first = players[(0, 0)].share
+    match players[(0, 0)].mut:
+        | {name, scores} =>
+            name = "Zoe"
+            scores.mut.pop()
+    print(first.name, first.scores, players[(0, 0)].name, players[(0, 0)].scores)
+    let all = [Grid(cells = [1, 2], width = 1), Grid(cells = [3], width = 1)]
+    all[0][(1, 0)] = 9
+    all[1][(0, 0)] += all[0][(1, 0)]
+    let named: Map[String, Grid[i32]] = Map.new()
+    named["a"] = all[0].share
+    named["a"][(0, 0)] = 8
+    print(all.map(fn(g) => g.cells.share), named["a"].cells)
+    let deep = Grid(cells = all.give, width = 2)
+    deep[(0, 1)][(0, 0)] += 1
+    print(deep[(0, 1)][(0, 0)], deep[0].len())
+    let lent = Grid(cells = [player("Kim")], width = 1)
+    lent[(0, 0)].best["go"] = 1
+    lent[(0, 0)].best["go"] += lent[(0, 0)].best["go"]
+    print(lent[(0, 0)].best["go"])
+
+def main() -> () =
+    grids()
+    nested()
+    let names: Names = {all = ["a", "b", "c"]}
+    names[0] = names[2] + "!"
+    names[1] += "?"
+    exchange(names.mut, 0, 1)
+    print(names[0], names[1], names.all)
+    let squares = Squares(offset = 1)
+    print(squares[3], total(squares, [1, 2, 3]), Squares(offset = 0)[5])
+    let sparse: Sparse = {values = Map.new(), added = 0}
+    sparse[7] += 1.5
+    sparse[7] += 1.5
+    sparse[1] = 2.0
+    print(sparse[7], sparse[8], sparse.added)
+    let board: Board = [1, 2, 3, 4]
+    board[0] = 5
+    print(board[0], board[(1, 1)])
+    # The types of the library have them too.
+    let list = [1, 2, 3]
+    raise(list.mut, 1)
+    let array: Array[i32, 2] = [5, 6]
+    raise(array.mut, 0)
+    let ages = toMap([("Ada", 36), ("Bob", 40)])
+    print(list, array, total(ages, ["Ada", "Bob"]), total(list[1..], [0, 1]), total(array, [0, 1]))
+    let some: dyn Index[i32, i32] = squares.dyn
+    print(some[4])
+    negative()
+
+def type Vec2 = {x: f64, y: f64}
+def ToString & Vec2
+def (Negate & Vec2).negate(self: Vec2) -> Vec2 = {x = -self.x, y = -self.y}
+def (Add & Vec2).add(self: Vec2, other: Vec2) -> Vec2 = {x = self.x + other.x, y = self.y + other.y}
+def type Debt = {amount: i32}
+def type Claim = {amount: i32}
+def (Negate[Claim] & Debt).negate(self: Debt) -> Claim = {amount = self.amount}
+def minus(a: T, b: T) -> T for T: Negate & Add = a + -b
+def small(x: T) -> T for T: Negate & Order = if -x < x: -x
+else: x.share
+
+def negative() -> () =
+    let v = Vec2(x = 1.0, y = -2.0)
+    print(-v, --v, -(v + v), -v + v)
+    print((-Debt(amount = 3)).amount, minus(5, 7), minus(1.5, 0.5), minus(v, v), small(4), small(i8(-4)), small(2.5))
