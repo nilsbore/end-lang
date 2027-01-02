@@ -188,7 +188,9 @@ fn implementation(env: &Env, id: ImplId, def: &ImplDef, errors: &mut Vec<Diagnos
             continue;
         };
         let (shared, own) = func.generics.split_at(def.generics.len().min(func.generics.len()));
-        if shared != def.generics {
+        // Its own bounds can say more about what borrows.
+        let plain = |all: &[GenericParam]| all.iter().map(|param| GenericParam { is_hidden: false, ..param.clone() }).collect::<Vec<_>>();
+        if plain(shared) != plain(&def.generics) {
             error(format!("`{}` must have the type parameters of its implementation", name), &func.span, Vec::new());
             continue;
         }

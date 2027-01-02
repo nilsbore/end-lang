@@ -1732,7 +1732,8 @@ In all three, whoever gets the value only knows what is written there.
 - It can borrow from everything that the method got, and generic code has to expect that. So these type parameters count as something that borrows, unlike others
 - A type has one implementation of such a trait, and what that gives does not tell two apart
 - Errors for now: as the bound of a type or of another trait, which have no place for the parameter, and for what a trait offers. There is no `dyn` of such a trait, and an `A | B` has it only if the results have the same type
-- **Open:** if somebody writes that parameter, as in `{numbers: (ref T) -> I}` with `for T: Numbers[I]`, generic code can still change `x` while it uses `x.numbers()`. What was borrowed has another owner then, so no memory is used wrongly, but it sees the old value
+- If somebody writes that parameter, as in `{numbers: (ref T) -> I}` with `for T: Numbers[I]`, it counts as something that borrows too, and so does what comes out of it, such as the `S` of an `I: Iterate[S]` (2027-01-02). Before, generic code could change `x` while it used `x.numbers()`, and saw the old value.
+  The price is that a function with `mut x` cannot give such an `S`, also if it turns out to be a `String`, since it could be a `ref Tree`
 
 **5. Type parameters of methods of a trait** (2027-01-02)
 
@@ -1743,8 +1744,8 @@ In all three, whoever gets the value only knows what is written there.
 - The last form and the proof know nothing about it, as they only see functions for certain types
 - Errors for now: an offer for such a method, and `map: (given T, (A) -> U) -> Iterate[U]`. What that gives is another type for each `U`, so a type parameter of the trait cannot stand for it, as in 4. It would need a type such as "what `map` of `T` gives for `U`". With that, `HasMap`, `HasFilter` and so on could be one trait.
   `HasFold` and `HasTest` could go already
-- **Open:** if a function gets a `ref` and its caller decides what it gives, as in `f: (ref Tree) -> U`, then with `fn(t) => t` the result has a reference to what the function had, which `possible_origins` does not see. So that can change while the reference is used. It has another owner then, so that no memory is used wrongly.
-  That goes for all functions, and not only for methods of a trait
+- With `f: (ref Tree) -> U`, whoever calls it decides what it gives, and with `fn(t) => t`, that is a reference to what the function had. The borrow checker did not see that, for all functions. A program then saw an old value, or changed a list while it went through it.
+  No memory was used wrongly, which is what the proof is about: a result has an owner of its own. Since 2027-01-02, such a result can be borrowed from all arguments
 
 **Order**
 

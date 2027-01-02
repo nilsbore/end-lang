@@ -56,7 +56,7 @@ This is **end-lang**, an experimental programming language that combines structu
    - `constants.rs` makes a constant without a name from each `const` in a function, once all bodies are checked
    - `captures.rs` finds out what functions without a name use, and which of it they change
    - `permissions.rs` checks who owns values: moves, borrowed parameters, `mut` arguments
-   - `borrows.rs` checks that nothing changes while it is borrowed. Compiled programs rely on this for memory safety
+   - `borrows.rs` checks that nothing changes while it is borrowed. Memory safety does not depend on it, since `src/mir/check.rs` looks at the result. But if it misses something, a program sees old values, or the compiler stops with an error of its own
    - `declarations.rs` checks signatures, and if implementations are complete. `patterns.rs` finds what a `match` does not cover
    - `foreign.rs` has the border to C, and `index.rs` what editors want to know
    - `tests.rs` has the tests, and `ported_tests.rs` those of an older type checker
@@ -1471,7 +1471,7 @@ Rules that are easy to miss:
 - Over a computed list of fields, a `const for` is a normal loop, which looks at the position to find the body for this field
 - What `numbers: (T) -> Iterate[i32]` of a trait gives is one more type parameter of the trait, after those that are written (`GenericParam::is_hidden`). The argument for it is the `Ty::Hidden` of the method, or the type that this has written (`decide_hidden` in `interface.rs`). In a bound such as
   `x: Numbers`, it is an implicit type parameter of the function (`add_hidden`). Since modules are resolved on their own, `Resolver::hiding` finds out for a trait of another one what it leaves open. `Param::is_hidden` makes such a value count as something that borrows (`Env::is_borrowing`), which generic code
-  relies on. Nobody can write these arguments, so messages and symbols leave them out (`Env::written_args`), and so does `overlap`, since a type has only one implementation. In code generation, `Infer::compiled` replaces them by the real types when it looks for an implementation
+  relies on. `find_borrowing_params` in `interface.rs` sets it for written ones too, if the trait says `(ref T) -> I`, and for what comes out of them. Nobody can write the arguments for what is hidden, so messages and symbols leave them out (`Env::written_args`), and so does `overlap`, since a type has only one implementation. In code generation, `Infer::compiled` replaces them by the real types when it looks for an implementation
 - The type parameters of a method of a trait come after all of the trait, also in `TraitMember::params` and `result`, and after those of the implementation in its `FuncDef`. `split_generics` in `interface.rs` finds out which of a `for` belong to the implementation: those that its type mentions. `Callee::TraitMember` and
   `ir::Callee::Member` have the arguments for them in `args`. `implementation` in `declarations.rs` checks that nothing more is asked for, with what the trait says about them as all that is known
 - A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
@@ -1480,7 +1480,7 @@ Rules that are easy to miss:
   part, and others wait in `Infer::waiting` until more is known. A trait cannot be implemented for an `Array[T, N + 1]`
 - An `Array` is copyable if its elements are. A loop over one borrows it all the same
 - If the type of a result is or contains a type parameter without a bound, what it borrows can only come from the arguments
-  whose types mention it, or a parameter that they share with those (`possible_origins` in `borrows.rs`)
+  whose types mention it, or a parameter that they share with those (`possible_origins` in `borrows.rs`). With `f: (ref Tree) -> U`, it can come from all of them, since `f` can give the `Tree` back (`lends_to_result`)
 - `-> () -> i32` is a function that can use its arguments, so they stay borrowed while it is used. `-> ref[self] () -> i32` is a reference to one that was
   there before, such as `self.run`, and a copy of that is independent of `self` (`is_reference` in `borrows.rs`)
 - What a function value gives can only be borrowed from the captured variables that `given` in `borrows.rs` finds, by looking
