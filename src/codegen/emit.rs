@@ -222,8 +222,8 @@ pub fn module<'a>(program: &'a Program<'a>, module: usize, start: Option<Start>)
 
 impl ModuleWriter<'_> {
     /// Everything that was requested, and what that needs.
-    /// Also gives the modules of constants that the program has to compute.
-    pub fn write(mut self) -> (Generated, BTreeSet<usize>) {
+    /// Also gives what was found out about constants on the way.
+    pub fn write(mut self) -> (Generated, Writing) {
         let writer = &mut self;
         let program = writer.program;
         while let Some(instance) = writer.queue.pop_front() {
@@ -274,7 +274,7 @@ impl ModuleWriter<'_> {
         }
         generated.text += &text;
         generated.text += &nodes.write();
-        (generated, constants.later)
+        (generated, constants)
     }
 }
 

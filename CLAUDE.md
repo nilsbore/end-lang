@@ -72,7 +72,8 @@ This is **end-lang**, an experimental programming language that combines structu
    - `src/codegen/emit.rs` writes the LLVM code of a module, with every version of a generic function it uses. It decides nothing about memory
    - `src/codegen/layout.rs` decides sizes and offsets, `src/codegen/runtime.c` has strings, printing and panics
    - `src/codegen/system.h` says what differs between systems, `posix.c` and `windows.c` do it
-   - `src/codegen/constants.rs` computes constants while compiling, and writes the file `-constants` with all of them. `run.rs` runs the last form of functions for that,
+   - `src/codegen/constants.rs` computes constants while compiling, and writes the file `-constants` with all of them. Of the library, only those that somebody calls. The code of a `lazy` one is in there too, so what only that needs
+     is found while writing (`missing`), and then everything is written again. `run.rs` runs the last form of functions for that,
      `natives.rs` has what `builtin` functions do there, `numbers.rs` arithmetic and `characters.rs` the tables of `unicode.c`. A new `builtin` belongs into `natives.rs`, or into the list of
      those that are not possible, and one that changes has to be changed there too
    - `src/codegen/debug.rs` has what debuggers know: lines, variables and types, as metadata of LLVM. See Debuggers below
@@ -572,6 +573,7 @@ json(name = "Ada", **address)
 
 - `*` is for positions and `**` for names, for whoever calls a function and for the function itself. `values` is a tuple in there, and `fields` a record. It has to be the last parameter
 - Arguments fill the other parameters first, as in `words(", ", 1, 2)` or `words(1, 2, sep = ", ")`. `**record` only gives something to `**fields`, and never to another parameter
+- Both can be without any arguments, as in `printAll()` and `json()`. Then `values` is a `()`, and `fields` a record without fields
 - What is in a variable is only borrowed, unless the parameter is `given`, as in `*values: given T`
 - A record without a name has no order, so `T.fields` goes by the alphabet. It has no `T.name` either
 - `f(*values)` and `f(**fields)` pass all of it on, but nothing can be added to that in such a function
@@ -843,6 +845,9 @@ Other parts have to be imported, so that programs without them do not need to ch
   `rest` and `command`, `eachParsed` for an option that can be there several times, and `problem` for what else is wrong. `readArgs` shows the help, or all mistakes at once, and ends the program then
 - `from std.date import Date, Moment, Zone`: a `Date` is a day, a `Moment` the same time everywhere. `today(Local)`, `Date.of(2024, 2, 29)`,
   `parseDate`, `plusMonths(1)`, `daysUntil`, `Moment.now().text(Local)`, `moment.earlier(hours(1))`. Everything between the two needs a `Zone`
+- `from std.log import Log`: `Log.new()` writes lines to the error output, and `Log.file(path)?` to the end of a file, both with `least = Debug` for a level and `zone = Utc`. `log.info("saved", path = file, took = time)`,
+  `debug`, `warning` and `error` take any fields with `ToString`, or none. `log.with(request = id)` has fields for all of its entries, `a.also(b)` writes to both, and `Log.to(fn(entry) => ...)` gives each `Entry` to a function, such as for JSON or tests.
+  What strangers send belongs into a field, which is quoted, so that it cannot look like another field or line. Functions get a log as a parameter, and a program can have `def lazy log: Log = Log.new()`. `parseLevel(text)?` is for settings
 - `from std.math import pi, round`: also `radians`, `degrees`, `clamp`, `modulo`, `gcd`, `power`, ..., and with it `x.abs()`, `[1, 2].sum()` and `mean()`.
   They take ordinary numbers. Too many types would be in the way there
 

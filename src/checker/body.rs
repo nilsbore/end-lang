@@ -3539,7 +3539,7 @@ impl<'a> BodyChecker<'a> {
             return None;
         }
         let fields = self.infer.facts(&value.ty).fields;
-        if fields.is_empty() {
+        if fields.is_empty() && !self.infer.resolve(&value.ty).unheld().is_empty_record() {
             self.error(format!("`**` is for a value with fields, and this is {}", self.described(&value.ty)), &value.span);
             return None;
         }
@@ -5075,7 +5075,7 @@ impl<'a> BodyChecker<'a> {
         }
         let value = match kind {
             PartsKind::Tuple => self.rest_values(&rest, is_given, span),
-            PartsKind::Fields => self.rest_fields(&rest, is_given, &name, span)?,
+            PartsKind::Fields => self.rest_fields(&rest, is_given, span)?,
             PartsKind::Variants => unreachable!("there are no stars for that"),
         };
         let mut moved = Vec::new();
@@ -5128,11 +5128,7 @@ impl<'a> BodyChecker<'a> {
         Expr { kind: ExprKind::Tuple(items), ty, span: span.clone() }
     }
 
-    fn rest_fields(&mut self, rest: &[(Option<Spanned<String>>, &Spanned<ast::Expr>)], is_given: bool, name: &str, span: &Span) -> Option<Expr> {
-        if rest.is_empty() {
-            self.error(format!("there is nothing for `**{}`, as in `name = ...`", name), span);
-            return None;
-        }
+    fn rest_fields(&mut self, rest: &[(Option<Spanned<String>>, &Spanned<ast::Expr>)], is_given: bool, span: &Span) -> Option<Expr> {
         let mut fields: Vec<(String, Expr)> = Vec::new();
         for (arg_name, value) in rest {
             let found = match (arg_name, &value.0) {

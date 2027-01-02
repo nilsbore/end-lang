@@ -56,6 +56,7 @@ const MODULES: &[Module] = &[
     module!("http2"),
     module!("https"),
     module!("json"),
+    module!("log"),
     module!("math"),
     Module { more: &[("net_posix.h", include_str!("library/net_posix.h")), ("net_windows.h", include_str!("library/net_windows.h"))], ..module!("net", c, native) },
     module!("process"),

@@ -375,6 +375,11 @@ impl Ty {
         Ty::Tuple(Vec::new())
     }
 
+    /// What `**fields` is in a call that gives it nothing.
+    pub fn is_empty_record(&self) -> bool {
+        matches!(self, Ty::Meet(meet) if meet.named.is_empty() && meet.fields.is_empty())
+    }
+
     pub fn is_unit(&self) -> bool {
         matches!(self, Ty::Tuple(items) if items.is_empty())
     }

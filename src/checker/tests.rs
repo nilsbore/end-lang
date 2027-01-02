@@ -3799,7 +3799,7 @@ fn any_number_of_arguments() {
     let common = "def all(*xs: T) -> () for T: tuple ToString = ()\ndef js(**xs: T) -> () for T: fields ToString = ()\ndef sep(s: String, *xs: T) -> () for T: tuple type = ()\ndef tag(s: String, **xs: T) -> () for T: fields type = ()\ndef own(*xs: given T) -> T for T: tuple type = xs\ndef type P = {s: String, n: i32}\ndef P.log(self: P, *xs: T) -> i32 for T: tuple ToString = self.n\n";
     let with = |body: &str| format!("{}def f(v: given Vec[i32], p: P, t: (i32, String)) -> () =\n    {}", common, body);
     for body in [
-        "all()", "all(1, \"a\", v, v)", "all(*t, 1, *t)", "sep(\"a\")", "sep(1, 2, s = \"a\")", "js(**p)", "js(a = 1, **p, b = v)", "tag(s = \"a\", b = 1)", "tag(\"a\", n = v, m = v)",
+        "all()", "all(1, \"a\", v, v)", "all(*t, 1, *t)", "sep(\"a\")", "sep(1, 2, s = \"a\")", "js()", "js(**p)", "js(a = 1, **p, b = v)", "tag(\"a\")", "tag(s = \"a\", b = 1)", "tag(\"a\", n = v, m = v)",
         "print(p.log(1) + p.log(*t) + p.log())", "let (a, b) = own(v.give, 1)\n    print(a.len() + b)", "[1].each(fn(x) => all(x))", "[1].each(all)", "let g: dyn (i32, String) -> () = all\n    g(1, \"a\")",
     ] {
         accepts(&with(body));
@@ -3811,7 +3811,6 @@ fn any_number_of_arguments() {
         ("all(xs = 1)", "`*xs` takes the arguments one after another"),
         ("all(**p)", "`**` is for names, and `*xs` takes the arguments by their positions"),
         ("js(1)", "`**xs` takes arguments with names"),
-        ("js()", "there is nothing for `**xs`"),
         ("js(a = 1, a = 2)", "`a` is given twice"),
         ("js(s = 1, **p)", "`s` is given twice"),
         ("sep()", "`sep` also needs `s: String`"),

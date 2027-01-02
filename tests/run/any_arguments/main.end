@@ -76,6 +76,13 @@ def main() -> () =
     print(names(c = 1, d = 2).map(fn(f) => f()))
     print(countdown(2, 1, 2, 3))
 
+    # Names can be none too
+    print(json(), shown(), names().len())
+    let nothing = kept("nothing")
+    let again = nothing
+    let more = [(fn() => json(**nothing).toString()).dyn, (fn() => json(**again, a = 1).toString()).dyn].map(fn(f) => f())
+    print(more)
+
     # `print` is one of them. As a value, it has as many as are needed.
     print(1, "b", 2.5, (3, 4))
     print()

@@ -618,7 +618,7 @@ and compiled if somebody imports them:
 
 - **Data:** `std.json`, `std.toml`, `std.csv`, `std.encoding`, `std.compress`, `std.hash`, `std.regex`
 - **The network:** `std.net`, `std.tls`, `std.url`, `std.http`, `std.websocket`, `std.server`, `std.https`
-- **The computer:** `std.files`, `std.process`, `std.cli`
+- **The computer:** `std.files`, `std.process`, `std.cli`, and `std.log` for messages with levels and fields
 - **The rest:** `std.date`, `std.math`, `std.random`, and `std.cycles` for data that refers to itself, with a `Pool` and `Weak`
 
 ```python

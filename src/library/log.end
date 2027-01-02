@@ -1,0 +1,148 @@
+# Messages about what a program does, for whoever looks after it.
+#
+#     from std.log import Log
+#
+#     let log = Log.new()
+#     log.info("saved", path = file, took = start.elapsed())
+#     # 2024-03-31T12:00:00.250+02:00 INFO saved path=notes.txt took="1.5 ms"
+#
+#     let log = log.with(request = id)                   # in front of the fields of everything that it writes
+#     if let Some(e) = save().err(): log.error("cannot save", reason = e)
+#
+# What changes from one time to the next is better in a field than in the message. Then all messages of a kind look the same, and
+# a text from a stranger cannot look like a field or a line of its own.
+#
+# There is no log that everybody shares without saying so: functions that write to one have it as a parameter. A program that wants
+# one for all of its modules can have a constant, `def lazy log: Log = Log.new()`. All copies of a log write to the same place, and
+# several tasks can use them at the same time.
+from std.date import Moment, Zone
+
+# How much something matters, from the least to the most.
+export def type Level =
+    # Only for finding mistakes
+    | Debug
+    # What the program does, if all is well
+    | Info
+    # Something is wrong, but the program can do its work
+    | Warning
+    # Something could not be done
+    | Error
+def Equal & Level
+def Order & Level
+def Hash & Level
+def (ToString & Level).toString(self: Level) -> String = match self:
+    | Debug => "debug"
+    | Info => "info"
+    | Warning => "warning"
+    | Error => "error"
+
+export def type BadLevel = {message: String}
+def (ToString & BadLevel).toString(self: BadLevel) -> String = self.message
+
+# For settings and options: `debug`, `info`, `warning` or `error`, also in uppercase.
+export def parseLevel(text: String) -> Result[Level, BadLevel] =
+    for level in [Debug, Info, Warning, Error]:
+        if text.toLower() == level.toString(): return Ok(level)
+    Err(BadLevel(message = f"`{text}` is not one of `debug`, `info`, `warning` and `error`"))
+
+# One message, for the function of `Log.to`. The fields have their names and values, in the order in which they are shown.
+export def type Entry without copy = {at: Moment, level: Level, message: String, fields: Vec[(String, String)]}
+
+# All of it in a single line, whatever is in the texts.
+export def Entry.line(self: Entry, zone: Zone = Local) -> String =
+    let line = f"{timeOf(self.at, zone)} {self.level.toString().toUpper()} {withoutBreaks(self.message)}"
+    for (name, value) in self.fields: line += f" {name}={shownValue(value)}"
+    line
+
+# Always with milliseconds, so that the lines are below each other.
+def timeOf(at: Moment, zone: Zone) -> String =
+    let second = Moment.ofUnix(at.toUnix())
+    let text = second.text(zone)
+    let thousandths = i32(floor((at - second).toMilliseconds()))
+    f"{text[..19]}.{thousandths:03}{text[19..]}"
+
+# Characters that start a line, or that a terminal obeys.
+def isControl(c: char) -> bool =
+    let code = u32(c)
+    code < 32 or code >= 127 and code < 160 or code == 0x2028 or code == 0x2029
+
+def withoutBreaks(text: String) -> String = if text.chars().any(isControl): escaped(text, false) else: text
+
+def shownValue(text: String) -> String =
+    let is_plain = not text.isEmpty() and not text.chars().any(fn(c) => c == ' ' or c == '"' or c == '=' or c == '\\' or isControl(c))
+    if is_plain: text else: f"\"{escaped(text, true)}\""
+
+def escaped(text: String, is_quoted: bool) -> String =
+    let shown = ""
+    for c in text.chars():
+        shown += match c:
+            | '\n' => "\\n"
+            | '\r' => "\\r"
+            | '\t' => "\\t"
+            | '"' | '\\' if is_quoted => "\\" + c.toString()
+            | _ if isControl(c) => f"\\u{{{toHexDigits(u32(c))}}}"
+            | _ => c.toString()
+    shown
+
+def toHexDigits(code: u32) -> String =
+    let digit = "0123456789abcdef"[i32(code % 16)..i32(code % 16) + 1]
+    if code < 16: digit else: toHexDigits(code / 16) + digit
+
+export def type Log = {private least: Level, private send: dyn (Entry) -> ()}
+
+# Writes lines to the error output, so that they are not between what the program prints for others. What matters less than `least` is left out.
+export def Log.new(least: Level = Info, zone: Zone = Local) -> Log = Log.to(fn(entry) => printError(entry.line(zone)), least)
+
+# Adds lines to the end of a file. It is opened for each line. So nothing is lost if the program is stopped, and another program can move
+# the file away when it is large. If a line cannot be written later, it goes to the error output, and the program goes on.
+export def Log.file(path: Path, least: Level = Info, zone: Zone = Local) -> Result[Log, AccessError] =
+    File.append(path)?.close()?
+    let isFailing = Mutex.new(false)
+    Ok(Log.to(fn(entry) =>
+        let line = entry.line(zone)
+        isFailing.change(fn(failing) => match addLine(path, line):
+            | Ok(_) => failing = false
+            | Err({message}) =>
+                # Once is enough to know why
+                if not failing: printError("the log cannot be written: " + message)
+                printError(line)
+                failing = true), least))
+
+def addLine(path: Path, line: String) -> Result[(), AccessError] =
+    let file = File.append(path)?
+    file.write(line + "\n")
+    file.give.close()
+
+# Gives each entry to a function, such as one that writes JSON, or sends it somewhere. Several tasks can call it at the same time.
+export def Log.to(send: given (Entry) -> (), least: Level = Info) -> Log = {least, send = send.dyn}
+
+# Writes to both, as in `Log.new(Warning).also(Log.file(path("all.log"), Debug)?)`. Each still leaves out what matters less than its own level.
+export def Log.also(self: Log, other: Log) -> Log = Log.to(fn(entry) =>
+    if self.shows(entry.level): self.send(entry)
+    if other.shows(entry.level): other.send(entry), min(self.least, other.least))
+
+# A log that has these fields in all of its entries, before their own ones. This one stays as it is.
+export def Log.with(self: Log, **fields: T) -> Log for T: fields ToString =
+    let added = shownFields(**fields)
+    Log.to(fn(entry) =>
+        let all = added.share
+        all.mut.extend(entry.fields)
+        self.send({at = entry.at, level = entry.level, message = entry.message, fields = all.give}), self.least)
+
+# Whether anybody sees such entries. Only needed before work that is done for nothing else than a message.
+export def Log.shows(self: Log, level: Level) -> bool = level >= self.least
+
+export def Log.debug(self: Log, message: String, **fields: T) -> () for T: fields ToString =
+    if self.shows(Debug): self.entry(Debug, message, shownFields(**fields))
+export def Log.info(self: Log, message: String, **fields: T) -> () for T: fields ToString =
+    if self.shows(Info): self.entry(Info, message, shownFields(**fields))
+export def Log.warning(self: Log, message: String, **fields: T) -> () for T: fields ToString =
+    if self.shows(Warning): self.entry(Warning, message, shownFields(**fields))
+export def Log.error(self: Log, message: String, **fields: T) -> () for T: fields ToString =
+    if self.shows(Error): self.entry(Error, message, shownFields(**fields))
+
+def Log.entry(self: Log, level: Level, message: String, fields: given Vec[(String, String)]) -> () =
+    self.send({at = Moment.now(), level, message, fields = fields.give})
+
+def shownFields(**fields: T) -> Vec[(String, String)] for T: fields ToString =
+    [const for field in T.fields: (field.name, field.of(fields).toString())]

@@ -81,7 +81,7 @@ pub fn copyable(env: &Env, ty: &Ty) -> bool {
                 return copyable(env, &element);
             }
             let facts = infer.facts(ty);
-            let base = facts.base.as_ref().map_or(!facts.fields.is_empty(), |ty| copyable(env, ty));
+            let base = facts.base.as_ref().map_or(!facts.fields.is_empty() || ty.is_empty_record(), |ty| copyable(env, ty));
             let recursive = facts.named.iter().any(|(id, ..)| env.is_recursive(*id));
             base && !recursive && facts.fields.values().all(|ty| copyable(env, ty))
         }
