@@ -333,6 +333,11 @@ functions without a name and looking up in a `Map`, and only much with threads, 
 - **3. is left out,** since it does not fit the design. In compiled programs, a `ref` in a type does not exist. So there is one version of a generic function for `T` and `ref T`, and implementations that only differ in that are the same. Both
   would be gone. Who needs it fast can write `people[key].age`, which reads it where it is, and counts nothing
 
+**A flaw that this has shown (2027-01-02):** `mut (A) -> B` says two things, that a function may change something, and that nobody can keep it. Nobody should have to write the first to get the second. For all other types, a parameter
+is only borrowed, and `given` says that it can be kept. But `def keep(f: (i32) -> i32) -> (i32) -> i32 = f` is accepted, since a function can always be copied. So whoever passes one cannot rely on it, and needs the heap.
+
+- [ ] Functions follow the rule of all other types: `f: (A) -> B` is only called and passed on, and `f: given (A) -> B` can be kept. Then `mut` is only about changes, and what is written without thinking is the fastest
+
 Borrowing instead of copying in the last form itself had been tried before, and helped nowhere (`MIR.md`): it can only borrow a place, and the copies that matter are in values that are made around them.
 
 ## 7. Compiling modules in parallel
