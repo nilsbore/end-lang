@@ -223,6 +223,10 @@ impl Frame {
 }
 
 pub struct BodyChecker<'a> {
+    /// The definition that this is the body of, and its type parameters, if functions without a name can have types of their own in there.
+    home: Option<(Home, &'a [GenericParam])>,
+    /// How many of them have one.
+    numbers: usize,
     env: &'a Env,
     names: &'a [Names<'a>],
     module: usize,
@@ -411,6 +415,10 @@ fn check_written(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<Di
         checker.hidden = Some(checker.frame.result.clone());
     }
     checker.in_default = ast::is_default(&def.name);
+    // What is written out for several types or shapes would have the same function several times.
+    if env.any_shape(id).is_none() && !env.is_offer(id) {
+        checker.home = Some((Home::Func(id), &def.generics));
+    }
     for param in &def.params {
         let id = checker.declare(param.name.clone().unwrap_or_default(), param.ty.clone());
         checker.frame.locals[id].is_param = true;
@@ -534,6 +542,7 @@ pub fn check_const(
     let mut checker = BodyChecker::new(env, names, id.module, &[], ty.clone());
     checker.is_constant = true;
     checker.in_default = ast::is_default(&env.const_(id).name);
+    checker.home = Some((Home::Const(id), &[]));
     let value = checker.check(value, ty);
     let (mut body, mut errors) = checker.finish(value);
     if errors.is_empty() {
@@ -551,6 +560,8 @@ impl<'a> BodyChecker<'a> {
         result: Ty,
     ) -> Self {
         BodyChecker {
+            home: None,
+            numbers: 0,
             hidden: None,
             yields: None,
             env,
@@ -2346,6 +2357,12 @@ impl<'a> BodyChecker<'a> {
             ty @ Ty::Named(..) => self.infer.underlying(&ty),
             ty => Some(ty),
         });
+        let is_dyn = matches!(expected, Some(Ty::Func(..)));
+        // A parameter for any function says with its bound what it asks for.
+        let expected = match expected {
+            Some(ty @ Ty::Meta(_)) => self.asked_function(&ty).or(Some(ty)),
+            expected => expected,
+        };
         let (expected, expected_result) = match expected {
             Some(Ty::Func(params, result)) if params.len() == closure.params.len() => {
                 (params.into_iter().map(Some).collect(), Some(*result))
@@ -2443,8 +2460,8 @@ impl<'a> BodyChecker<'a> {
             let place = Expr { kind: ExprKind::Local(outer), ty, span };
             typed::Capture { place, id: inner, changes: false }
         };
-        let ty = Ty::Func(params, Box::new(result.clone()));
         let mut closure = typed::Closure {
+            number: None,
             captures: frame.captures.into_iter().filter(is_there).map(capture).collect(),
             params: closure.params.len(),
             result,
@@ -2452,9 +2469,26 @@ impl<'a> BodyChecker<'a> {
         };
         closure.find_changes();
         let changes = closure.captures.iter().any(|capture| capture.changes);
-        let ty = if changes { Ty::held(Hold::Mut, ty) } else { ty };
+        let ty = match self.home {
+            _ if changes => Ty::held(Hold::Mut, Ty::Func(params, Box::new(closure.result.clone()))),
+            Some((home, args)) if !is_dyn && !is_in_const => {
+                let number = self.numbers;
+                self.numbers += 1;
+                closure.number = Some(number);
+                let args = args.iter().enumerate().map(|(index, param)| Ty::Param(Param { index, name: param.name.clone() })).collect();
+                let result = closure.result.clone();
+                Ty::Own(Box::new(OwnFunc { home, number, args, params, result }))
+            }
+            _ => Ty::Func(params, Box::new(closure.result.clone())),
+        };
         let kind = ExprKind::Closure(Box::new(closure));
         self.name_literal(Expr { kind, ty, span: span.clone() }, hint)
+    }
+
+    /// The function that a type has to be, which is not known yet.
+    fn asked_function(&self, ty: &Ty) -> Option<Ty> {
+        let asked = self.obligations.iter().rev().filter(|obligation| self.infer.shallow(&obligation.ty) == *ty);
+        asked.filter_map(|obligation| obligation.bound.ty.clone()).map(|ty| self.infer.shallow(&ty)).find(|ty| matches!(ty, Ty::Func(..)))
     }
 
     /// `const f(x)`, which is like a function that uses nothing around it.
@@ -2500,7 +2534,7 @@ impl<'a> BodyChecker<'a> {
         }
         let (is_guarded, ty) = (!guards.is_empty(), what.ty());
         let part = Computed { what, guards };
-        let mut closure = typed::Closure { captures: Vec::new(), params: 0, result: Ty::unit(), body: nothing() };
+        let mut closure = typed::Closure { number: None, captures: Vec::new(), params: 0, result: Ty::unit(), body: nothing() };
         let mut items = capture_items(&mut closure, &around, &around, span);
         let mut locals = std::mem::take(&mut closure.body.locals);
         closure.body.value = self.table(&part, &loops, &mut items, &mut locals, span);
@@ -2610,7 +2644,7 @@ impl<'a> BodyChecker<'a> {
         // One that always stops has no value, which is fine if that is what somebody wants to say.
         let ty = if value.ty == Ty::Never { Ty::unit() } else { value.ty.clone() };
         let body = typed::Body { locals: frame.locals, value, gives: Default::default(), hidden: None, yields: None, fixed: Vec::new(), spreads: Vec::new(), index: None };
-        Some((typed::Closure { captures: Vec::new(), params: 0, result: ty, body }, known))
+        Some((typed::Closure { number: None, captures: Vec::new(), params: 0, result: ty, body }, known))
     }
 
     /// Whether everything here runs in the compiler already.
@@ -2713,7 +2747,7 @@ impl<'a> BodyChecker<'a> {
         let value = Expr { kind: ExprKind::Local(0), ty: ty.clone(), span: span.clone() };
         let value = Expr { kind: ExprKind::Access(ast::AccessOp::Share, Box::new(value)), ty: ty.clone(), span: span.clone() };
         let body = typed::Body { locals: vec![plain_local(ty.clone())], value, ..nothing() };
-        self.computed(What::Call(typed::Closure { captures: Vec::new(), params: 0, result: ty, body }, vec![(0, known)]), span)
+        self.computed(What::Call(typed::Closure { number: None, captures: Vec::new(), params: 0, result: ty, body }, vec![(0, known)]), span)
     }
 
     /// `const let n = 0`
@@ -4505,11 +4539,13 @@ impl<'a> BodyChecker<'a> {
 
     fn call_value(&mut self, function: Expr, args: &Args, span: &Span) -> Expr {
         let ty = match self.infer.shallow(&function.ty) {
-            ty @ (Ty::Named(..) | Ty::Param(_) | Ty::Held(..)) => {
+            ty @ (Ty::Named(..) | Ty::Held(..)) => {
                 self.infer.facts(&ty).base.unwrap_or(ty)
             }
             ty => ty,
         };
+        let is_own = matches!(ty, Ty::Own(_) | Ty::Param(_) | Ty::Hidden(..));
+        let ty = self.infer.function_shape(&ty).unwrap_or(ty);
         let Ty::Func(params, result) = ty else {
             self.infer_args(args);
             if function.ty.has_error() {
@@ -4525,7 +4561,15 @@ impl<'a> BodyChecker<'a> {
             return self.failed(message, &function.span);
         };
         let ty = Ty::Func(params.clone(), result.clone());
-        let function = if function.ty.is_changing() { function } else { self.fit(function, &ty) };
+        let function = if function.ty.is_changing() {
+            function
+        } else if is_own {
+            // Only the program knows which function it is. What follows only needs its parameters and its result.
+            let span = function.span.clone();
+            Expr { kind: ExprKind::Coerce(Box::new(function)), ty, span }
+        } else {
+            self.fit(function, &ty)
+        };
         let function = Box::new(function);
         let params: Vec<_> = params.iter().map(|ty| (None, ty.as_param().0.clone())).collect();
         let args = self.args("this function", &params, args, span, &Places::default());
@@ -6499,7 +6543,7 @@ let method = &self.env.trait_(trait_).members[0].name;
         };
         let ty = value.ty.clone();
         let body = typed::Body { locals: frame.locals, value, gives: Default::default(), hidden: None, yields: None, fixed: Vec::new(), spreads: Vec::new(), index: None };
-        let list = typed::Closure { captures: Vec::new(), params: 0, result: ty, body };
+        let list = typed::Closure { number: None, captures: Vec::new(), params: 0, result: ty, body };
         let mut needed = Items::new();
         known.iter().for_each(|(_, known)| needed_items(known, &mut needed));
         self.guards.iter().for_each(|(guard, _)| needed_items(guard, &mut needed));
@@ -6691,7 +6735,7 @@ let method = &self.env.trait_(trait_).members[0].name;
         constants::renumber(&mut value, &to);
         let ty = value.ty.clone();
         let body = typed::Body { locals, value, ..nothing() };
-        Some(KnownValue::Of(Box::new(typed::Closure { captures: Vec::new(), params: 0, result: ty, body }), known))
+        Some(KnownValue::Of(Box::new(typed::Closure { number: None, captures: Vec::new(), params: 0, result: ty, body }), known))
     }
 
     /// The variables of what was checked like a function of its own become those of this one. Gives their new numbers.
@@ -7115,7 +7159,7 @@ let method = &self.env.trait_(trait_).members[0].name;
                 if value.loops.is_empty() && !value.is_guarded {
                     return whole(items);
                 }
-                let mut closure = typed::Closure { captures: Vec::new(), params: 0, result: ty.clone(), body: nothing() };
+                let mut closure = typed::Closure { number: None, captures: Vec::new(), params: 0, result: ty.clone(), body: nothing() };
                 let mut needed = Items::new();
                 needed_items(known, &mut needed);
                 let inside = capture_items(&mut closure, &needed, items, span);
@@ -7145,7 +7189,7 @@ let method = &self.env.trait_(trait_).members[0].name;
         let value = Expr { kind: ExprKind::Local(0), ty: ty.clone(), span: span.clone() };
         let value = Expr { kind: ExprKind::Access(ast::AccessOp::Share, Box::new(value)), ty: ty.clone(), span: span.clone() };
         let body = typed::Body { locals: vec![plain_local(ty.clone())], value, ..nothing() };
-        let closure = typed::Closure { captures: Vec::new(), params: 0, result: ty.clone(), body };
+        let closure = typed::Closure { number: None, captures: Vec::new(), params: 0, result: ty.clone(), body };
         called_here(self.with_known(closure, &[(0, Box::new(known.clone()))], items, span), span)
     }
 
@@ -7187,7 +7231,7 @@ let method = &self.env.trait_(trait_).members[0].name;
     /// What to compute, for these items of loops. In a `const if`, it is `Some(value)`, or `None` if the compiler does not get there. So a `const panic(...)` only stops
     /// it in the branch that counts.
     fn with_guards(&self, part: &Computed, items: &Items, span: &Span) -> typed::Closure {
-        let mut whole = typed::Closure { captures: Vec::new(), params: 0, result: Ty::unit(), body: nothing() };
+        let mut whole = typed::Closure { number: None, captures: Vec::new(), params: 0, result: Ty::unit(), body: nothing() };
         let mut needed = Items::new();
         part.what.each_known(&mut |known| needed_items(known, &mut needed));
         part.guards.iter().for_each(|(guard, _)| needed_items(guard, &mut needed));

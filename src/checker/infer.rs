@@ -301,6 +301,9 @@ impl<'a> Infer<'a> {
             (Ty::Func(a_params, a_result), Ty::Func(b_params, b_result)) => {
                 self.unify_all(a_params, b_params) && self.unify(a_result, b_result)
             }
+            (Ty::Own(a), Ty::Own(b)) => {
+                (a.home, a.number) == (b.home, b.number) && self.unify_all(&a.args, &b.args) && self.unify_all(&a.params, &b.params) && self.unify(&a.result, &b.result)
+            }
             (Ty::Named(a, a_args), Ty::Named(b, b_args)) if a == b => {
                 self.unify_all(a_args, b_args)
             }
@@ -713,6 +716,8 @@ impl<'a> Infer<'a> {
             (Ty::Held(Hold::Mut, from), Ty::Held(Hold::Mut, to)) => self.coerce_functions(from, to),
             (Ty::Held(Hold::Mut, _), _) => matches!(to, Ty::Error | Ty::Never),
             (Ty::Func(..), Ty::Func(..)) => self.coerce_functions(&from, &to),
+            // Generic code only calls it.
+            (Ty::Own(own), Ty::Func(..)) if self.in_place => self.coerce_functions(&own.shape(), &to),
             (Ty::Meta(_), Ty::Held(Hold::Mut, to)) => self.unify(&from, to),
             (Ty::Meta(_), Ty::Union(types)) if matches!(self.open_kind(&from), Some(Kind::Int | Kind::Float)) => {
                 match self.number_in(&from, types) {
@@ -775,6 +780,19 @@ impl<'a> Infer<'a> {
                 None => self.unify(&from, &to),
             },
             _ => self.unify(&from, &to),
+        }
+    }
+
+    /// The parameters and the result of everything that can be called, as a `Ty::Func`.
+    pub fn function_shape(&self, ty: &Ty) -> Option<Ty> {
+        match self.shallow(ty) {
+            ty @ Ty::Func(..) => Some(ty),
+            Ty::Own(own) => Some(own.shape()),
+            Ty::Held(_, ty) => self.function_shape(&ty),
+            Ty::Param(param) => self.function_shape(self.generics.get(param.index)?.bound.ty.as_ref()?),
+            Ty::Hidden(id, args) => self.function_shape(self.hidden_bound(id, &args).ty.as_ref()?),
+            ty @ Ty::Named(..) => self.facts(&ty).base.filter(|base| matches!(base, Ty::Func(..))),
+            _ => None,
         }
     }
 
@@ -1751,6 +1769,9 @@ pub fn matches(pattern: &Ty, ty: &Ty, args: &mut Vec<Option<Ty>>) -> bool {
         }
         (Ty::Func(patterns, result), Ty::Func(types, ty)) => {
             all(patterns, types, args) && matches(result, ty, args)
+        }
+        (Ty::Own(a), Ty::Own(b)) => {
+            (a.home, a.number) == (b.home, b.number) && all(&a.args, &b.args, args) && all(&a.params, &b.params, args) && matches(&a.result, &b.result, args)
         }
         (Ty::Named(a, patterns), Ty::Named(b, types)) => a == b && all(patterns, types, args),
         (Ty::Dyn(a), Ty::Dyn(b)) => a.id == b.id && all(&a.args, &b.args, args),

@@ -161,6 +161,12 @@ impl<'a> Layouts<'a> {
                 Prim::Float(_) => scalar(8, "double"),
             },
             Ty::Func(..) => Ok(Layout { size: 8, align: 8, kind: Kind::Func, counted: true }),
+            // What it has captured.
+            Ty::Own(own) => {
+                let items: Vec<Ty> = self.program.captured(own).ok_or(NOT_KNOWN)?;
+                let items = self.pack(&mut packer, &items)?;
+                Ok(packer.finish(Kind::Tuple(items)))
+            }
             Ty::Tuple(items) => {
                 let items = self.pack(&mut packer, items)?;
                 Ok(packer.finish(Kind::Tuple(items)))

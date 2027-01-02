@@ -102,7 +102,10 @@ impl Hash for Param {
 pub enum Ty {
     Prim(Prim),
     Tuple(Vec<Ty>),
+    /// `dyn (A) -> B`: any function with these types. If it has captured something, that is on the heap.
     Func(Vec<Ty>, Box<Ty>),
+    /// The type of one function without a name, which nobody can write. Its values are what it has captured.
+    Own(Box<OwnFunc>),
     Param(Param),
     Named(TypeId, Vec<Ty>),
     /// Not a type, but what a type parameter like `N: size` stands for.
@@ -128,6 +131,30 @@ pub enum Ty {
     Never,
     /// Stands in after an error was reported, and is compatible with everything.
     Error,
+}
+
+/// A function without a name, and where it is: the function or constant around it, with the type arguments of that.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct OwnFunc {
+    pub home: Home,
+    /// Counts all of them in there.
+    pub number: usize,
+    pub args: Vec<Ty>,
+    pub params: Vec<Ty>,
+    pub result: Ty,
+}
+
+impl OwnFunc {
+    /// What others know about it.
+    pub fn shape(&self) -> Ty {
+        Ty::Func(self.params.clone(), Box::new(self.result.clone()))
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Home {
+    Func(FuncId),
+    Const(ConstId),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -342,7 +369,7 @@ impl Ty {
         match ty {
             // These can always be copied, and nothing is borrowed twice.
             Ty::Prim(_) | Ty::Held(..) | Ty::Never | Ty::Error => ty,
-            Ty::Func(..) if hold != Hold::Mut => ty,
+            Ty::Func(..) | Ty::Own(_) if hold != Hold::Mut => ty,
             Ty::Tuple(_) if hold != Hold::Mut && ty.is_copied(&|_| false) => ty,
             ty => Ty::Held(hold, Box::new(ty)),
         }
@@ -351,7 +378,7 @@ impl Ty {
     /// Can always be copied, whatever is known about types with a name. `is_known` decides about the others.
     pub fn is_copied(&self, is_known: &dyn Fn(&Ty) -> bool) -> bool {
         match self {
-            Ty::Prim(_) | Ty::Never | Ty::Error | Ty::Func(..) | Ty::Held(Hold::Ref, _) => true,
+            Ty::Prim(_) | Ty::Never | Ty::Error | Ty::Func(..) | Ty::Own(_) | Ty::Held(Hold::Ref, _) => true,
             Ty::Tuple(items) => items.iter().all(|item| item.is_copied(is_known)),
             ty => is_known(ty),
         }
@@ -429,6 +456,13 @@ impl Ty {
                 params.iter().map(|ty| ty.map(replace)).collect(),
                 Box::new(result.map(replace)),
             ),
+            Ty::Own(own) => Ty::Own(Box::new(OwnFunc {
+                home: own.home,
+                number: own.number,
+                args: own.args.iter().map(|ty| ty.map(replace)).collect(),
+                params: own.params.iter().map(|ty| ty.map(replace)).collect(),
+                result: own.result.map(replace),
+            })),
             Ty::Named(id, args) => Ty::Named(*id, args.iter().map(|ty| ty.map(replace)).collect()),
             Ty::Dyn(trait_) => Ty::Dyn(Box::new(TraitRef { id: trait_.id, args: trait_.args.iter().map(|ty| ty.map(replace)).collect() })),
             Ty::Hidden(id, args) => Ty::Hidden(*id, args.iter().map(|ty| ty.map(replace)).collect()),
@@ -468,6 +502,7 @@ impl Ty {
         match self {
             Ty::Tuple(items) | Ty::Union(items) | Ty::Named(_, items) | Ty::Hidden(_, items) => items.iter().any(|ty| ty.any(test)),
             Ty::Func(params, result) => params.iter().any(|ty| ty.any(test)) || result.any(test),
+            Ty::Own(own) => own.args.iter().chain(&own.params).any(|ty| ty.any(test)) || own.result.any(test),
             Ty::Dyn(trait_) => trait_.args.iter().any(|ty| ty.any(test)),
             Ty::Meet(meet) => {
                 meet.named.values().flatten().any(|ty| ty.any(test))
@@ -488,6 +523,7 @@ impl Ty {
     pub fn function_params(&self) -> &[Ty] {
         match self {
             Ty::Func(params, _) => params,
+            Ty::Own(own) => &own.params,
             Ty::Held(_, ty) => ty.function_params(),
             _ => &[],
         }
@@ -915,7 +951,7 @@ impl Env {
     pub fn is_borrowing(&self, ty: &Ty) -> bool {
         ty.any(&mut |ty| match ty {
             // A function can hold what it borrowed from the place where it was made.
-            Ty::Held(Hold::Ref, _) | Ty::Func(..) | Ty::Dyn(_) | Ty::Hidden(..) => true,
+            Ty::Held(Hold::Ref, _) | Ty::Func(..) | Ty::Own(_) | Ty::Dyn(_) | Ty::Hidden(..) => true,
             Ty::Named(id, _) => self.borrowing.contains(id),
             Ty::Meet(meet) => meet.named.keys().any(|id| self.borrowing.contains(id)),
             _ => false,
@@ -983,7 +1019,7 @@ impl Env {
             Ty::Tuple(items) | Ty::Union(items) => items.iter().any(|ty| self.finds_cleanup(ty, or_mutex, seen)),
             Ty::Held(_, ty) => self.finds_cleanup(ty, or_mutex, seen),
             // Nobody knows what is in there, so it is kept until the end to be sure.
-            Ty::Dyn(_) | Ty::Hidden(..) => or_mutex,
+            Ty::Dyn(_) | Ty::Hidden(..) | Ty::Own(_) => or_mutex,
             _ => false,
         }
     }
@@ -1199,6 +1235,14 @@ impl Env {
             Ty::Tuple(items) => format!("({})", list(items)),
             Ty::Union(items) => format!("<{}>", list(items)),
             Ty::Func(params, result) => format!("({})->{}", list(params), self.symbol(result)),
+            Ty::Own(own) => {
+                let (module, name) = match own.home {
+                    Home::Func(id) => (id.module, self.full_name(id)),
+                    Home::Const(id) => (id.module, self.const_(id).name.clone()),
+                };
+                let args = if own.args.is_empty() { String::new() } else { format!("[{}]", list(&own.args)) };
+                format!("fn#{}@{}.{}{}", own.number, self.modules[module].path, name, args)
+            }
             Ty::Named(id, args) => named(id, args),
             Ty::Held(Hold::MutParam, ty) => format!("mut {}", self.symbol(ty)),
             // Only what a function with a `yield` gives has no other name.
@@ -1261,6 +1305,7 @@ impl Env {
             },
             Ty::Union(items) => items.iter().map(|ty| self.show(ty)).collect::<Vec<_>>().join(" | "),
             Ty::Func(params, result) => format!("({}) -> {}", list(params), self.show(result)),
+            Ty::Own(own) => self.show(&own.shape()),
             Ty::Param(param) => param.name.to_string(),
             Ty::Size(size) => size.to_string(),
             Ty::Sum(products, rest) => {

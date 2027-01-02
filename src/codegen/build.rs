@@ -150,6 +150,7 @@ pub struct Built {
 
 struct Builder<'m, 'a> {
     module: &'m mut ModuleWriter<'a>,
+    /// Where the functions without a name are.
     graph: &'m ir::Function,
     /// Where the graph is from, if it is in the program.
     definition: Option<&'m ClosureId>,
@@ -168,11 +169,13 @@ pub fn build(
     args: &[Ty],
     symbol: String,
     signature: &Signature,
+    // If the graph was made from another one, that has the functions without a name.
+    original: Option<&ir::Function>,
 ) -> Result<Built, String> {
     let signature = module.concrete(signature)?;
     let mut builder = Builder {
         module,
-        graph,
+        graph: original.unwrap_or(graph),
         definition,
         args,
         locals: Vec::new(),
@@ -747,6 +750,16 @@ impl Builder<'_, '_> {
                 let args = args.iter().map(|ty| self.known(ty)).collect();
                 Value::Func(self.reference(Instance::Borrowing(*id, args))?)
             }
+            // What it has captured is all that there is.
+            ir::Value::Closure(index, values) if matches!(self.types().get(ty).ty, Ty::Own(_)) => {
+                let mut items = Vec::new();
+                for (capture, value) in self.graph.closures[*index].captures.iter().zip(values) {
+                    let ir::Argument::Value(operand) = value else { unreachable!("{:?} has another type", value) };
+                    let ty = self.intern(&self.graph.closures[*index].locals[*capture].ty)?;
+                    items.push(self.give(operand, ty)?);
+                }
+                Value::Record(items)
+            }
             ir::Value::Closure(index, values) => self.closure(*index, values)?,
             ir::Value::Const(id) => {
                 if let Some(constant) = self.module.program.plain(*id) {
@@ -881,20 +894,33 @@ impl Builder<'_, '_> {
         }
         // A function that is a value is lent to itself, as its first argument.
         let mut passed = Vec::new();
+        let mut own_place = None;
         let (callee, signature) = match callee {
             ir::Callee::Value(operand) => {
                 let ir::Operand::Place(place, _) = operand else { unreachable!("{:?} is no function", operand) };
                 let (at, ty) = self.place(place, false)?;
-                passed.push(Arg::Lend(at));
-                let ty = self.types().get(ty).ty.clone();
-                (Callee::Value, self.module.signature_of_value(&ty))
+                match self.types().get(ty).ty.clone() {
+                    // Nobody has to look which function it is.
+                    Ty::Own(own) => {
+                        own_place = Some(at);
+                        let instance = Instance::Direct(own);
+                        let signature = self.module.signature(&instance);
+                        (Callee::Func(self.reference(instance)?, false), signature)
+                    }
+                    ty => {
+                        passed.push(Arg::Lend(at));
+                        (Callee::Value, self.module.signature_of_value(&ty))
+                    }
+                }
             }
             _ => self.callee(callee)?,
         };
         let signature = self.module.concrete(&signature)?;
         // Made for the call, but only borrowed by it.
         let mut made = Vec::new();
-        for (arg, param) in args.iter().zip(&signature.params) {
+        let is_own = own_place.is_some();
+        passed.extend(own_place.map(|place| Arg::Borrow(Input::Place(place))));
+        for (arg, param) in args.iter().zip(&signature.params[is_own as usize..]) {
             let read;
             let operand = match arg {
                 ir::Argument::Mut(place) if param.kind == Kind::Pointer && !param.is_lent => {

@@ -1826,7 +1826,7 @@ fn types_with(env: &mut Env, test: fn(&Env, &Ty) -> bool, set: fn(&mut Env, BTre
 fn mentions(env: &Env, ty: &Ty, found: &mut Vec<TypeId>) {
     match ty {
         // A function does not contain values of its types, and these keep them elsewhere. A hidden type is never written.
-        Ty::Func(..) | Ty::Dyn(_) | Ty::Hidden(..) => {}
+        Ty::Func(..) | Ty::Own(_) | Ty::Dyn(_) | Ty::Hidden(..) => {}
         Ty::Named(id, _) if env.vec == Some(*id) || env.handles.contains(id) => {}
         Ty::Held(_, ty) => mentions(env, ty, found),
         Ty::Tuple(items) | Ty::Union(items) => items.iter().for_each(|ty| mentions(env, ty, found)),

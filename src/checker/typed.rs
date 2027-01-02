@@ -274,6 +274,8 @@ pub enum ExprKind {
 
 #[derive(Debug, Clone)]
 pub struct Closure {
+    /// If it has a type of its own.
+    pub number: Option<usize>,
     pub captures: Vec<Capture>,
     /// The first of its variables are the parameters.
     pub params: usize,

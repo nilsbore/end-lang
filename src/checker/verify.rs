@@ -137,7 +137,11 @@ impl<'a> Verifier<'a> {
                 });
                 let func = Ty::Func(params.collect(), Box::new(closure.result.clone()));
                 let changes = closure.captures.iter().any(|capture| capture.changes);
-                self.equal(&if changes { Ty::held(Hold::Mut, func) } else { func }, ty);
+                let shape = match ty {
+                    Ty::Own(own) => own.shape(),
+                    ty => ty.clone(),
+                };
+                self.equal(&if changes { Ty::held(Hold::Mut, func) } else { func }, &shape);
                 Verifier::run(env, &self.infer.generics, &closure.result, &closure.body);
             }
             ExprKind::Tuple(items) => match ty {
@@ -239,7 +243,12 @@ impl<'a> Verifier<'a> {
             ExprKind::Call(callee, args) => self.call(callee, args, ty),
             ExprKind::Coerce(inner) => {
                 self.expr(inner);
-                assert!(self.infer.coerce(&inner.ty, ty), "{:?}", expr);
+                // To call one that is only known as a type of its own.
+                let is_called = match self.infer.function_shape(&inner.ty) {
+                    Some(shape) if shape != inner.ty => self.infer.unify(&shape, ty),
+                    _ => false,
+                };
+                assert!(is_called || self.infer.coerce(&inner.ty, ty), "{:?}", expr);
             }
             ExprKind::Block(items) => {
                 items.iter().for_each(|item| self.expr(item));

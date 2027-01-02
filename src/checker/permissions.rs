@@ -54,7 +54,7 @@ pub fn value_passing(param: &Ty) -> Passing {
 pub fn copyable(env: &Env, ty: &Ty) -> bool {
     match ty {
         Ty::Held(Hold::Mut, _) => false,
-        Ty::Prim(_) | Ty::Func(..) | Ty::Held(..) | Ty::Never | Ty::Error => true,
+        Ty::Prim(_) | Ty::Func(..) | Ty::Own(_) | Ty::Held(..) | Ty::Never | Ty::Error => true,
         Ty::Param(_) | Ty::Meta(_) | Ty::Size(_) | Ty::Sum(..) | Ty::Dyn(_) | Ty::Hidden(..) => false,
         Ty::Tuple(items) | Ty::Union(items) => items.iter().all(|ty| copyable(env, ty)),
         Ty::Named(id, _) if env.is_recursive(*id) => false,

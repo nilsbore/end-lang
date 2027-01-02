@@ -196,6 +196,18 @@ impl<'a> Program<'a> {
         Some(generator.slots.iter().map(|ty| self.known(ty, args)).collect())
     }
 
+    /// The types of what a function without a name has captured. Nothing if it cannot be checked yet.
+    fn captured(&self, own: &OwnFunc) -> Option<Vec<Ty>> {
+        let graph = match own.home {
+            Home::Func(id) => self.known_func(id)?,
+            Home::Const(id) => self.const_(id),
+        };
+        let path = graph.find(own.number)?;
+        let whole = graph.generator.as_ref().map_or(graph, |generator| &generator.next);
+        let inside = path.iter().fold(whole, |graph, index| &graph.closures[*index]);
+        Some(inside.captures.iter().map(|id| self.known(&inside.locals[*id].ty, &own.args)).collect())
+    }
+
     /// For something that is written once for all tuples or records: the shape of the one in these arguments, and the arguments of the function for that shape.
     fn shape_of(&self, id: FuncId, args: &[Ty]) -> Option<(PartsShape, Vec<Ty>)> {
         let whole = self.env.any_shape(id)?;
