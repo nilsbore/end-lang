@@ -1759,7 +1759,56 @@ main case. A type with a method `next` already does this. It could be added to A
 are returned.
 
 **Design D: a trait for each kind of function, as in Rust,** with `for F: ChangingCall[A, B]`. It is the most general and
-avoids calls through pointers. But every function that takes one becomes generic, and code gets larger.
+avoids calls through pointers. But every function that takes one becomes generic, and code gets larger. Something like this was made later, see the next part.
+
+#### A type for each function
+
+**Done (2027-01-02), on a branch of its own (`claude/function-types`), to compare it with functions that are only borrowed (`claude/given-functions`).** Decided with the user: a function type in a signature works like a trait there, and `dyn` like for every other type.
+
+```python
+def twice(f: (i32) -> i32) -> (i32) -> i32 = fn(x) => f(f(x))                       # any function, and one that only `twice` knows
+def type Button = {label: String, action: dyn () -> ()}                             # on the heap
+def button(label: String, action: () -> ()) -> Button = {label, action.dyn}
+```
+
+| | `x: Show` | `f: (A) -> B` |
+|---|---|---|
+| As a parameter | any type with the trait | any type that can be called like this |
+| With a name | `for T: Show` | `for F: (A) -> B` |
+| As a result | `-> Show`, one type that others do not know | `-> (A) -> B` |
+| Different ones in a list or field | `dyn Show`, made with `.dyn` | `dyn (A) -> B`, made with `.dyn` |
+
+**How it works**
+
+- Each `fn(x) => ...` has a type of its own (`Ty::Own`), whose values are what it has captured. So it is a record, and a call goes right to its function. Both are nothing new to the rules of the last form and the proof, which did not have to change
+- It can be kept, returned and stored without the heap, if the type says for which function: `Mapped[I, T, U, F]` of an iterator has it inside
+- A parameter that is a function can still be copied without a word, as before. So nobody has to write `given`, and nothing spreads to callers
+- `mut (A) -> B` is the same for functions that can change something. One that does has no type of its own yet, and is passed as an address, as before. All of these share one version
+- `dyn (A) -> B` is what `(A) -> B` was. For C and methods of traits, there is also `mut dyn (A) -> B`, for which nobody writes `.dyn`
+
+**What came out**
+
+- **How fast it is,** in ms, compared with the version before. The first two columns are in `claude/given-functions`:
+
+  | | Before | `mut` on the stack | Borrowed on the stack | A type for each |
+  |---|---|---|---|---|
+  | `borrowed_functions`: parameters without `mut` | 36.2 | 37.6 | 22.7 (-37 %) | 16.1 (-55 %) |
+  | `functions`: `any` and `fold` | 70.3 | 55.6 (-21 %) | 55.6 (-21 %) | 52.2 (-26 %) |
+  | `kept_functions`: iterators, and one that is returned | 22.6 | 21.7 (-4 %) | 22.7 | 15.5 (-32 %) |
+  | `pools`, `words`, and JSON | | within 5 % | within 3 % | within 4 % |
+
+- **The compiler** is 1 to 3 % slower when it checks `site` and `backup`, and builds them in the same time. The programs are around 1 % larger. A large function that takes another one is there once for each, so `std.server` passes on a `.dyn`
+- **What has to be written:** nothing where a function is only passed, which is by far the most common. `dyn` is in the types of 14 lines of the library, and `.dyn` at 30 places of it and 92 of the examples. Most of these are in records of functions, such as the `Store` of `backup` and the `Wire` of `std.headers`, and in lists of them:
+  `("GET", "/", (fn(request) => ...).dyn)` for each route of a server is the worst
+- **The iterators need more traits:** a method of a trait cannot have type parameters, so `filter` and `any` moved out of `Iterator` into `HasFilter` and `HasTest`, which have one for the function, like `HasMap` and `HasFold`
+- **Types with functions in them cannot be written,** such as `Filtered[Range, i32, ...]`. `-> Iterate[i32]` is for that. Two different ones need a `dyn Iterate[i32]`, where there could be an `A | B` before
+- Functions in what a trait offers, with any number of arguments, or in a `const` are still a `dyn` inside, and so on the heap
+
+**Open**
+
+- [ ] The same for functions that change something. Their record would have addresses in it, which needs a rule in both checkers, as `claude/given-functions` has for functions on the stack. That one could be used here too
+- [ ] Routes of `std.server` without `.dyn`, such as by a function `route("GET", "/", fn(request) => ...)`, which puts it on the heap by itself
+- [ ] Types of their own in what a trait offers
 
 M3 comes before M4 on purpose. It tests the typed tree and backend while they are still simple, and
 the ownership work can then be checked by running programs instead of only by reading traces.

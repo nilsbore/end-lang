@@ -2574,8 +2574,9 @@ impl<'a> BodyChecker<'a> {
         if self.hidden.as_ref().map_or(false, |hidden| self.infer.shallow(hidden) == *ty) && self.hides.is_some() {
             return self.hides.clone();
         }
-        let asked = self.obligations.iter().rev().filter(|obligation| self.infer.shallow(&obligation.ty) == *ty);
-        asked.filter_map(|obligation| obligation.bound.ty.clone()).map(|ty| self.infer.shallow(&ty)).find(|ty| matches!(ty, Ty::Func(..)))
+        // Most bounds are about something else, and there can be hundreds.
+        let asked = self.obligations.iter().rev().filter(|obligation| matches!(obligation.bound.ty, Some(Ty::Func(..))));
+        asked.filter(|obligation| self.infer.shallow(&obligation.ty) == *ty).map(|obligation| obligation.bound.ty.clone().expect("it was just looked at")).next()
     }
 
     /// The same for a parameter, which can be `mut`.

@@ -526,7 +526,9 @@ impl<'a> ModuleWriter<'a> {
         if types.iter().map(size).sum::<usize>() > MAX_TYPE_SIZE {
             let what = match &instance {
                 Instance::Func(id, _) | Instance::Borrowing(id, _) | Instance::Next(id, _) => {
-                    format!("this needs versions of `{}` for infinitely many types", env.func(*id).name)
+                    let has_function = types.iter().any(|ty| ty.any(&mut |ty| matches!(ty, Ty::Own(_))));
+                    let advice = if has_function { ". If it calls itself with another function each time, let it take a `dyn (A) -> B`, and pass on a `.dyn`" } else { "" };
+                    format!("this needs versions of `{}` for infinitely many types{}", env.func(*id).name, advice)
                 }
                 Instance::Closure(..) | Instance::Direct(_) => "this needs versions of a function for infinitely many types".to_string(),
                 _ => "this type contains infinitely many other types".to_string(),
