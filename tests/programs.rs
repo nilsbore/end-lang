@@ -940,7 +940,7 @@ fn constants_change_with_the_functions_that_they_use() {
     program.write("main.end", "from a import x\ndef main() -> () = print(x + 1)\n");
     program.prints("4\n", 1, 1);
     // A function in a constant, also one that belongs to another module
-    program.write("c.end", "export def g() -> i32 = adders[0](5)\ndef adders: Vec[(i32) -> i32] = [adder(1)]\ndef adder(n: i32) -> (i32) -> i32 = fn(x) => x + n\n");
+    program.write("c.end", "export def g() -> i32 = adders[0](5)\ndef adders: Vec[dyn (i32) -> i32] = [adder(1).dyn]\ndef adder(n: i32) -> (i32) -> i32 = fn(x) => x + n\n");
     program.prints("8\n", 2, 1);
     // Now it is computed later.
     program.write("a.end", "from b import f\nexport def lazy x: i32 = f(1)\nexport def y: i32 = 2 * 3\n");

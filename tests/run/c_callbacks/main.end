@@ -4,15 +4,15 @@ def type Box without copy = c
 def make(n: i32) -> Box = c
 def value(box: Box) -> i32 = c
 def add(box: Box, n: i32) -> () = c
-def each(count: i32, f: mut (i32) -> bool) -> i32 = c
-def words(text: String, f: mut (String, i64) -> ()) -> () = c
-def every(a: i8, b: bool, f: (i8, bool, char, f64, u16) -> u8) -> i32 = c
-def bytes(f: (Vec[u8]) -> ()) -> () = c
-def sorted(numbers: Vec[i32], before: (i32, i32) -> bool) -> Vec[i32] = c
-def with(box: Box, f: mut (Box, Option[Box]) -> i32) -> i32 = c
-def two(f: () -> i32, g: mut (i32) -> ()) -> () = c
+def each(count: i32, f: mut dyn (i32) -> bool) -> i32 = c
+def words(text: String, f: mut dyn (String, i64) -> ()) -> () = c
+def every(a: i8, b: bool, f: dyn (i8, bool, char, f64, u16) -> u8) -> i32 = c
+def bytes(f: dyn (Vec[u8]) -> ()) -> () = c
+def sorted(numbers: Vec[i32], before: dyn (i32, i32) -> bool) -> Vec[i32] = c
+def with(box: Box, f: mut dyn (Box, Option[Box]) -> i32) -> i32 = c
+def two(f: dyn () -> i32, g: mut dyn (i32) -> ()) -> () = c
 # Nobody uses this one
-def unused(f: () -> ()) -> () = c
+def unused(f: dyn () -> ()) -> () = c
 
 def main() -> () =
     let sum = 0
@@ -25,12 +25,12 @@ def main() -> () =
     words("Grüße an alle", fn(word, at) => found.mut.push(at.toString() + word))
     print(found)
 
-    print(every(-5, true, fn(a, b, c, d, e) =>
+    print(every(-5, true, (fn(a, b, c, d, e) =>
         print((a, b, c, d, e))
-        250))
-    bytes(fn(all) => print(all))
+        250).dyn))
+    bytes((fn(all) => print(all)).dyn)
     let factor = -1
-    print(sorted([3, 1, 2], fn(a, b) => a * factor < b * factor))
+    print(sorted([3, 1, 2], (fn(a, b) => a * factor < b * factor).dyn))
     print(each(3, isSmall))
 
     # A handle that C passes on can be used, and shared
@@ -43,7 +43,7 @@ def main() -> () =
         | Some(it) => value(it) * 100
         | None => value(own))
     print((result, value(box), value(kept[0])))
-    two(fn() => 7, fn(n) => sum = n)
+    two((fn() => 7).dyn, fn(n) => sum = n)
     print(sum)
 
     # C calls the program, which calls C, and so on

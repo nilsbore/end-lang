@@ -2,7 +2,7 @@
 # this part is computed again when the state changes.
 
 # Knows who reads what. All copies mean the same one.
-export def type Ui = {private core: Mutex[Core], private wake: () -> ()}
+export def type Ui = {private core: Mutex[Core], private wake: dyn () -> ()}
 
 def type Core without copy = {
     next: i32,
@@ -18,7 +18,7 @@ def type Core without copy = {
 # `wake` is called when something becomes outdated, possibly on another thread. Whoever shows the interface should refresh it soon then.
 export def Ui.new(wake: given () -> ()) -> Ui =
     let core = Core(next = 0, current = 0, reads = None, readers = Map.new(), outdated = Set.new())
-    {core = Mutex.new(core.give), wake.give}
+    {core = Mutex.new(core.give), wake.give.dyn}
 
 export def Ui.newId(self: Ui) -> i32 = self.core.change(fn(core) =>
     core.next += 1
@@ -90,11 +90,11 @@ def State[T].changed(self: State[T]) -> () for T: type =
     if is_first: self.ui.wake()
 
 # Access to a state, or to a part of one, for a view that does not need to know where it is.
-export def type Binding for T: type = {get: () -> T, change: ((mut T) -> ()) -> ()}
+export def type Binding for T: type = {get: dyn () -> T, change: dyn (dyn (mut T) -> ()) -> ()}
 
 export def State[T].binding(self: State[T]) -> Binding[T] for T: type =
-    {get = fn() => self.get(), change = fn(f) => self.change(f)}
+    {get = (fn() => self.get()).dyn, change = (fn(f) => self.change(f)).dyn}
 
 export def Binding[T].part(self: Binding[T], get: (T) -> U, change: (mut T, (mut U) -> ()) -> ()) -> Binding[U]
     for T: type, U: type =
-    {get = fn() => get(self.get()), change = fn(f) => self.change(fn(whole) => change(whole.mut, f))}
+    {get = (fn() => get(self.get())).dyn, change = (fn(f) => self.change((fn(whole) => change(whole.mut, f)).dyn)).dyn}

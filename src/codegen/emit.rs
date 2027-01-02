@@ -57,6 +57,8 @@ pub enum Instance {
     Next(FuncId, Vec<Ty>),
     /// A function without a name.
     Closure(ClosureId, Vec<Ty>),
+    /// One that has a type of its own, as a function whose first parameter is a value of that type.
+    Direct(Box<OwnFunc>),
     Const(ConstId),
     /// A method of a trait for an `A | B`, which calls the one of the type that the value has.
     Choose(TraitRef, usize, Ty),
@@ -103,6 +105,15 @@ pub struct ClosureId {
 }
 
 impl ClosureId {
+    /// The one that has this type.
+    pub fn of(program: &Program, own: &OwnFunc) -> ClosureId {
+        let (definition, graph) = match own.home {
+            Home::Func(id) => (Definition::Func(id), program.func(id)),
+            Home::Const(id) => (Definition::Const(id), program.const_(id)),
+        };
+        ClosureId { definition, shape: None, path: graph.find(own.number).expect("its type comes from there") }
+    }
+
     fn module(&self) -> usize {
         match self.definition {
             Definition::Func(id) => id.module,
@@ -221,6 +232,10 @@ impl ModuleWriter<'_> {
                         Definition::Func(id) => (id.module, env.func(id).span.clone()),
                         Definition::Const(id) => (id.module, env.const_(id).span.clone()),
                     },
+                    Instance::Direct(own) => match own.home {
+                        Home::Func(id) => (id.module, env.func(id).span.clone()),
+                        Home::Const(id) => (id.module, env.const_(id).span.clone()),
+                    },
                     Instance::Dyn(..) => (writer.module, 0..0),
                     Instance::Choose(trait_, ..) => (trait_.id.module, 0..0),
                     Instance::Retain(ty)
@@ -316,6 +331,7 @@ impl<'a> ModuleWriter<'a> {
                 format!("borrowing {}", self.symbol(&Instance::Func(*id, args.clone())))
             }
             Instance::Next(id, args) => format!("next {}", self.symbol(&Instance::Func(*id, args.clone()))),
+            Instance::Direct(own) => format!("direct {}", self.program.env.symbol(&Ty::Own(own.clone()))),
             Instance::Closure(id, args) => {
                 let definition = match id.definition {
                     // With the tuple or record again, whose names belong to the symbol.
@@ -371,7 +387,7 @@ impl<'a> ModuleWriter<'a> {
                 let params = params.map(|param| (self.program.known(&param.ty, args), passing(param)));
                 Signature {
                     params: params.collect(),
-                    lent: def.params.iter().map(|param| param.ty.is_changing()).collect(),
+                    lent: def.params.iter().map(|param| param.ty.subst(args).is_changing()).collect(),
                     result: self.program.known(&def.result, args),
                     gives_mut: is_mut(&def.result_permission),
                     is_value: false,
@@ -385,7 +401,7 @@ impl<'a> ModuleWriter<'a> {
                 let params = params.map(|param| (param.ty.subst(args).erased(), passing(param)));
                 Signature {
                     params: params.collect(),
-                    lent: member.params.iter().map(|param| param.ty.is_changing()).collect(),
+                    lent: member.params.iter().map(|param| param.ty.subst(args).is_changing()).collect(),
                     result: member.result.subst(args).erased(),
                     gives_mut: is_mut(&member.result_permission),
                     is_value: false,
@@ -411,6 +427,13 @@ impl<'a> ModuleWriter<'a> {
                 let state = Ty::Hidden(*id, args.clone());
                 Signature { params: vec![(state, Passing::Mut)], lent: vec![false], result, gives_mut: false, is_value: false, is_placed: false }
             }
+            Instance::Direct(own) => {
+                let mut signature = self.signature(&Instance::Closure(ClosureId::of(self.program, own), own.args.clone()));
+                signature.params.insert(0, (Ty::Own(own.clone()), Passing::Borrow));
+                signature.lent.insert(0, false);
+                signature.is_value = false;
+                signature
+            }
             Instance::Closure(id, args) => {
                 let whole = id.whole(self.program);
                 let graph = id.inside(&whole);
@@ -422,7 +445,7 @@ impl<'a> ModuleWriter<'a> {
                 let params = graph.locals[..graph.params].iter();
                 Signature {
                     params: params.map(|local| (ty(local), passing(local))).collect(),
-                    lent: graph.locals[..graph.params].iter().map(|local| local.ty.is_changing()).collect(),
+                    lent: graph.locals[..graph.params].iter().map(|local| local.ty.subst(args).is_changing()).collect(),
                     result: ty(&graph.locals[graph.result()]),
                     gives_mut: false,
                     is_value: true,
@@ -445,7 +468,7 @@ impl<'a> ModuleWriter<'a> {
                         if let DynPart::Method(_) = part {
                             params[0].0 = boxed();
                         }
-                        Signature { lent: member.params.iter().map(|param| param.ty.is_changing()).collect(), ..plain(params, member.result.subst(&args).erased()) }
+                        Signature { lent: member.params.iter().map(|param| param.ty.subst(&args).is_changing()).collect(), ..plain(params, member.result.subst(&args).erased()) }
                     }
                 }
             }
@@ -489,6 +512,7 @@ impl<'a> ModuleWriter<'a> {
         let (types, home): (&[Ty], usize) = match &instance {
             Instance::Func(id, args) | Instance::Borrowing(id, args) | Instance::Next(id, args) => (args, id.module),
             Instance::Const(id) => (&[], if self.program.is_inlined(*id) { self.module } else { CONSTANTS }),
+            Instance::Direct(own) => (&own.args, self.module),
             Instance::Closure(id, args) => (args, if let Definition::Const(_) = id.definition { CONSTANTS } else { id.module() }),
             Instance::Dyn(_, types) => (types, self.module),
             Instance::Choose(_, _, ty)
@@ -502,9 +526,11 @@ impl<'a> ModuleWriter<'a> {
         if types.iter().map(size).sum::<usize>() > MAX_TYPE_SIZE {
             let what = match &instance {
                 Instance::Func(id, _) | Instance::Borrowing(id, _) | Instance::Next(id, _) => {
-                    format!("this needs versions of `{}` for infinitely many types", env.func(*id).name)
+                    let has_function = types.iter().any(|ty| ty.any(&mut |ty| matches!(ty, Ty::Own(_))));
+                    let advice = if has_function { ". If it calls itself with another function each time, let it take a `dyn (A) -> B`, and pass on a `.dyn`" } else { "" };
+                    format!("this needs versions of `{}` for infinitely many types{}", env.func(*id).name, advice)
                 }
-                Instance::Closure(..) => "this needs versions of a function for infinitely many types".to_string(),
+                Instance::Closure(..) | Instance::Direct(_) => "this needs versions of a function for infinitely many types".to_string(),
                 _ => "this type contains infinitely many other types".to_string(),
             };
             return Err(what);
@@ -525,9 +551,8 @@ impl<'a> ModuleWriter<'a> {
             }
         }
         // Every module has its own copy of these, and the linker keeps one.
-        // Functions without a name are only known in their own module. A constant that has one has a copy of it, which `read` knows of.
-        let is_kept = self.module == CONSTANTS && matches!(instance, Instance::Closure(..));
-        let is_copied = is_kept || !types.is_empty() || matches!(instance, Instance::Borrowing(..));
+        // Functions without a name are only known in their own module. If something that is copied has one, it is copied with that, and so it is for a constant, which `read` knows of.
+        let is_copied = !types.is_empty() || matches!(instance, Instance::Borrowing(..) | Instance::Direct(_) | Instance::Closure(..));
         if is_copied || home == self.module {
             self.request(instance);
         } else {
@@ -717,7 +742,7 @@ impl<'a> ModuleWriter<'a> {
                 let linkage = if args.is_empty() { "internal " } else { "linkonce_odr " };
                 self.define(linkage, &symbol, &symbol, &signature, code)
             }
-            Instance::Choose(..) | Instance::Borrowing(..) => {
+            Instance::Choose(..) | Instance::Borrowing(..) | Instance::Direct(_) => {
                 let signature = self.signature(instance);
                 let code = self.compile(instance, &symbol, &signature)?;
                 self.define("linkonce_odr ", &symbol, &symbol, &signature, code)
@@ -748,6 +773,7 @@ impl<'a> ModuleWriter<'a> {
         let whole = |definition: Definition, shape: Option<PartsShape>| ClosureId { definition, shape, path: Vec::new() };
         let made;
         let own;
+        let inside;
         let found: Graph;
         let (graph, definition, args): (&ir::Function, Option<ClosureId>, &[Ty]) = match instance {
             Instance::Func(id, args) => {
@@ -764,6 +790,14 @@ impl<'a> ModuleWriter<'a> {
             Instance::Closure(id, args) => {
                 found = id.whole(program);
                 (id.inside(&found), Some(id.clone()), args)
+            }
+            Instance::Direct(own) => {
+                let id = ClosureId::of(program, own);
+                found = id.whole(program);
+                // The functions inside of this one are found by where it is written.
+                inside = id.inside(&found);
+                made = inside.with_captured(Ty::Own(own.clone()));
+                return build::build(self, &made, Some(&id), &own.args, symbol.to_string(), signature, Some(inside));
             }
             Instance::Choose(trait_, member, ty) => {
                 made = build::choosing(signature, trait_, *member, ty);
@@ -787,7 +821,7 @@ impl<'a> ModuleWriter<'a> {
             }
             _ => unreachable!("only the compiler knows what these do"),
         };
-        build::build(self, graph, definition.as_ref(), args, symbol.to_string(), signature)
+        build::build(self, graph, definition.as_ref(), args, symbol.to_string(), signature, None)
     }
 
     /// The name of the table that a `DynPart::Table` gives.
@@ -850,6 +884,10 @@ impl<'a> ModuleWriter<'a> {
             Instance::Closure(id, _) => match id.definition {
                 Definition::Func(id) => env.written(id).module,
                 Definition::Const(id) => constant(&id),
+            },
+            Instance::Direct(own) => match own.home {
+                Home::Func(id) => env.written(id).module,
+                Home::Const(id) => constant(&id),
             },
             _ => self.module,
         }

@@ -8,7 +8,7 @@ def answer: i32 = 42
 
 def times(a: T, b: T) -> T for T: Multiply = a.multiply(b)
 
-def times_lambda: (i32, i32) -> i32 = fn(a, b) => a * b
+def times_lambda: dyn (i32, i32) -> i32 = (fn(a, b) => a * b).dyn
 
 # A function can give a function, which keeps what it uses
 def add_to(n: i32) -> (i32) -> i32 = fn(x) => x + n

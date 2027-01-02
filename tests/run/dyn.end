@@ -17,15 +17,15 @@ def numbers: dyn Iterate[i32] = range(0, 3).dyn
 def describe(f: (dyn Show) -> String, x: dyn Show) -> String = f(x)
 
 # With functions that change something outside
-def trait Each for T: type = {each: (T, mut (i32) -> ()) -> (), both: (T, (i32) -> i32, mut (i32) -> i32) -> i32}
+def trait Each for T: type = {each: (T, mut dyn (i32) -> ()) -> (), both: (T, dyn (i32) -> i32, mut dyn (i32) -> i32) -> i32}
 def type Numbers without copy = {all: Vec[i32]}
 open Each & Numbers
-def each(self: Numbers, f: mut (i32) -> ()) -> () = for x in self.all: f(x)
-def both(self: Numbers, f: (i32) -> i32, g: mut (i32) -> i32) -> i32 = f(g(1))
+def each(self: Numbers, f: mut dyn (i32) -> ()) -> () = for x in self.all: f(x)
+def both(self: Numbers, f: dyn (i32) -> i32, g: mut dyn (i32) -> i32) -> i32 = f(g(1))
 close Each & Numbers
 open Each & Circle
-def each(self: Circle, f: mut (i32) -> ()) -> () = f(self.size)
-def both(self: Circle, f: (i32) -> i32, g: mut (i32) -> i32) -> i32 = g(f(1))
+def each(self: Circle, f: mut dyn (i32) -> ()) -> () = f(self.size)
+def both(self: Circle, f: dyn (i32) -> i32, g: mut dyn (i32) -> i32) -> i32 = g(f(1))
 close Each & Circle
 
 def main() -> () =
@@ -58,5 +58,5 @@ def main() -> () =
     let change = fn(n: i32) -> i32 =>
         sum += 100
         n * 2
-    let found = many.both(fn(n) => n + 1, change) * 10 + either.both(fn(n) => n + 1, change)
+    let found = many.both((fn(n) => n + 1).dyn, change) * 10 + either.both((fn(n) => n + 1).dyn, change)
     print(sum, found)

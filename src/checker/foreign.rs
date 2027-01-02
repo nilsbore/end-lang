@@ -115,7 +115,11 @@ pub fn check(env: &Env, id: FuncId) -> Vec<Diagnostic> {
     if !matches!(def.owner, Owner::Module) || def.is_test {
         error("only a function without a type can be written in C. Call it from the method".to_string(), &def.span);
     } else if !def.generics.is_empty() {
-        error("a function that is written in C cannot have type parameters".to_string(), &def.span);
+        let message = match def.generics.iter().any(|param| param.is_implicit && param.is_function()) {
+            true => "C cannot get a function of any type. Write a `dyn (A) -> B`, or a `mut dyn (A) -> B` if it can change something",
+            false => "a function that is written in C cannot have type parameters",
+        };
+        error(message.to_string(), &def.span);
     } else {
         for param in &def.params {
             let is_function = matches!(param.ty.unheld(), Ty::Func(..));

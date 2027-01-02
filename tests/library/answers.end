@@ -1,5 +1,5 @@
 # Servers for the tests of HTTP
-from std.server import startServer, routes, Server, Request, Response, answerWire, Unreachable
+from std.server import startServer, route, routes, Server, Request, Response, answerWire, Unreachable
 from std.net import listen, Address
 from std.tls import answerTls, Identity
 from std.https import startSecureServer
@@ -28,35 +28,35 @@ export def key: String = join([
 ], "\n") + "\n"
 
 export def app() -> (Request) -> Response = routes([
-    ("GET", "/", fn(_) => Response.text("home")),
-    ("GET", "/users/{name}", fn(request) => Response.text(
+    route("GET", "/", fn(_) => Response.text("home")),
+    route("GET", "/users/{name}", fn(request) => Response.text(
         request.method + " " + request.part("name") + " " + request.query.toString() + " " + request.headers.get("authorization").or(""))),
-    ("POST", "/echo", fn(request) => Response.text(
+    route("POST", "/echo", fn(request) => Response.text(
         request.method + " " + request.headers.get("Content-Type").or("") + " " + request.headers.get("x-test").or("") + " " + request.text().or("?"))),
-    ("POST", "/form", fn(request) => Response.text(request.form().or([]).toString())),
+    route("POST", "/form", fn(request) => Response.text(request.form().or([]).toString())),
     # Which connection this came through
-    ("GET", "/peer", fn(request) => Response.text(request.peer.port.toString())),
-    ("GET", "/peer/moved", fn(_) => Response.redirect("/peer")),
-    ("POST", "/peer", fn(request) => Response.text(request.peer.port.toString() + " " + request.body.len().toString())),
-    ("GET", "/parts", fn(_) => Response.stream("text/plain", fn(out) =>
+    route("GET", "/peer", fn(request) => Response.text(request.peer.port.toString())),
+    route("GET", "/peer/moved", fn(_) => Response.redirect("/peer")),
+    route("POST", "/peer", fn(request) => Response.text(request.peer.port.toString() + " " + request.body.len().toString())),
+    route("GET", "/parts", fn(_) => Response.stream("text/plain", fn(out) =>
         for i in range(0, 5): out.write("part " + i.toString() + "\n")?
         out.write("")?
         Ok(()))),
-    ("GET", "/cut", fn(_) => Response.stream("text/plain", fn(out) =>
+    route("GET", "/cut", fn(_) => Response.stream("text/plain", fn(out) =>
         out.write("half")?
         Err({message = "this went wrong"}))),
-    ("GET", "/events", fn(_) => Response.events(fn(out) =>
+    route("GET", "/events", fn(_) => Response.events(fn(out) =>
         let count = 0
         while true:
             out.event("tick", count.toString() + "\nü")?
             count = count + 1
             sleep(milliseconds(5)))),
-    ("GET", "/large", fn(_) => Response.bytes("application/octet-stream", "x".repeat(3000000).bytes())),
-    ("GET", "/old/{name...}", fn(request) => Response.of(301).header("Location", "../users/" + request.part("name"))),
-    ("POST", "/see", fn(_) => Response.redirect("/users/see")),
-    ("POST", "/again", fn(_) => Response.of(307).header("Location", "/echo")),
-    ("GET", "/circle", fn(_) => Response.redirect("/circle")),
-    ("GET", "/other", fn(request) => Response.redirect("http://127.0.0.1:" + request.find("port").or("") + "/users/from")),
+    route("GET", "/large", fn(_) => Response.bytes("application/octet-stream", "x".repeat(3000000).bytes())),
+    route("GET", "/old/{name...}", fn(request) => Response.of(301).header("Location", "../users/" + request.part("name"))),
+    route("POST", "/see", fn(_) => Response.redirect("/users/see")),
+    route("POST", "/again", fn(_) => Response.of(307).header("Location", "/echo")),
+    route("GET", "/circle", fn(_) => Response.redirect("/circle")),
+    route("GET", "/other", fn(request) => Response.redirect("http://127.0.0.1:" + request.find("port").or("") + "/users/from")),
 ])
 
 export def startApp() -> Result[Server, Unreachable] = startServer("127.0.0.1", 0, app())
@@ -103,7 +103,7 @@ export def answerSecurely(count: i32) -> (u16, Task[()]) =
                 match (own.accept(), Identity.of(certificate, key)):
                 | (Some(connection), Ok(identity)) => match answerTls(connection.share, identity, seconds(20)):
                     | Ok(secure) =>
-                        let wire: Wire = {read = fn() => secure.read(), write = fn(bytes) => secure.writeBytes(bytes)}
+                        let wire: Wire = {read = (fn() => secure.read()).dyn, write = (fn(bytes) => secure.writeBytes(bytes)).dyn}
                         answerWire(wire.give, connection.peer, 1000, app())
                     | Err(_) => ()
                 | _ => panic("this does not work"))

@@ -17,7 +17,7 @@ def main() -> Result[(), {message: String}] =
     let slow = Label.new("A task is running")
     spawn(fn() =>
         sleep(milliseconds(500))
-        later(fn() => slow.set("The task is done")))
+        later((fn() => slow.set("The task is done")).dyn))
 
     let window = Window.new("End", 360, 240)
     let done = Button.new("Close")

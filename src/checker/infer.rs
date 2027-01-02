@@ -148,6 +148,12 @@ impl<'a> Infer<'a> {
                 return if self.is_copied(&inner) { inner } else { Ty::held(*hold, inner) };
             }
         }
+        // One that changes nothing is only itself.
+        if let Ty::Held(Hold::Mut, inner) = ty {
+            if let (Ty::Meta(_), own @ Ty::Own(_)) = (&**inner, self.shallow(inner)) {
+                return own;
+            }
+        }
         ty.clone()
     }
 
@@ -300,6 +306,9 @@ impl<'a> Infer<'a> {
             }
             (Ty::Func(a_params, a_result), Ty::Func(b_params, b_result)) => {
                 self.unify_all(a_params, b_params) && self.unify(a_result, b_result)
+            }
+            (Ty::Own(a), Ty::Own(b)) => {
+                (a.home, a.number) == (b.home, b.number) && self.unify_all(&a.args, &b.args) && self.unify_all(&a.params, &b.params) && self.unify(&a.result, &b.result)
             }
             (Ty::Named(a, a_args), Ty::Named(b, b_args)) if a == b => {
                 self.unify_all(a_args, b_args)
@@ -699,6 +708,10 @@ impl<'a> Infer<'a> {
                 return types.iter().all(|ty| self.satisfies(ty, bound));
             }
         }
+        // It can be any type with this, and not only a `dyn`.
+        if let (Some(Kind::Any), Ty::Func(..)) = (self.open_kind(ty), self.shallow(bound)) {
+            return true;
+        }
         let before = std::mem::replace(&mut self.in_place, true);
         let result = self.coerce(ty, bound);
         self.in_place = before;
@@ -713,6 +726,8 @@ impl<'a> Infer<'a> {
             (Ty::Held(Hold::Mut, from), Ty::Held(Hold::Mut, to)) => self.coerce_functions(from, to),
             (Ty::Held(Hold::Mut, _), _) => matches!(to, Ty::Error | Ty::Never),
             (Ty::Func(..), Ty::Func(..)) => self.coerce_functions(&from, &to),
+            // Generic code only calls it.
+            (Ty::Own(own), Ty::Func(..)) if self.in_place => self.coerce_functions(&own.shape(), &to),
             (Ty::Meta(_), Ty::Held(Hold::Mut, to)) => self.unify(&from, to),
             (Ty::Meta(_), Ty::Union(types)) if matches!(self.open_kind(&from), Some(Kind::Int | Kind::Float)) => {
                 match self.number_in(&from, types) {
@@ -763,6 +778,8 @@ impl<'a> Infer<'a> {
                 None => false,
             },
             (Ty::Param(a), Ty::Param(b)) if a == b => true,
+            // That only says what it can do. To be any function, it has to go on the heap first.
+            (Ty::Param(_) | Ty::Hidden(..), Ty::Func(..)) if !self.in_place => false,
             (Ty::Param(param), _) => {
                 match self.generics.get(param.index).and_then(|param| param.bound.ty.clone()) {
                     Some(bound) => self.coerce(&bound, &to),
@@ -778,6 +795,19 @@ impl<'a> Infer<'a> {
         }
     }
 
+    /// The parameters and the result of everything that can be called, as a `Ty::Func`.
+    pub fn function_shape(&self, ty: &Ty) -> Option<Ty> {
+        match self.shallow(ty) {
+            ty @ Ty::Func(..) => Some(ty),
+            Ty::Own(own) => Some(own.shape()),
+            Ty::Held(_, ty) => self.function_shape(&ty),
+            Ty::Param(param) => self.function_shape(self.generics.get(param.index)?.bound.ty.as_ref()?),
+            Ty::Hidden(id, args) => self.function_shape(self.hidden_bound(id, &args).ty.as_ref()?),
+            ty @ Ty::Named(..) => self.facts(&ty).base.filter(|base| matches!(base, Ty::Func(..))),
+            _ => None,
+        }
+    }
+
     /// What is known about the result of a function that is only `-> Show`.
     pub fn hidden_bound(&self, id: FuncId, args: &[Ty]) -> Bound {
         let bound = self.env.func(id).hides.as_ref().map(|bound| bound.subst(args)).unwrap_or_default();
@@ -785,7 +815,7 @@ impl<'a> Infer<'a> {
     }
 
     /// Parameters are borrowed anyway. So an `(A) -> B` can be called with a `ref A`, which is the same when a program runs.
-    fn coerce_functions(&mut self, from: &Ty, to: &Ty) -> bool {
+    pub fn coerce_functions(&mut self, from: &Ty, to: &Ty) -> bool {
         let (from, to) = (self.shallow(from), self.shallow(to));
         let (Ty::Func(params, result), Ty::Func(needed, given)) = (&from, &to) else {
             return self.unify(&from, &to);
@@ -930,7 +960,7 @@ impl<'a> Infer<'a> {
         let Some(bound) = param.tuple().cloned() else { return Vec::new() };
         let candidates = self.env.impls_of.get(&trait_.id).cloned().unwrap_or_default();
         // Stands for a value of the tuple.
-        let part = Ty::Param(Param { index: self.generics.len(), name: param.name.clone() });
+        let part = Ty::Param(Param { index: self.generics.len(), name: param.name.clone(), is_function: false });
         self.generics.to_mut().push(GenericParam { bound, parts: None, ..param });
         let mut found = Vec::new();
         for id in candidates {
@@ -1170,7 +1200,7 @@ impl<'a> Infer<'a> {
             (Ty::Param(param), _) if self.generics[param.index].parts.as_ref().map_or(false, |(other, _)| *other == kind) => {
                 // Stands for one of them.
                 let param = self.generics[param.index].clone();
-                let part = Ty::Param(Param { index: self.generics.len(), name: offers::part_name("each value").into() });
+                let part = Ty::Param(Param { index: self.generics.len(), name: offers::part_name("each value").into(), is_function: false });
                 let bound = param.parts.clone().map(|(_, bound)| bound).unwrap_or_default();
                 self.generics.to_mut().push(GenericParam { name: offers::part_name("each value").into(), bound, parts: None, ..param });
                 let problem = self.unsatisfied(&part, each);
@@ -1455,6 +1485,15 @@ impl<'a> Infer<'a> {
                 return ". Each of these parameters can have another type. For the same one, write `a: T, b: T` with a bound such as `for T: Show`".to_string();
             }
         }
+        // A type can also be a name for any function.
+        if let (Some(needed), false, Some(shape)) = (self.function_shape(&to), matches!(to, Ty::Own(_) | Ty::Hidden(..) | Ty::Param(_)), self.function_shape(&from)) {
+            if !matches!(from, Ty::Func(..)) && self.attempt(|infer| infer.coerce_functions(&shape, &needed)) {
+                return ". Write `.dyn` after the function, in parentheses if it has no name. That puts it on the heap".to_string();
+            }
+        }
+        if let (true, Some(_)) = (matches!(from, Ty::Own(_)), self.function_shape(&to)) {
+            return ". Each function has a type of its own. To have any of several, put each on the heap with `.dyn`".to_string();
+        }
         if let Ty::Hidden(id, _) = &from {
             let name = &self.env.func(*id).name;
             return match &to {
@@ -1592,6 +1631,14 @@ impl<'a> Infer<'a> {
         let result = self.env.prelude_type("Result");
         if to.is_unit() && matches!(from.unheld(), Ty::Named(id, _) if Some(*id) == result) {
             return IGNORED_RESULT.to_string();
+        }
+        // Both would look the same.
+        let is_own = |ty: &Ty| ty.any(&mut |ty| matches!(ty, Ty::Own(_)));
+        if let (Ty::Own(_), Ty::Own(_)) = (to.unheld(), from.unheld()) {
+            return "expected the same function, found another one".to_string();
+        }
+        if is_own(&to) && is_own(&from) && self.env.show(&to) == self.env.show(&from) {
+            return format!("expected a {} with the same function in it, found one with another. Each function has a type of its own. Write `.dyn` after each of them, in parentheses if it has no name", show(&to));
         }
         let mut message = format!("expected {}, found {}", show(&to), show(&from));
         if let Some(difference) = self.namesakes(&to, &from) {
@@ -1751,6 +1798,9 @@ pub fn matches(pattern: &Ty, ty: &Ty, args: &mut Vec<Option<Ty>>) -> bool {
         }
         (Ty::Func(patterns, result), Ty::Func(types, ty)) => {
             all(patterns, types, args) && matches(result, ty, args)
+        }
+        (Ty::Own(a), Ty::Own(b)) => {
+            (a.home, a.number) == (b.home, b.number) && all(&a.args, &b.args, args) && all(&a.params, &b.params, args) && matches(&a.result, &b.result, args)
         }
         (Ty::Named(a, patterns), Ty::Named(b, types)) => a == b && all(patterns, types, args),
         (Ty::Dyn(a), Ty::Dyn(b)) => a.id == b.id && all(&a.args, &b.args, args),

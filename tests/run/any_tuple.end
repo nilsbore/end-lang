@@ -33,7 +33,7 @@ def (Change & T).change(self: mut T) -> () for T: tuple Change =
     const for x in self.mut: x.mut.change()
 
 # Leaving loops, and loops in loops
-def trait Loops for T: type = {pairs: (T, T) -> i32, second: (T) -> String, kept: (given T) -> i32, functions: (T) -> Vec[() -> bool]}
+def trait Loops for T: type = {pairs: (T, T) -> i32, second: (T) -> String, kept: (given T) -> i32, functions: (T) -> Vec[dyn () -> bool]}
 open Loops & T for T: tuple Equal
 def pairs(a: T, b: T) -> i32 =
     let same = 0
@@ -54,8 +54,8 @@ def kept(self: given T) -> i32 =
         for item in list.give:
             if item == x: n = n + 1
     n
-def functions(self: T) -> Vec[() -> bool] =
-    let all: Vec[() -> bool] = []
+def functions(self: T) -> Vec[dyn () -> bool] =
+    let all: Vec[dyn () -> bool] = []
     const for (i, x) in self.enumerate():
         let part = x.share
         all.mut.push(fn() => part == part and i < 2)

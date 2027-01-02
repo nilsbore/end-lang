@@ -92,7 +92,7 @@ def Client.keep(self: Client, url: Url, request: Request, link: given Link) -> (
     idle.mut.push({origin = url.origin(), trust = request.trust, limit = request.limit, since = Instant.now(), link = link.share}))
 
 # A connection for several requests at the same time
-def type Shared without copy = {number: i32, origin: String, trust: Trust, used: Instant, connection: Http2, is_quiet: () -> bool}
+def type Shared without copy = {number: i32, origin: String, trust: Trust, used: Instant, connection: Http2, is_quiet: dyn () -> bool}
 
 # For a server that nobody knows yet, the first request opens a connection, and others wait for that: one is enough for all of them if it knows HTTP/2.
 # If not, `is_open` lets everybody through.
@@ -126,7 +126,7 @@ def Client.keepShared(self: Client, url: Url, trust: Trust, connection: given Ht
     # Those that use the first one can still finish.
     if all.len() >= 32: all.mut.remove(0)
     let number = all.items().map(fn(one) => one.number).max().or(0) + 1
-    all.mut.push({number, origin = url.origin(), trust, used = Instant.now(), connection = connection.share, is_quiet = is_quiet.share}))
+    all.mut.push({number, origin = url.origin(), trust, used = Instant.now(), connection = connection.share, is_quiet.dyn}))
 
 # Something to ask for. Nothing is sent before `send`, `sendAny` or `download`, and each of them can be called several times.
 export def type Request without copy = {
@@ -475,10 +475,10 @@ def askShared(
         if not name.startsWith(":"): found.mut.add(name, value)
     let status = first(head, ":status").or("").toInt().or(0)
     let wire: Wire = {
-        read = fn() => exchange.read(limit).mapErr(fn(e) -> Lost => match named(e):
+        read = (fn() => exchange.read(limit).mapErr(fn(e) -> Lost => match named(e):
             | TimedOut(e) => e
-            | rest => ConnectionLost(message = rest.message)),
-        write = fn(_) => Ok(()),
+            | rest => ConnectionLost(message = rest.message))).dyn,
+        write = (fn(_) => Ok(())).dyn,
     }
     let link = link(wire.give, false, Headers.new(), fn() => false)
     link.ends_itself = true
@@ -489,12 +489,12 @@ def type Lost = ConnectionLost | TimedOut
 # A connection to a server, or to the proxy in between.
 def type Link without copy = {
     source: Source,
-    write: (Vec[u8]) -> Result[(), ConnectionLost | TimedOut],
+    write: dyn (Vec[u8]) -> Result[(), ConnectionLost | TimedOut],
     # For a proxy that needs to know the whole URL
     is_whole: bool,
     extra: Headers,
     # Whether it could be used for something else
-    is_quiet: () -> bool,
+    is_quiet: dyn () -> bool,
     # Without looking at the headers, what is read ends with the body.
     ends_itself: bool,
 }
@@ -529,18 +529,18 @@ def open_(url: Url, request: Request, is_shared: bool) -> Result[Opened, HttpErr
         # Whoever reads does it for others too, and has to see when the time for its own answer is over.
         let reader = secure.share.within(milliseconds(100))
         let own = secure.share
-        let wire: Wire = {read = fn() => reader.read(), write = fn(bytes) => secure.writeBytes(bytes)}
+        let wire: Wire = {read = (fn() => reader.read()).dyn, write = (fn(bytes) => secure.writeBytes(bytes)).dyn}
         let connection = Http2.new(Protocol.client(), wire.give)
         request.client.keepShared(url, request.trust, connection.share, fn() => own.isQuiet())
         return Ok(Newer(connection.give))
-    let wire: Wire = {read = fn() => secure.read(), write = fn(bytes) => secure.writeBytes(bytes)}
+    let wire: Wire = {read = (fn() => secure.read()).dyn, write = (fn(bytes) => secure.writeBytes(bytes)).dyn}
     Ok(Older(link(wire.give, false, Headers.new(), fn() => secure.isQuiet())))
 
-def plain(connection: given Connection) -> Wire = {read = fn() => connection.read(), write = fn(bytes) => connection.writeBytes(bytes)}
+def plain(connection: given Connection) -> Wire = {read = (fn() => connection.read()).dyn, write = (fn(bytes) => connection.writeBytes(bytes)).dyn}
 
 def link(wire: given Wire, is_whole: bool, extra: given Headers, is_quiet: given () -> bool) -> Link =
     let write = wire.write
-    {source = Source.new(wire.give), write, is_whole, extra.give, is_quiet.give, ends_itself = false}
+    {source = Source.new(wire.give), write, is_whole, extra.give, is_quiet.dyn, ends_itself = false}
 
 def Link.once(
     self: mut Link,

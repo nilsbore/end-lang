@@ -203,11 +203,11 @@ def test "parents and children" =
     assertEqual(family.change(fn(all) => all.name + all.members.len().toString()), "Miller2")
 
 def test "a function can use whoever keeps it" =
-    let window: Mutex[Vec[() -> ()]] = Mutex.new([])
+    let window: Mutex[Vec[dyn () -> ()]] = Mutex.new([])
     let weak = Weak.of(window)
     let count = Mutex.new(0)
-    window.change(fn(all) => all.mut.push(fn() =>
-        if let Some(found) = weak.get(): count.change(fn(n) => n = n + found.change(fn(list) => list.len()))))
+    window.change(fn(all) => all.mut.push((fn() =>
+        if let Some(found) = weak.get(): count.change(fn(n) => n = n + found.change(fn(list) => list.len()))).dyn))
     let click = window.change(fn(all) => all[0])
     click()
     click()

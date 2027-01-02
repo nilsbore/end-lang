@@ -71,8 +71,8 @@ def main() -> () =
             print((const i.toString() + "-" + j.toString()) + (const j * 2).toString() + j.toString())
     const for (key, value) in toMap([("x", 1), ("y", 2)]): print(key + (const value * 3).toString())
     const for word in "to be".split(" ").items().map(fn(w) => w.toUpper()): print(word)
-    let all: Vec[() -> i32] = []
-    const for i in range(0, 3): all.mut.push(fn() => const square(i) + 1)
+    let all: Vec[dyn () -> i32] = []
+    const for i in range(0, 3): all.mut.push((fn() => const square(i) + 1).dyn)
     print(all.map(fn(f) => f()))
     let last = const for n in names:
         if n == "b": break const n + "!"

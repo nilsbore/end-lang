@@ -59,7 +59,7 @@ export def Label.text(self: Label) -> String = labelText(self.widget)
 
 export def type Button without copy = Shown
 export def Button.new(text: String) -> Button = {widget = button(text)}
-export def Button.onClick(self: Button, f: given () -> ()) -> () = onClick(self.widget, f.give)
+export def Button.onClick(self: Button, f: given () -> ()) -> () = onClick(self.widget, f.give.dyn)
 # As if somebody clicked it, for tests
 export def Button.click(self: Button) -> () = click(self.widget)
 
@@ -72,14 +72,14 @@ export def Entry.setHint(self: Entry, text: String) -> () = setHint(self.widget,
 # As if somebody wrote it, for tests
 export def Entry.enter(self: Entry, text: String) -> () = enter(self.widget, text)
 # Gets the new text after each change by the user. `set` does not call it.
-export def Entry.onChange(self: Entry, f: given (String) -> ()) -> () = onChange(self.widget, f.give)
+export def Entry.onChange(self: Entry, f: given (String) -> ()) -> () = onChange(self.widget, f.give.dyn)
 
 export def type Check without copy = Shown
 export def Check.new(text: String, on: bool) -> Check = {widget = check(text, on)}
 export def Check.isOn(self: Check) -> bool = isOn(self.widget)
 export def Check.set(self: Check, on: bool) -> () = setOn(self.widget, on)
 # Gets the new value after each change by the user. `set` does not call it.
-export def Check.onToggle(self: Check, f: given (bool) -> ()) -> () = onToggle(self.widget, f.give)
+export def Check.onToggle(self: Check, f: given (bool) -> ()) -> () = onToggle(self.widget, f.give.dyn)
 # As if somebody clicked it, for tests
 export def Check.toggle(self: Check) -> () = toggle(self.widget)
 

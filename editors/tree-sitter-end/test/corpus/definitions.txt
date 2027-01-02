@@ -1276,3 +1276,35 @@ def f(all: Vec[dyn Show], it: mut dyn Iterate[i32]) -> dyn Show = g([Circle(2).d
         (argument
           (unary_expression
             (integer)))))))
+
+================================================================================
+Functions that are kept
+================================================================================
+
+def f(a: mut dyn (i32) -> i32, b: dyn () -> ()) -> () -> i32 = a
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (function_name
+      (identifier))
+    (parameters
+      (parameter
+        (identifier)
+        (permission_type
+          (dyn_type
+            (function_type
+              (tuple_type
+                (type_identifier))
+              (type_identifier)))))
+      (parameter
+        (identifier)
+        (dyn_type
+          (function_type
+            (unit_type)
+            (unit_type)))))
+    (function_type
+      (unit_type)
+      (type_identifier))
+    (identifier)))

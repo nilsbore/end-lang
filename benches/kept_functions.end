@@ -1,0 +1,13 @@
+# Functions that are kept: in iterators, and by a function that gives another one
+def type Line without copy = {words: Vec[String], number: i32}
+def longer(least: i32, other: Vec[String]) -> (String) -> bool = fn(word) => word.len() > least and not other.contains(word)
+def main() -> () =
+    let words = "the quick brown fox jumps over the lazy dog and runs away from the angry bear".split(" ")
+    let lines: Vec[Line] = []
+    for i in range(0, 1000): lines.mut.push({words = [words[i % 16], words[i * 7 % 16], words[i * 3 % 16]], number = i})
+    let found = 0
+    for round in range(0, 200):
+        let fits = longer(round % 4, [words[round % 16]])
+        for line in lines:
+            found += line.words.items().filter(fn(w) => fits(w)).map(fn(w) => w.len() + line.number % 3).fold(0, fn(a, b) => a + b)
+    print(found)

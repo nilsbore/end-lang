@@ -48,7 +48,7 @@ def compare(run: i32) -> () =
     let filter = ui.state("")
     let only_open = ui.state(false)
     let shown = Binding(
-        get = fn() => todos.get().filter(fn(todo) => todo.title.contains(filter.get()) and not (todo.done and only_open.get())),
+        get = (fn() => todos.get().filter(fn(todo) => todo.title.contains(filter.get()) and not (todo.done and only_open.get()))).dyn,
         change = todos.binding().change)
     let view = fn() -> View => column([
         field("filter", filter.binding()),
@@ -95,17 +95,17 @@ def test "only what depends on a change is updated" =
     let view = each(ui, todos.binding(), fn(todo) => todo.id.toString(), fn(todo) => live(fn() => todo.get().title))
     let screen = Screen.new(ui, view)
     screen.mut.takeWork()
-    let change = fn(f: (mut Vec[Todo]) -> ()) =>
+    let change = fn(f: dyn (mut Vec[Todo]) -> ()) =>
         todos.change(f)
         screen.mut.refresh()
         let work = screen.mut.takeWork()
         [work.computed, work.made, work.changed, work.moved, work.removed]
-    assertEqual(change(fn(todos) => todos[5000].title = "new"), [2, 0, 1, 0, 0])
+    assertEqual(change((fn(todos) => todos[5000].title = "new").dyn), [2, 0, 1, 0, 0])
     # Nothing shows this
-    assertEqual(change(fn(todos) => todos[5000].done = true), [2, 0, 0, 0, 0])
-    assertEqual(change(fn(todos) => todos.mut.push({id = size, title = "last"})), [2, 1, 1, 0, 0])
-    assertEqual(change(fn(todos) => todos.mut.remove(0)), [1, 0, 0, 0, 1])
-    assertEqual(change(fn(todos) => match todos.mut.pop():
+    assertEqual(change((fn(todos) => todos[5000].done = true).dyn), [2, 0, 0, 0, 0])
+    assertEqual(change((fn(todos) => todos.mut.push({id = size, title = "last"})).dyn), [2, 1, 1, 0, 0])
+    assertEqual(change((fn(todos) => todos.mut.remove(0)).dyn), [1, 0, 0, 0, 1])
+    assertEqual(change((fn(todos) => match todos.mut.pop():
         | Some(todo) => todos.mut.insert(0, todo)
-        | None => ()), [1, 0, 0, 1, 0])
-    assertEqual(change(fn(todos) => todos.mut.reverse()), [1, 0, 0, 9999, 0])
+        | None => ()).dyn), [1, 0, 0, 1, 0])
+    assertEqual(change((fn(todos) => todos.mut.reverse()).dyn), [1, 0, 0, 9999, 0])

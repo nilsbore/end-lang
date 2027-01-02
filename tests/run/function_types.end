@@ -1,0 +1,57 @@
+# Each function has a type of its own, and a parameter takes any that can be called like it says
+def type Tree without copy = {n: i32, children: Vec[Tree]}
+def leaf(n: i32) -> Tree = {n, children = []}
+
+# Any function, also one that is kept. Nobody has to say that it is.
+def twice(f: (T) -> T) -> (T) -> T for T: type = fn(x) => f(f(x))
+def both(f: (A) -> B, g: (B) -> C) -> (A) -> C for A: type, B: type, C: type = fn(x) => g(f(x))
+def type Lazy for F: () -> i32 = {make: F}
+def Lazy[F].get(self: Lazy[F]) -> i32 for F: () -> i32 = self.make() + (self.make)()
+def same(f: F, n: i32) -> (F, i32) for F: (i32) -> i32 = (f, f(n))
+# The same function with itself
+def count(n: i32, f: mut dyn (i32) -> ()) -> () =
+    f(n)
+    if n > 0: count(n - 1, f)
+def deep(n: i32, f: dyn (i32) -> i32) -> i32 = if n == 0: f(1) else: deep(n - 1, (fn(x) => f(x) + 1).dyn)
+
+# One that can change something, or not
+def repeat(n: i32, f: mut (i32) -> ()) -> () =
+    for i in range(0, n): f(i)
+def through(n: i32, f: mut (i32) -> ()) -> () =
+    repeat(n, f)
+    repeat(n, fn(i) => f(i * 10))
+
+def evens(list: Vec[i32]) -> Iterate[i32] = list.items().filter(fn(x) => x % 2 == 0).map(fn(x) => x + list.len())
+def type Button = {label: String, action: dyn () -> String}
+def button(label: String, action: () -> String) -> Button = {label, action.dyn}
+def type Names = dyn (String) -> Option[String]
+def names(all: Map[String, String]) -> Names = (fn(name) => match all.get(name):
+    | Some(found) => Some(found)
+    | None => None).dyn
+def table: Vec[dyn (i32) -> i32] = [(fn(x) => x + 1).dyn, abs, twice(fn(x: i32) => x * 3).dyn]
+def abs(x: i32) -> i32 = if x < 0: -x else: x
+
+def main() -> () =
+    let tree = {children = [leaf(1), leaf(2)], n = 3}
+    let word = "a" + "b"
+    let add = fn(x: i32) => x + tree.children.len()
+    print(twice(add)(1), twice(twice(add))(1), both(add, fn(x) => word + x.toString())(5))
+    let (again, one) = same(add, 4)
+    let (_, two) = same(abs, -4)
+    print(Lazy(make = fn() => tree.n).get(), one, two, again(6))
+    let sum = 0
+    count(3, fn(x) => sum += x)
+    print(sum, deep(3, add.dyn), deep(0, abs))
+    let seen: Vec[String] = []
+    through(2, fn(i) => seen.mut.push(word + i.toString()))
+    through(2, fn(i) => print(word, i))
+    print(seen, collect(evens([1, 2, 4])))
+    let buttons = [button("x", fn() => word + "!"), button("y", fn() => "y")]
+    for b in buttons: print(b.label, b.action())
+    let known = names(toMap([("a", "1")]))
+    print(known("a"), known("b"), table.map(fn(f) => f(-2)))
+    # A list of the same one needs no heap
+    let adders = [1, 2, 3].map(fn(n) => fn(x: i32) => x + n + tree.n)
+    print(adders.map(fn(f) => f(10)), adders.len())
+    let task = spawn(fn() => word.len())
+    print(task.wait())

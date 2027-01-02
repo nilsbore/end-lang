@@ -72,7 +72,8 @@ pub fn called(mut body: Body) -> Body {
             let closure: &Closure = &fixed[number];
             let ty = Ty::Func(Vec::new(), Box::new(closure.result.clone()));
             let function = Expr { kind: ExprKind::Closure(Box::new(closure.clone())), ty, span: expr.span.clone() };
-            expr.kind = ExprKind::Call(Callee::Value(Box::new(function)), Vec::new());
+            let shape = function.ty.clone();
+            expr.kind = ExprKind::Call(Callee::Value(Box::new(function), shape), Vec::new());
         }
     });
     for mut closure in std::mem::take(&mut body.fixed) {

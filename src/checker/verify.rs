@@ -137,7 +137,11 @@ impl<'a> Verifier<'a> {
                 });
                 let func = Ty::Func(params.collect(), Box::new(closure.result.clone()));
                 let changes = closure.captures.iter().any(|capture| capture.changes);
-                self.equal(&if changes { Ty::held(Hold::Mut, func) } else { func }, ty);
+                let shape = match ty {
+                    Ty::Own(own) => own.shape(),
+                    ty => ty.clone(),
+                };
+                self.equal(&if changes { Ty::held(Hold::Mut, func) } else { func }, &shape);
                 Verifier::run(env, &self.infer.generics, &closure.result, &closure.body);
             }
             ExprKind::Tuple(items) => match ty {
@@ -384,10 +388,11 @@ impl<'a> Verifier<'a> {
                 let params = member.params.iter().map(|param| param.ty.subst(&self_type)).collect();
                 (params, given(&member.result_permission, member.result.subst(&self_type)))
             }
-            Callee::Value(function) => {
+            Callee::Value(function, shape) => {
                 self.expr(function);
-                let ty = if let Ty::Held(Hold::Mut, ty) = &function.ty { ty } else { &function.ty };
-                let Ty::Func(params, result) = ty else { panic!("{:?} is not a function", function) };
+                let found = self.infer.function_shape(&function.ty);
+                assert!(found.map_or(false, |found| self.infer.unify(&found, shape)), "{:?}", function);
+                let Ty::Func(params, result) = shape else { panic!("{:?} is not a function", function) };
                 for (index, arg) in args {
                     let is_mut = matches!(arg.kind, ExprKind::Access(AccessOp::Mut, _) | ExprKind::Call(..));
                     assert!(is_mut || !params[*index].as_param().1, "{:?}", arg);

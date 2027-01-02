@@ -12,7 +12,7 @@ export def highest: i32 = largest([checked(8), start])
 # Only on what everybody sees
 export def evens: Vec[i32] = collect(range(0, limit)).map(fn(x) => twice(fn(y) => y + x, 0))
 # It has a function of a module that can change, and the text of that says where it stops.
-export def adder: (i32) -> i32 = plus(highest)
+export def adder: dyn (i32) -> i32 = plus(highest).dyn
 def plus(n: i32) -> (i32) -> i32 = fn(x) => x + n
 # A size in types of other modules, which depends on the body of a function
 export def slots: i32 = largest([2, limit])

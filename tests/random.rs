@@ -532,6 +532,36 @@ impl Maker {
                     world.set(&name, Value::number(sum))
                 })
             }
+            // Functions that others keep or pass on
+            15 if self.random.chance(60) => {
+                let (place, tree) = (self.any(), self.place(&[T])?);
+                let function = format!("fn() => sum{:?}({})", place.kind, place.text);
+                let pairs = |a: i64, b: i64| cap(a * 3 + b);
+                let used = move |f: i64| pairs(f, cap(f + 1));
+                match self.random.below(5) {
+                    0 => plain(format!("print(later({}, {})())", function, tree.text), move |world| {
+                        let sum = cap(world.get(&place).sum() + world.get(&tree).sum());
+                        world.print(sum)
+                    }),
+                    1 => plain(format!("print(called(later(later({}, {1}), {1}).dyn))", function, tree.text), move |world| {
+                        let tree = world.get(&tree).sum();
+                        let sum = cap(cap(world.get(&place).sum() + tree) + tree);
+                        world.print(cap(sum + sum))
+                    }),
+                    2 => plain(format!("print(pairs({0}, {0}))", function), move |world| {
+                        let sum = world.get(&place).sum();
+                        world.print(pairs(sum, sum))
+                    }),
+                    3 => plain(format!("print(used({}))", function), move |world| {
+                        let sum = world.get(&place).sum();
+                        world.print(used(sum))
+                    }),
+                    _ => plain(format!("print(named({}, {}))", function, tree.text), move |world| {
+                        let g = cap(world.get(&place).sum() + world.get(&tree).sum());
+                        world.print(pairs(g, used(g)))
+                    }),
+                }
+            }
             15 if !self.names.functions.is_empty() => {
                 let name = self.random.pick(&self.names.functions);
                 plain(format!("print(called({}))", name), move |world| {

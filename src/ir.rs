@@ -18,6 +18,8 @@ pub struct Function {
     pub builtin: bool,
     /// For a function without a name, the variables whose values come with it.
     pub captures: Vec<LocalId>,
+    /// For one that has a type of its own, as in `OwnFunc`.
+    pub number: Option<usize>,
     /// The functions without a name inside this one.
     pub closures: Vec<Function>,
     /// For a function with a `yield`. Then it has those of its body.
@@ -54,6 +56,75 @@ pub type LocalId = usize;
 pub type BlockId = usize;
 
 impl Function {
+    /// A function without a name as an ordinary one, whose first parameter has what it has captured, and which has this type.
+    pub fn with_captured(&self, ty: Ty) -> Function {
+        fn place(place: &Place) -> Place {
+            let step = |step: &Step| match step {
+                Step::Element(index, span) => Step::Element(Box::new(operand(index)), span.clone()),
+                step => step.clone(),
+            };
+            Place { local: place.local + 1, path: place.path.iter().map(step).collect() }
+        }
+        fn operand(old: &Operand) -> Operand {
+            match old {
+                Operand::Place(old, mode) => Operand::Place(place(old), *mode),
+                constant => constant.clone(),
+            }
+        }
+        let captured = self.captures.iter().enumerate().map(|(index, id)| {
+            let from = Place::local(0).then(Step::Item(index));
+            Statement::Assign { target: Place::local(id + 1), value: Value::Use(Operand::Place(from, Mode::Borrow)), span: 0..0 }
+        });
+        let statement = |old: &Statement| match old {
+            Statement::Assign { target, value, span } => {
+                let mut value = value.clone();
+                let (operands, places) = value.parts_mut();
+                operands.into_iter().for_each(|old| *old = operand(old));
+                places.into_iter().for_each(|old| *old = place(old));
+                Statement::Assign { target: place(target), value, span: span.clone() }
+            }
+            Statement::Release(old) => Statement::Release(place(old)),
+            Statement::Keep(id) => Statement::Keep(id + 1),
+            Statement::Give(id) => Statement::Give(id + 1),
+        };
+        let blocks = self.blocks.iter().enumerate().map(|(index, block)| {
+            let mut statements: Vec<Statement> = if index == 0 { captured.clone().collect() } else { Vec::new() };
+            statements.extend(block.statements.iter().map(statement));
+            let end = match &block.end {
+                End::Goto(a) => End::Goto(*a),
+                End::Branch(condition, a, b) => End::Branch(operand(condition), *a, *b),
+                End::IsVariant(old, case, a, b) => End::IsVariant(place(old), *case, *a, *b),
+                End::IsType(old, ty, a, b) => End::IsType(place(old), ty.clone(), *a, *b),
+                End::Return => End::Return,
+                End::Yield(a) => End::Yield(*a),
+                End::Unreachable => End::Unreachable,
+            };
+            Block { statements, end }
+        });
+        let own = LocalDef { name: "captured".to_string(), ..LocalDef::new(ty, LocalKind::Borrowed) };
+        let shift = |local: &LocalDef| LocalDef { needs: local.needs.iter().map(|id| id + 1).collect(), ..local.clone() };
+        Function {
+            locals: std::iter::once(own).chain(self.locals.iter().map(shift)).collect(),
+            params: self.params + 1,
+            blocks: blocks.collect(),
+            builtin: false,
+            captures: Vec::new(),
+            number: None,
+            // They are found by where they are written.
+            closures: Vec::new(),
+            generator: None,
+        }
+    }
+
+    /// The position of a function without a name, in each function around it.
+    pub fn find(&self, number: usize) -> Option<Vec<usize>> {
+        let whole = self.generator.as_ref().map_or(self, |generator| &generator.next);
+        whole.closures.iter().enumerate().find_map(|(index, closure)| match closure.number {
+            Some(other) if other == number => Some(vec![index]),
+            _ => closure.find(number).map(|path| std::iter::once(index).chain(path).collect()),
+        })
+    }
+
     pub fn result(&self) -> LocalId {
         self.locals.len() - 1
     }
@@ -121,7 +192,7 @@ pub enum Mode {
     Move,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Callee {
     Func(FuncId, Vec<Ty>),
     /// A trait member. The function is known once the type is.
@@ -133,7 +204,7 @@ pub enum Callee {
     DynTable(Ty, Ty),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Argument {
     /// Borrowed when the function borrows it, else copied or moved.
     Value(Operand),
@@ -141,7 +212,7 @@ pub enum Argument {
     Mut(Place),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Value {
     /// Converts to the type of the target, when that has fewer fields.
     Use(Operand),
@@ -173,7 +244,7 @@ pub enum Value {
     Address(Place),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Statement {
     /// Whatever was in the target is overwritten without releasing it.
     Assign { target: Place, value: Value, span: Span },

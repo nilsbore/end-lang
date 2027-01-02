@@ -150,10 +150,13 @@ pub struct Built {
 
 struct Builder<'m, 'a> {
     module: &'m mut ModuleWriter<'a>,
+    /// Where the functions without a name are.
     graph: &'m ir::Function,
     /// Where the graph is from, if it is in the program.
     definition: Option<&'m ClosureId>,
     args: &'m [Ty],
+    /// Functions that a function without a name in this variable can call, and that were copied for it.
+    copies: HashMap<LocalId, Vec<LocalId>>,
     locals: Vec<Local>,
     blocks: Vec<Block>,
     current: BlockId,
@@ -168,13 +171,16 @@ pub fn build(
     args: &[Ty],
     symbol: String,
     signature: &Signature,
+    // If the graph was made from another one, that has the functions without a name.
+    original: Option<&ir::Function>,
 ) -> Result<Built, String> {
     let signature = module.concrete(signature)?;
     let mut builder = Builder {
         module,
-        graph,
+        graph: original.unwrap_or(graph),
         definition,
         args,
+        copies: HashMap::new(),
         locals: Vec::new(),
         blocks: Vec::new(),
         current: 0,
@@ -618,6 +624,10 @@ impl Builder<'_, '_> {
                     let is_place = !place.path.is_empty() || self.locals[place.local].kind == Kind::Pointer;
                     if !is_place {
                         self.release(place.local);
+                        // In the same way as what it points at, which was made for it.
+                        for copy in self.copies.get(&place.local).cloned().unwrap_or_default() {
+                            self.release(copy);
+                        }
                         continue;
                     }
                     // The old value of a place. A new one always comes next.
@@ -747,7 +757,17 @@ impl Builder<'_, '_> {
                 let args = args.iter().map(|ty| self.known(ty)).collect();
                 Value::Func(self.reference(Instance::Borrowing(*id, args))?)
             }
-            ir::Value::Closure(index, values) => self.closure(*index, values)?,
+            // What it has captured is all that there is.
+            ir::Value::Closure(index, values) if matches!(self.types().get(ty).ty, Ty::Own(_)) => {
+                let mut items = Vec::new();
+                for (capture, value) in self.graph.closures[*index].captures.iter().zip(values) {
+                    let ir::Argument::Value(operand) = value else { unreachable!("{:?} has another type", value) };
+                    let ty = self.intern(&self.graph.closures[*index].locals[*capture].ty)?;
+                    items.push(self.give(operand, ty)?);
+                }
+                Value::Record(items)
+            }
+            ir::Value::Closure(index, values) => self.closure(*index, values, target)?,
             ir::Value::Const(id) => {
                 if let Some(constant) = self.module.program.plain(*id) {
                     self.assign(target, Value::Use(Operand::Constant(constant, ty)));
@@ -772,7 +792,7 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
-    fn closure(&mut self, index: usize, values: &[ir::Argument]) -> Result<Value, String> {
+    fn closure(&mut self, index: usize, values: &[ir::Argument], target: LocalId) -> Result<Value, String> {
         let mut id = self.definition.cloned().expect("only definitions have functions inside");
         id.path.push(index);
         let graph = &self.graph.closures[index];
@@ -783,6 +803,15 @@ impl Builder<'_, '_> {
             let is_lent = local.ty.subst(self.args).is_changing();
             let ty = self.intern(&local.ty)?;
             let kind = match value {
+                // Nothing changes this one, so the function gets a copy of it. That is not in the function itself, which would need the heap then.
+                ir::Argument::Mut(place) if local.ty.is_changing() && !is_lent => {
+                    let operand = ir::Operand::Place(place.clone(), ir::Mode::Borrow);
+                    let copy = self.give(&operand, ty)?;
+                    let copy = self.made(ty, Value::Use(copy));
+                    self.copies.entry(target).or_default().push(copy);
+                    args.push(Arg::Mut(Place::local(copy)));
+                    Kind::Pointer
+                }
                 ir::Argument::Value(operand) => {
                     args.push(Arg::Own(self.give(operand, ty)?));
                     Kind::Borrowed
@@ -881,20 +910,33 @@ impl Builder<'_, '_> {
         }
         // A function that is a value is lent to itself, as its first argument.
         let mut passed = Vec::new();
+        let mut own_place = None;
         let (callee, signature) = match callee {
             ir::Callee::Value(operand) => {
                 let ir::Operand::Place(place, _) = operand else { unreachable!("{:?} is no function", operand) };
                 let (at, ty) = self.place(place, false)?;
-                passed.push(Arg::Lend(at));
-                let ty = self.types().get(ty).ty.clone();
-                (Callee::Value, self.module.signature_of_value(&ty))
+                match self.types().get(ty).ty.clone() {
+                    // Nobody has to look which function it is.
+                    Ty::Own(own) => {
+                        own_place = Some(at);
+                        let instance = Instance::Direct(own);
+                        let signature = self.module.signature(&instance);
+                        (Callee::Func(self.reference(instance)?, false), signature)
+                    }
+                    ty => {
+                        passed.push(Arg::Lend(at));
+                        (Callee::Value, self.module.signature_of_value(&ty))
+                    }
+                }
             }
             _ => self.callee(callee)?,
         };
         let signature = self.module.concrete(&signature)?;
         // Made for the call, but only borrowed by it.
         let mut made = Vec::new();
-        for (arg, param) in args.iter().zip(&signature.params) {
+        let is_own = own_place.is_some();
+        passed.extend(own_place.map(|place| Arg::Borrow(Input::Place(place))));
+        for (arg, param) in args.iter().zip(&signature.params[is_own as usize..]) {
             let read;
             let operand = match arg {
                 ir::Argument::Mut(place) if param.kind == Kind::Pointer && !param.is_lent => {

@@ -9,10 +9,10 @@
 # error: 31: `Handle` has no field `pointer`
 # error: 32: `Handle` does not implement `ToString`
 # error: 33: `h` gets a new owner here
-# error: 35: C cannot call a `() -> String`
-# error: 36: C cannot call a `(mut i32) -> ()`. Such a function can get
-# error: 37: C cannot call a `() -> String`
-# error: 38: C cannot call a `(() -> ()) -> ()`
+# error: 35: C cannot call a `dyn () -> String`
+# error: 36: C cannot call a `dyn (mut i32) -> ()`. Such a function can get
+# error: 37: C cannot call a `dyn () -> String`
+# error: 38: C cannot call a `dyn (dyn () -> ()) -> ()`
 # error: 42: this function changes `n`
 
 def type Copied = c
@@ -24,7 +24,7 @@ def b(x: mut i32) -> i32 = c
 def d(x: T) -> i32 for T: type = c
 def e(x: Vec[String]) -> i32 = c
 def f() -> (i32, i32) = c
-def g(x: () -> ()) -> () = c
+def g(x: dyn () -> ()) -> () = c
 def Handle.close(self: Handle) -> () = c
 def fine(h: Handle, all: Vec[u8]) -> {h: Option[Handle], n: i32} = c
 
@@ -32,11 +32,11 @@ def pointer(h: Handle) -> i32 = h.pointer
 def show(h: Handle) -> () = print(h)
 def both(h: given Handle) -> Vec[Handle] = [h, h]
 
-def keep(f: given () -> String) -> () = c
-def change(f: (mut i32) -> ()) -> () = c
-def text(f: () -> String) -> () = c
-def nested(f: (() -> ()) -> ()) -> () = c
-def lent(f: () -> i32, g: mut (String) -> ()) -> () = c
+def keep(f: given dyn () -> String) -> () = c
+def change(f: dyn (mut i32) -> ()) -> () = c
+def text(f: dyn () -> String) -> () = c
+def nested(f: dyn (dyn () -> ()) -> ()) -> () = c
+def lent(f: dyn () -> i32, g: mut dyn (String) -> ()) -> () = c
 def another(task: i32) -> () =
     let n = 0
     lent(fn() =>

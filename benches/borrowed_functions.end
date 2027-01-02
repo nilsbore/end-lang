@@ -1,0 +1,18 @@
+# Functions that take a plain `(A) -> B` and only call it
+def type Line without copy = {words: Vec[String], number: i32}
+def count(all: Vec[Line], fits: (Line) -> bool) -> i32 =
+    let n = 0
+    for line in all: if fits(line): n += 1
+    n
+def first(all: Vec[String], fits: (String) -> bool) -> i32 =
+    for i in range(0, all.len()): if fits(all[i]): return i
+    -1
+def main() -> () =
+    let words = "the quick brown fox jumps over the lazy dog and runs away from the angry bear".split(" ")
+    let lines: Vec[Line] = []
+    for i in range(0, 1000): lines.mut.push({words = [words[i % 16], words[i * 7 % 16], words[i * 3 % 16]], number = i})
+    let found = 0
+    for round in range(0, 1000):
+        let word = words[round % 16]
+        found += count(lines, fn(line) => first(line.words, fn(w) => w == word) >= 0 and line.number > round)
+    print(found)

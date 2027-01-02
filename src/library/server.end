@@ -1,11 +1,11 @@
 # Answers questions of browsers and other programs, with HTTP.
 #
-#     from std.server import startServer, routes, Request, Response
+#     from std.server import startServer, route, routes, Request, Response
 #
 #     def main() -> Result[(), Unreachable] =
 #         let server = startServer("127.0.0.1", 8000, routes([
-#             ("GET", "/", fn(_) => Response.text("hello")),
-#             ("GET", "/users/{name}", fn(request) => Response.text("this is " + request.part("name"))),
+#             route("GET", "/", fn(_) => Response.text("hello")),
+#             route("GET", "/users/{name}", fn(request) => Response.text("this is " + request.part("name"))),
 #         ]))?
 #         print("http://" + server.address.toString())
 #         server.wait()
@@ -80,11 +80,11 @@ export def type Response without copy = {
     headers: Headers,
     body: Vec[u8],
     # Writes the body, if it is not there as a whole
-    private parts: Option[(Output) -> Result[(), {message: String}]],
+    private parts: Option[dyn (Output) -> Result[(), {message: String}]],
     # How long that will be, if it is known
     private length: Option[i64],
     # Goes on with the connection in another way
-    private takes: Option[(Wire) -> ()],
+    private takes: Option[dyn (Wire) -> ()],
 }
 
 # Without anything in it, such as 204 or 404. The text of an error is only its name then.
@@ -123,7 +123,7 @@ export def Response.redirect(url: String) -> Response = Response.of(303).header(
 export def Response.stream(kind: String, write: given (Output) -> Result[(), {message: String}]) -> Response =
     let response = Response.bytes(kind, [])
     response.headers.mut.set("Content-Type", kind)
-    response.parts = Some(write.give)
+    response.parts = Some(write.dyn)
     response
 
 # Events for a page that listens with `new EventSource(url)`. The function goes on as long as there are more, and sends them with
@@ -136,7 +136,7 @@ export def Response.events(write: given (Output) -> Result[(), {message: String}
 export def Response.switch(protocol: String, take: given (Wire) -> ()) -> Response =
     let response = Response.bytes("text/plain", []).header("Upgrade", protocol)
     response.status = 101
-    response.takes = Some(take.give)
+    response.takes = Some(take.dyn)
     response
 
 # The answer to a page or program that asks for a WebSocket. Pages of other sites are refused: a browser would let them connect as the person who looks at them,
@@ -159,7 +159,7 @@ export def webSocket(request: Request, talk: given (WebSocket) -> (), origins: V
         socket.give.close()).header("Sec-WebSocket-Accept", acceptedKey(key))
 
 # Where a function writes an answer.
-export def type Output = {private send: (Vec[u8]) -> Result[(), Lost], private stops: () -> bool}
+export def type Output = {private send: dyn (Vec[u8]) -> Result[(), Lost], private stops: dyn () -> bool}
 
 # Is sent right away.
 export def Output.write(self: Output, text: String) -> Result[(), Lost] = self.send(text.bytes())
@@ -215,15 +215,20 @@ def nameOf(status: i32) -> String = match status:
     | 503 => "Service Unavailable"
     | _ => "Other"
 
-# Answers requests with the first of these that fits. In a path, `{name}` stands for one part, and `{name...}` at the end for all that is left.
-# Without one, the answer is 404, or 405 if there is one for another method.
-export def routes(all: given Vec[(String, String, (Request) -> Response)]) -> (Request) -> Response =
-    for (method, path, _) in all:
-        if not path.startsWith("/"): panic(f"the route `{path}` has to start with a `/`")
-        if method.isEmpty() or method.toUpper() != method: panic(f"`{method}` is not a method, such as `GET`")
+# What a server does for one method and path, for `routes`
+export def type Route = {private method: String, private path: String, private answer: dyn (Request) -> Response}
+
+# In a path, `{name}` stands for one part, and `{name...}` at the end for all that is left. `request.part("name")` is what was there.
+export def route(method: String, path: String, answer: (Request) -> Response) -> Route =
+    if not path.startsWith("/"): panic(f"the route `{path}` has to start with a `/`")
+    if method.isEmpty() or method.toUpper() != method: panic(f"`{method}` is not a method, such as `GET`")
+    {method, path, answer.dyn}
+
+# Answers requests with the first of these that fits. Without one, the answer is 404, or 405 if there is one for another method.
+export def routes(all: given Vec[Route]) -> (Request) -> Response =
     fn(request) =>
         let others: Vec[String] = []
-        for (method, path, answer) in all:
+        for {method, path, answer} in all:
             if let Some(found) = fits(path.split("/"), request.segments):
                 if method == request.method: return answer(request.share.withParts(found.share))
                 if not others.contains(method): others.mut.push(method)
@@ -247,7 +252,7 @@ def fits(route: Vec[String], path: Vec[String]) -> Option[Vec[(String, String)]]
     if route.len() == path.len(): Some(found)
     else: None
 
-# The files in a directory: `("GET", "/static/{path...}", fn(request) => fileResponse(path("static"), request.part("path")))`. Nothing outside of the
+# The files in a directory: `route("GET", "/static/{path...}", fn(request) => fileResponse(path("static"), request.part("path")))`. Nothing outside of the
 # directory can be reached, and names that start with a `.` are not there.
 export def fileResponse(directory: Path, name: String) -> Response =
     let parts = name.split("/")
@@ -325,7 +330,7 @@ def endAll(open_ones: Mutex[Open]) -> () = open_ones.change(fn(all) =>
 export def startServer(host: String, port: u16, answer: given (Request) -> Response, limits: Limits = Limits()) -> Result[Server, Unreachable] =
     startServerThrough(host, port, limits, fn(connection) =>
         let own = connection.share
-        Some({read = fn() => own.read(), write = fn(bytes) => own.writeBytes(bytes)}), answer.give)
+        Some({read = (fn() => own.read()).dyn, write = (fn(bytes) => own.writeBytes(bytes)).dyn}), answer.give)
 
 # For something between a connection and HTTP, such as the encryption of `std.https`. `wrap` gets each new connection, whose limits are set. Without a
 # result, it is closed.
@@ -350,7 +355,7 @@ export def startServerThrough(
             not all.is_over)
         # Also while the two sides greet each other
         if waits(true): if let Some(wire) = wrap(limited).give:
-            converse(wire.give, connection.peer, limits, answer, {waits, end = fn() => connection.abort()})
+            converse(wire.give, connection.peer, limits, answer, {waits.dyn, end = (fn() => connection.abort()).dyn})
         waits(false)
         ()))
     let last = listener.share
@@ -370,10 +375,10 @@ export def Server.wait(self: Server) -> () = self.task.wait()
 
 # Answers all requests that come from one connection, such as one of `std.tls`.
 export def answerWire(wire: given Wire, peer: Address, most: i64, answer: (Request) -> Response) -> () =
-    converse(wire.give, peer, Limits(connections = 1, bytes = most), answer, {waits = fn(_) => true, end = fn() => ()})
+    converse(wire.give, peer, Limits(connections = 1, bytes = most), answer, {waits = (fn(_) => true).dyn, end = (fn() => ()).dyn})
 
 # What the server knows about a connection. `waits` is told when it waits for a request and when it has one, and says if it should. `end` ends it.
-def type Host = {waits: (bool) -> bool, end: () -> ()}
+def type Host = {waits: dyn (bool) -> bool, end: dyn () -> ()}
 
 def converse(wire: given Wire, peer: Address, limits: Limits, answer: (Request) -> Response, host: Host) -> () =
     let {waits} = host
@@ -513,12 +518,12 @@ def answerNewer(
     | Some(parts) =>
         # It is an error once nobody listens any more.
         let gone = ConnectionLost(message = f"{peer}: nobody needs the answer any more")
-        parts({send = fn(bytes) -> Result[(), Lost] =>
+        parts({send = (fn(bytes) -> Result[(), Lost] =>
             if not connection.isWanted(id): return Err(gone)
             if bytes.isEmpty(): return Ok(())
             connection.answerPart(id, bytes, false, limit).mapErr(fn(e) -> Lost => match e:
                 | TimedOut(e) => e
-                | rest => ConnectionLost(message = f"{peer}: {rest.message}")), stops})?
+                | rest => ConnectionLost(message = f"{peer}: {rest.message}"))).dyn, stops.dyn})?
         connection.answerPart(id, [], true, limit)?
     Ok(())
 
@@ -568,14 +573,14 @@ def send(
     | Some(parts) =>
         if not has_body or is_head: return Ok(())
         let in_parts = length.isNone() and not is_old
-        parts({send = fn(bytes) -> Result[(), Lost] =>
+        parts({send = (fn(bytes) -> Result[(), Lost] =>
             # An empty part would be the end.
             if bytes.isEmpty(): return Ok(())
             if not in_parts: return write(bytes)
             let part = (hexText(bytes.len()) + "\r\n").bytes()
             part.mut.extend(bytes)
             part.mut.extend("\r\n".bytes())
-            write(part), stops = stops})?
+            write(part)).dyn, stops = stops.dyn})?
         if is_open: return Err({message = "this ends with the connection"})
         if in_parts: write("0\r\n\r\n".bytes())?
         Ok(())

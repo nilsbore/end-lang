@@ -45,7 +45,7 @@ pub fn check(env: &Env, module: usize) -> Vec<Diagnostic> {
 /// With `def type C = A & B`, both can have a default for the same field.
 fn two_defaults(env: &Env, id: TypeId) -> Option<Diagnostic> {
     let def = env.type_(id);
-    let args: Vec<Ty> = def.generics.iter().enumerate().map(|(index, param)| Ty::Param(Param { index, name: param.name.clone() })).collect();
+    let args: Vec<Ty> = def.generics.iter().enumerate().map(|(index, param)| Ty::Param(param.param(index))).collect();
     let infer = Infer::new(env, &def.generics);
     let ty = Ty::Named(id, args);
     let names = infer.facts(&ty).fields.into_keys();
@@ -184,7 +184,11 @@ fn implementation(env: &Env, id: ImplId, def: &ImplDef, errors: &mut Vec<Diagnos
             continue;
         };
         if func.generics != def.generics {
-            error(format!("`{}` must have the type parameters of its implementation", name), &func.span, Vec::new());
+            let advice = match func.generics[def.generics.len().min(func.generics.len())..].iter().any(GenericParam::is_function) {
+                true => ". A method of a trait takes any function as a `dyn (A) -> B`, or as a `mut dyn (A) -> B` if that can change something",
+                false => "",
+            };
+            error(format!("`{}` must have the type parameters of its implementation{}", name, advice), &func.span, Vec::new());
             continue;
         }
         // A function that only reads also does where it could change something.
@@ -229,7 +233,7 @@ fn implementation(env: &Env, id: ImplId, def: &ImplDef, errors: &mut Vec<Diagnos
         let actual: Vec<_> = func.params.iter().map(|param| param.ty.clone()).collect();
         if !infer.unify_all(&params, &actual) || !infer.unify(&result, &func.result) {
             let show = |params: Vec<Ty>, result: &Ty| {
-                env.show(&Ty::Func(params, Box::new(result.clone())))
+                env.show_signature(&Ty::Func(params, Box::new(result.clone())))
             };
             let (needed, found) = (Ty::Func(params.clone(), Box::new(result.clone())), &func.result);
             let found = Ty::Func(actual.clone(), Box::new(found.clone()));

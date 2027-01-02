@@ -1236,7 +1236,7 @@ impl<'w, 'a> Machine<'w, 'a> {
             false => Failure::Stops(message, None),
         })?;
         let home = match instance {
-            Instance::Func(..) | Instance::Next(..) | Instance::Const(_) | Instance::Closure(..) => Some(self.writer.home(instance)),
+            Instance::Func(..) | Instance::Next(..) | Instance::Const(_) | Instance::Closure(..) | Instance::Direct(_) => Some(self.writer.home(instance)),
             _ => None,
         };
         self.read.extend(home);

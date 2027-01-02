@@ -1,4 +1,4 @@
-from std.server import startServer, routes, Server, webSocket
+from std.server import startServer, route, routes, Server, webSocket
 from std.http import connectWebSocket, request, BadStatus
 from std.websocket import WebSocket, Message, SocketError, newWebSocket, acceptedKey, EndedWith
 from std.https import startSecureServer, Identity
@@ -14,12 +14,12 @@ def talk() -> (WebSocket) -> () = fn(socket) =>
         | Binary(bytes) => socket.sendBytes(bytes).or(())
 
 def start() -> Server = match startServer("127.0.0.1", 0, routes([
-    ("GET", "/talk", fn(request) => webSocket(request, talk())),
-    ("GET", "/others", fn(request) => webSocket(request, talk(), origins = ["https://example.org"])),
-    ("GET", "/count", fn(request) => webSocket(request, fn(socket) =>
+    route("GET", "/talk", fn(request) => webSocket(request, talk())),
+    route("GET", "/others", fn(request) => webSocket(request, talk(), origins = ["https://example.org"])),
+    route("GET", "/count", fn(request) => webSocket(request, fn(socket) =>
         for i in range(0, 100): socket.send(i.toString()).or(()))),
-    ("GET", "/code", fn(request) => webSocket(request, fn(socket) => socket.share.close(4001, "Grüße"))),
-    ("GET", "/who", fn(request) =>
+    route("GET", "/code", fn(request) => webSocket(request, fn(socket) => socket.share.close(4001, "Grüße"))),
+    route("GET", "/who", fn(request) =>
         let who = request.headers.get("Authorization").or("nobody")
         webSocket(request, fn(socket) => socket.send(who).or(()))),
 ])):
@@ -111,11 +111,11 @@ def said(bytes: Vec[u8], size: i32) -> (String, String) =
     let position = Mutex.new(0)
     let answers: Mutex[Vec[u8]] = Mutex.new([])
     let wire: Wire = {
-        read = fn() => Ok(position.change(fn(at) =>
+        read = (fn() => Ok(position.change(fn(at) =>
             let start = at
             at = min(at + size, bytes.len())
-            bytes[start..at].toVec())),
-        write = fn(bytes) => Ok(answers.change(fn(all) => all.mut.extend(bytes))),
+            bytes[start..at].toVec()))).dyn,
+        write = (fn(bytes) => Ok(answers.change(fn(all) => all.mut.extend(bytes)))).dyn,
     }
     let socket = newWebSocket(wire.give, false).atMost(1000)
     let found = shownAll(socket.share)
@@ -188,5 +188,5 @@ def test "frames that break the rules" =
 
 def test "a code that nobody may send" =
     shouldStop("1005 cannot be sent as a code")
-    let wire: Wire = {read = fn() => Ok([]), write = fn(_) => Ok(())}
+    let wire: Wire = {read = (fn() => Ok([])).dyn, write = (fn(_) => Ok(())).dyn}
     newWebSocket(wire.give, true).close(1005, "")

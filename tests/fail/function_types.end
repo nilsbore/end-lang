@@ -1,0 +1,71 @@
+# What is wrong with types of functions
+# error: 21: each function has a type of its own, and `(i32) -> i32` is only what a parameter or result asks for. Write `dyn (i32) -> i32` for any of them, which are on the heap
+# error: 22: each function has a type of its own, and `(i32) -> i32` is only what a parameter or result asks for. Write `dyn (i32) -> i32` for any of them, which are on the heap
+# error: 27: expected `dyn () -> i32`, found `() -> i32`. Write `.dyn` after the function, in parentheses if it has no name. That puts it on the heap
+# error: 28: expected the same function, found another one. All values that this function gives need the same type, since others cannot know which one it is. To give any of several, make the result a `dyn (i32) -> i32`, and write `.dyn` after each
+# error: 29: a function that is made here is always a value of its own, which can still borrow from the parameters. Write `-> () -> i32`, or `-> ref dyn () -> i32` for one that was there before
+# error: 31: expected `Names`, found `(String) -> i32`. Write `.dyn` after the function, in parentheses if it has no name. That puts it on the heap
+# error: 33: expected `dyn (i32) -> i32`, found `(i32) -> i32`. Write `.dyn` after the function, in parentheses if it has no name. That puts it on the heap
+# error: 35: expected the same function, found another one. Each function has a type of its own. To have any of several, put each on the heap with `.dyn`
+# error: 36: each function has a type of its own, and `(i32) -> i32` is only what a parameter or result asks for. Write `dyn (i32) -> i32` for any of them, which are on the heap
+# error: 38: this is a `dyn (i32) -> i32` already. Leave out the `.dyn`
+# error: 40: expected `i32`, found `String`
+# error: 41: expected `(i32) -> i32`, found an integer
+# error: 42: this function has 0 parameters, but it is called with 1 value
+# error: 45: `v` cannot be changed while it is borrowed
+# error: 49: `v` cannot be changed while it is borrowed
+# error: 53: `v` cannot be changed while it is borrowed
+# error: 63: this borrows from `v`, which ends with the function
+# error: 66: this function changes `n`, so it can only be called, or passed to a parameter of the type `mut (i32) -> i32`
+# error: 69: this function changes `n`, so it can only be called, or passed to a parameter of the type `mut () -> i32`
+def type Keeps = {f: (i32) -> i32}
+def all: Vec[(i32) -> i32] = []
+def type Fine = {f: dyn (i32) -> i32}
+def twice(f: (i32) -> i32) -> (i32) -> i32 = fn(x) => f(f(x))
+def type Held for F: () -> i32 = {f: F}
+def items(v: Vec[i32]) -> Iterate[i32] = v.items()
+def kept(f: () -> i32) -> Held[dyn () -> i32] = {f = f}
+def either(b: bool) -> (i32) -> i32 = if b: fn(x) => x + 1 else: fn(x) => x + 2
+def ref_(f: () -> i32) -> ref[f]() -> i32 = f
+def type Names = dyn (String) -> i32
+def names: Names = fn(s) => s.len()
+
+def fields() -> Fine = {f = fn(x) => x + 1}
+def list() -> () =
+    let fs = [fn(x: i32) => x + 1, fn(x: i32) => x + 2]
+    let g: (i32) -> i32 = fn(x) => x
+    let dyn_ = (fn(x: i32) => x).dyn
+    print(dyn_.dyn(1))
+def wrong() -> () =
+    print(twice(fn(x) => "a")(1))
+    print(twice(1)(1))
+    print(twice(fn() => 1)(1))
+def grows(v: mut Vec[i32]) -> () =
+    let f = twice(fn(x) => x + v.len())
+    v.mut.push(1)
+    print(f(1))
+def grows_too(v: mut Vec[i32]) -> () =
+    let h = Held(f = fn() => v.len())
+    v.mut.push(1)
+    print((h.f)())
+def lazily(v: mut Vec[i32]) -> () =
+    let it = range(0, 2).map(fn(x) => x + v.len())
+    v.mut.push(1)
+    print(it.give.count())
+def leaves() -> (i32) -> i32 =
+    let v = [1]
+    let f = fn(x: i32) => x + v.len()
+    let g = (v.ref, 1)
+    twice(f)
+def leaves_too() -> Iterate[i32] =
+    let v = [1]
+    let f = v.ref
+    range(0, 2).map(fn(x) => x + f.len())
+def changes() -> () =
+    let n = 0
+    print(twice(fn(x) =>
+        n += x
+        n)(1))
+    let h = Held(f = fn() =>
+        n += 1
+        n)

@@ -3,15 +3,15 @@
 # C runs with the handle, and calls a function that waits for a task, which needs the same handle.
 def type Box without copy = c
 def make() -> Box = c
-def with(box: Box, f: () -> i32) -> i32 = c
+def with(box: Box, f: dyn () -> i32) -> i32 = c
 def value(box: Box) -> i32 = c
 def main() -> () =
     let box = make()
-    print(with(box, fn() =>
+    print(with(box, (fn() =>
         let (put, get) = channel()
         let task = spawn(fn() =>
             put.put(1)
             value(box))
         # Otherwise this thread could do the task itself, if no other one has started it.
         let _ = get.get()
-        task.wait()))
+        task.wait()).dyn))

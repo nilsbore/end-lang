@@ -184,7 +184,7 @@ fn type_arguments_do_not_convert() {
         "expected `Option[{name: String}]`, found `Option[Person]`",
     );
     rejects_with_common("def f(a: (Person, i32)) -> ({name: String}, i32) = a", "expected `({name: String}, i32)`");
-    rejects_with_common("def f(a: Option[(Person) -> i32]) -> Option[({age: i32}) -> i32] = a", "found `Option[(Person) -> i32]`");
+    rejects_with_common("def f(a: Option[dyn (Person) -> i32]) -> Option[dyn ({age: i32}) -> i32] = a", "found `Option[dyn (Person) -> i32]`");
     // A literal is checked part by part, so its parts do convert.
     accepts_with_common("def f(a: Person) -> (Option[{name: String}], {age: i32}) = (Some(a), a)");
 }
@@ -526,7 +526,7 @@ def g() -> Option[u8] = Option[u8].empty()
 fn methods_and_fields() {
     accepts(
         "
-def type Button = {label: String, action: (i32) -> i32}
+def type Button = {label: String, action: dyn (i32) -> i32}
 def Button.press(self: Button, times: i32) -> i32 = self.action(times)
 def f(b: Button) -> i32 = b.press(times = 2) + b.press(1)
 def g() -> String = 5.toString() + 1.5.toString()
@@ -985,7 +985,7 @@ fn control_as_a_value() {
 fn unknown_types_only_come_from_where_they_are_mentioned() {
     let with = |code: &str| {
         format!(
-            "def type Box without copy = {{items: Vec[i32], f: () -> i32}}
+            "def type Box without copy = {{items: Vec[i32], f: dyn () -> i32}}
 def pick(self: mut Box, compute: () -> T) -> T for T: type = compute()
 def through(self: mut Box, v: given T, f: (T) -> U) -> U for T: type, U: type = f(v.give)
 def f(b: given Box, v: given Vec[i32], k: i32) -> i32 =\n    let g = {}\n    g()",
@@ -1003,30 +1003,30 @@ fn results_of_functions_only_hold_what_they_can_give() {
     let with = |code: &str| {
         let code = code.replace('\n', "\n    ");
         format!(
-            "def type Row = {{name: String, make: () -> i32}}
+            "def type Row = {{name: String, make: dyn () -> i32}}
 def wrap(f: () -> T) -> () -> T for T: type = f
 def call(f: () -> T) -> T for T: type = f()
-def put(all: mut Vec[() -> i32], f: () -> i32) -> () = all.mut.push(f)
+def put(all: mut Vec[dyn () -> i32], f: () -> i32) -> () = all.mut.push(f.dyn)
 def f(v: given Vec[i32], b: bool) -> i32 =\n    {}\n    v.mut.push(1)\n    g()",
             code
         )
     };
     let changed = "`v` cannot be changed while it is borrowed";
     // `v` is used, but only while the function runs.
-    accepts(&with("let rows = [1].map(fn(i) => Row(name = v.len().toString(), make = fn() => i))\nlet g = rows[0].make"));
+    accepts(&with("let rows = [1].map(fn(i) => Row(name = v.len().toString(), make = (fn() => i).dyn))\nlet g = rows[0].make"));
     accepts(&with("let h = fn() => v.len()\nlet g = call(fn() =>\n    let n = h()\n    fn() => n)"));
-    rejects(&with("let rows = [1].map(fn(i) => Row(name = \"\", make = fn() => v.len()))\nlet g = rows[0].make"), changed);
+    rejects(&with("let rows = [1].map(fn(i) => Row(name = \"\", make = (fn() => v.len()).dyn))\nlet g = rows[0].make"), changed);
     // The function itself still needs it.
     rejects(&with("let h = fn(i: i32) =>\n    let n = v.len()\n    fn() => n + i\nlet g = fn() => h(1)()"), changed);
     // Ways to get it out.
     rejects(&with("let h = fn() => v.len()\nlet g = (fn() => h)()"), changed);
     rejects(&with("let h = fn() => v.len()\nlet g = wrap(fn() => h)()"), changed);
-    rejects(&with("let g = (fn() -> () -> i32 =>\n    if b: return fn() => v.len()\n    fn() => 1)()"), changed);
-    rejects(&with("let all = (fn() =>\n    let all: Vec[() -> i32] = []\n    put(all.mut, fn() => v.len())\n    all)()\nlet g = all[0]"), changed);
-    rejects(&with("let g = [1].fold(fn() => 0, fn(a, i) => fn() => a() + v.len())"), changed);
+    rejects(&with("let g = (fn() -> dyn () -> i32 =>\n    if b: return (fn() => v.len()).dyn\n    (fn() => 1).dyn)()"), changed);
+    rejects(&with("let all = (fn() =>\n    let all: Vec[dyn () -> i32] = []\n    put(all.mut, fn() => v.len())\n    all)()\nlet g = all[0]"), changed);
+    rejects(&with("let g = [1].fold((fn() => 0).dyn, fn(a, i) => (fn() => a() + v.len()).dyn)"), changed);
     // The second call gives what the first one stored.
     rejects(
-        &with("let last: Vec[() -> i32] = [fn() => 0]\nlet next = fn() =>\n    let old = last[0]\n    last[0] = fn() => v.len()\n    old\nlet a = next()\nlet g = next()"),
+        &with("let last: Vec[dyn () -> i32] = [(fn() => 0).dyn]\nlet next = fn() =>\n    let old = last[0]\n    last[0] = (fn() => v.len()).dyn\n    old\nlet a = next()\nlet g = next()"),
         changed,
     );
 }
@@ -1148,7 +1148,7 @@ fn types_say_that_their_values_move() {
     let errors = run(&[("", "def type A = {b: Option[B]}\ndef type B = {a: Option[A]}")], 1).unwrap_err();
     assert_eq!(errors.len(), 2, "{:?}", errors);
     for source in [
-        "def type A = {n: i32, name: String, f: (Vec[i32]) -> Vec[i32], t: Task[Vec[i32]]}",
+        "def type A = {n: i32, name: String, f: dyn (Vec[i32]) -> Vec[i32], t: Task[Vec[i32]]}",
         // It depends on what they stand for.
         "def type A for T: type = {x: T}\ndef type B for T: type = | X(T) | Y(Option[T])\ndef type C without copy = {a: A[Vec[i32]]}",
         "def type A for N: size = {x: Array[i32, N]}",
@@ -1279,16 +1279,16 @@ fn every_iterator_has_map_and_filter() {
     accepts(&with("for (i, (n, c)) in v.items().zip(\"abc\".chars()).skip(1).take(5).enumerate(): print(i + n)"));
     accepts(&with("let sum = 0\n    print(range(0, 3).any(fn(n) =>\n        sum = sum + n\n        false))\n    print(range(0, 3).fold(\"\", fn(text, n) => text + n.toString()))"));
     accepts("def total(items: given I) -> i32 for I: Iterate[i32] = items.give.map(fn(n) => n * 2).fold(0, fn(a, b) => a + b)");
-    accepts("def evens(v: Vec[i32], limit: i32) -> Filtered[Items[Vec[i32], i32], i32] = v.items().filter(fn(n) => n > limit)");
+    accepts("def evens(v: Vec[i32], limit: i32) -> Iterate[i32] = v.items().filter(fn(n) => n > limit)");
     // Also over references
     accepts("def f(v: Vec[Vec[i32]]) -> () =\n    let refs = [v[0].ref]\n    print(refs.items().map(fn(x) => x.len()).max())\n    print(collect(refs.items().filter(fn(x) => x.len() > 1)).len())");
     // Nothing would happen.
     rejects(&with("range(0, 3).map(fn(n) => print(n))"), "a `Mapped` has to be used, but nothing is done with this one");
     // It still needs what it goes through.
     rejects(&with("let big = w.items().filter(fn(n) => n > 1)\n    w.mut.clear()\n    print(big.give.count())"), "`w` cannot be changed while it is borrowed");
-    rejects("def f() -> Mapped[Items[Vec[i32], i32], i32, i32] =\n    let v = [1]\n    v.items().map(fn(n) => n)", "which ends with the function");
+    rejects("def f() -> Iterate[i32] =\n    let v = [1]\n    v.items().map(fn(n) => n)", "which ends with the function");
     // The function keeps what it uses, as when it is returned alone. But that cannot be changed in the meantime.
-    accepts("def f() -> Mapped[Range, i32, i32] =\n    let k = [1]\n    range(0, 3).map(fn(n) => n + k[0])");
+    accepts("def f() -> Iterate[i32] =\n    let k = [1]\n    range(0, 3).map(fn(n) => n + k[0])");
     rejects(&with("let it = range(0, 3).filter(fn(n) => n > w[0]).take(1).enumerate()\n    w.mut.push(1)\n    print(collect(it.give))"), "`w` cannot be changed while it is borrowed");
     rejects(&with("let n = 0\n    print(collect(range(0, 3).map(fn(x) =>\n        n = n + x\n        n)))"), "this function changes `n`");
     accepts(&with("let twice = v.items().map(fn(n) => n * 2)\n    for n in twice.share: print(n)\n    print(twice.share.count())\n    for n in twice.give: print(n)"));
@@ -1487,7 +1487,7 @@ fn traits_without_a_body() {
     }
     for (ty, message) in [
         ("def type X = {n: i32}", "`==` cannot be applied to `X`"),
-        ("def type X = {n: i32, f: () -> i32}\ndef Equal & X", "`f` is `() -> i32`, which does not implement `Equal`. Without that, write `equals` yourself"),
+        ("def type X = {n: i32, f: dyn () -> i32}\ndef Equal & X", "`f` is `dyn () -> i32`, which does not implement `Equal`. Without that, write `equals` yourself"),
         ("def type Y = {n: i32}\ndef type X = | A | B(Y)\ndef Equal & X", "`B` has a `Y`, which does not implement `Equal`"),
         ("def type P for T: type = {x: T}\ndef Equal & P[T] for T: type\ndef type X = P[i32]", "`x` is `T`, which does not implement `Equal`. Write `for T: Equal`"),
         ("def type X = i32\ndef Equal & X", "`X` has no fields or variants, so `Equal` offers no `equals` for it"),
@@ -1687,13 +1687,13 @@ def f() -> () =\n    let p = P(n = 1)\n    let c = C(n = 1)\n    let ps = [P(n =
     // Such a function is none that gives a value of its own, unless that is always copied
     let gives = "this function gives a `ref`, but one that gives a value of its own is needed. Write `fn(x) => f(x).share`";
     rejects(&with("print(use(g, p).n)"), gives);
-    rejects(&with("let all: Vec[(P) -> P] = [g]\n    print(all.len())"), gives);
+    rejects(&with("let all: Vec[dyn (P) -> P] = [g]\n    print(all.len())"), gives);
     rejects(&with("let all: Vec[P] = ps.map(g)\n    print(all.len())"), gives);
     accepts(&with("print(use(fn(x) => g(x).share, p).n)"));
     accepts(&with("print(use(own, p).n)"));
     accepts(&with("print(useC(h, c).n)"));
     accepts(&with("print(useN(g, p))"));
-    accepts(&with("let f: (String) -> String = any\n    print(f(\"a\"))"));
+    accepts(&with("let f: dyn (String) -> String = any\n    print(f(\"a\"))"));
 }
 
 #[test]
@@ -1942,9 +1942,9 @@ def f(t: given Tree, q: given Queue) -> () =
 fn closures() {
     accepts(
         "
-def type Op = (i32) -> i32
+def type Op = dyn (i32) -> i32
 def apply(f: (T) -> U, x: T) -> U for T: type, U: type = f(x)
-def a: Op = fn(x) => x + 1
+def a: Op = (fn(x) => x + 1).dyn
 def b(n: i32) -> (i32) -> i32 = fn(x) => x + n
 def c() -> String = apply(fn(x) => x.toString(), 1)
 def d() -> i32 = apply(fn(x: i32) => apply(fn(y) => x + y, 2), 1)
@@ -1958,7 +1958,7 @@ def h(v: Vec[i32]) -> Vec[i32] = v.filter(fn(x) =>
     x % 2 == 0
 )
 def i() -> i32 = (fn(x) => x + 1)(2)
-def j: () -> i32 = fn() => panic(\"no\")
+def j: dyn () -> i32 = (fn() => panic(\"no\")).dyn
 def k() -> () =
     let never = fn() => panic(\"no\")
     never()
@@ -2009,10 +2009,10 @@ fn closures_can_leave_the_function() {
         "`t` cannot be changed while it is borrowed",
     );
     rejects(
-        &with("def g(fs: mut Vec[() -> i32]) -> () =\n    let t = leaf()\n    fs.mut.push(fn() => see(t))\n    change(t.mut)\n    print(fs[0]())"),
+        &with("def g(fs: mut Vec[dyn () -> i32]) -> () =\n    let t = leaf()\n    fs.mut.push((fn() => see(t)).dyn)\n    change(t.mut)\n    print(fs[0]())"),
         "`t` cannot be changed while it is borrowed",
     );
-    rejects(&with("def g(a: Tree, b: Tree) -> ref[a] () -> i32 = fn() => see(b)"), "its type only names `a`");
+    rejects(&with("def g(a: Tree, b: Tree) -> ref[a] dyn () -> i32 = (fn() => see(b)).dyn"), "its type only names `a`");
     rejects(&with("def g(t: given Tree) -> () -> i32 =\n    let o = (t.ref, 1)\n    fn() =>\n        let (x, _) = o\n        x.n"), "this borrows from `t`, which ends with the function");
 }
 
@@ -2042,7 +2042,7 @@ def g(t: given Tree, w: Tree, n: i32) -> i32 =
     accepts(&with(&[push, "f()", "f()", "print(out)"]));
     accepts(&with(&["let f = fn(x: i32) -> i32 =>", "    m = m + x", "    m", "print(f(f(1)))", "print(m)"]));
     accepts(&with(&[push, "let g = f", "g()", "f()", "let h = fn() => f()", "h()", "f()"]));
-    accepts(&with(&["let f: mut () -> () = fn() => print(1)", "two(f, fn() => change(t.mut))", "see(t)"]));
+    accepts(&with(&["let f: mut dyn () -> () = fn() => print(1)", "two(f, fn() => change(t.mut))", "see(t)"]));
     accepts(&with(&["let f = fn() => print(1)", "two(f, f)"]));
     accepts(&with(&["s.a.each(fn(x) => s.b.mut.push(x))", "print(s.b)"]));
 
@@ -2091,10 +2091,10 @@ def g(t: given Tree, w: Tree, n: i32) -> i32 =
 #[test]
 fn functions_that_change_things_have_their_own_type() {
     accepts("def f(g: mut (i32) -> i32) -> i32 = g(g(1))\ndef h() -> i32 = f(fn(x) => x + 1)");
-    accepts("def trait Each for T: type = {go: (T, mut (i32) -> ()) -> ()}\ndef (Each & i32).go(t: i32, f: mut (i32) -> ()) -> () = f(t)\ndef use(x: T, f: mut (i32) -> ()) -> () for T: Each = x.go(f)");
+    accepts("def trait Each for T: type = {go: (T, mut dyn (i32) -> ()) -> ()}\ndef (Each & i32).go(t: i32, f: mut dyn (i32) -> ()) -> () = f(t)\ndef use(x: T, f: mut dyn (i32) -> ()) -> () for T: Each = x.go(f)");
     rejects("def f() -> mut () -> () = fn() => print(1)", "cannot be returned yet");
-    rejects("def type T = {f: mut () -> ()}", "`mut` cannot be used inside another type yet");
-    rejects("def f(v: Vec[mut () -> ()]) -> () = ()", "`mut` cannot be used inside another type yet");
+    rejects("def type T = {f: mut dyn () -> ()}", "`mut` cannot be used inside another type yet");
+    rejects("def f(v: Vec[mut dyn () -> ()]) -> () = ()", "`mut` cannot be used inside another type yet");
     rejects(&format!("{}def g(f: mut (ref Tree) -> ()) -> () =\n    let t = leaf()\n    f(t.ref)", TREES), "this borrows from `t`, which ends before what it is stored in");
 }
 
@@ -2926,9 +2926,9 @@ fn a_result_does_not_borrow_from_something_released() {
 fn a_reference_to_a_function_is_not_a_new_one() {
     let with = |code: &str| {
         format!(
-            "def type T without copy = {{v: Vec[i32], run: () -> i32, all: Vec[() -> i32]}}\n\
-             def made() -> T = {{v = [1], run = fn() => 1, all = []}}\ndef T.fresh(self: T) -> () -> i32 = fn() => self.v.len()\n\
-             def T.kept(self: T) -> ref[self] () -> i32 = self.run\ndef T.first(self: T) -> ref[self] () -> i32 = self.all[0]\n{}",
+            "def type T without copy = {{v: Vec[i32], run: dyn () -> i32, all: Vec[dyn () -> i32]}}\n\
+             def made() -> T = {{v = [1], run = (fn() => 1).dyn, all = []}}\ndef T.fresh(self: T) -> () -> i32 = fn() => self.v.len()\n\
+             def T.kept(self: T) -> ref[self] dyn () -> i32 = self.run\ndef T.first(self: T) -> ref[self] dyn () -> i32 = self.all[0]\n{}",
             code
         )
     };
@@ -2936,18 +2936,18 @@ fn a_reference_to_a_function_is_not_a_new_one() {
         ("def f() -> () =\n    let x = made()\n    let g = x.NAME()\n    x.v.mut.push(2)\n    print(g())", "`x.v` cannot be changed while it is borrowed"),
         ("def f() -> () =\n    let x = made()\n    let g = x.NAME()\n    let _ = x.give\n    print(g())", "`x` cannot be moved while it is borrowed"),
         ("def f() -> () -> i32 =\n    let x = made()\n    x.NAME()", "this borrows from `x`, which ends with the function"),
-        ("def f(all: mut Vec[() -> i32]) -> () =\n    let x = made()\n    all.mut.push(x.NAME())", "this borrows from `x`"),
+        ("def f(all: mut Vec[dyn () -> i32]) -> () =\n    let x = made()\n    all.mut.push(x.NAME()DYN)", "this borrows from `x`"),
     ];
     for (code, message) in uses {
-        rejects(&with(&code.replace("NAME", "fresh")), message);
-        accepts(&with(&code.replace("NAME", "kept")));
-        accepts(&with(&code.replace("NAME", "first")));
+        rejects(&with(&code.replace("NAME", "fresh").replace("DYN", ".dyn")), message);
+        accepts(&with(&code.replace("NAME", "kept").replace("DYN", "").replace("-> () -> i32", "-> dyn () -> i32")));
+        accepts(&with(&code.replace("NAME", "first").replace("DYN", "").replace("-> () -> i32", "-> dyn () -> i32")));
     }
 }
 
 #[test]
 fn what_is_taken_out_is_not_borrowed() {
-    let job = "def type Job = {run: () -> i32}\n";
+    let job = "def type Job = {run: dyn () -> i32}\n";
     accepts(&format!(
         "{}def f(all: mut Vec[Job]) -> Option[Job] =\n    let a = all.mut.pop()\n    all.mut.pop()\n    a",
         job
@@ -2961,7 +2961,7 @@ fn what_is_taken_out_is_not_borrowed() {
     // What a function in the list uses is still borrowed.
     rejects(
         &format!(
-            "{}def f() -> i32 =\n    let v = [1]\n    let all: Vec[Job] = [{{run = fn() => v.len()}}]\n    let a = all.mut.pop()\n    v.mut.push(2)\n    \
+            "{}def f() -> i32 =\n    let v = [1]\n    let all: Vec[Job] = [{{run = (fn() => v.len()).dyn}}]\n    let a = all.mut.pop()\n    v.mut.push(2)\n    \
              match a:\n    | Some(job) => job.run()\n    | None => 0",
             job
         ),
@@ -2969,14 +2969,14 @@ fn what_is_taken_out_is_not_borrowed() {
     );
     // Also through a function that changes something, whose result is kept.
     rejects(
-        "def add(all: mut Vec[() -> i32], make: mut () -> (() -> i32)) -> () = all.mut.push(make())\n\
-         def f() -> () =\n    let (v, n) = ([1], 0)\n    let all: Vec[() -> i32] = []\n    add(all.mut, fn() =>\n        n = n + 1\n        \
-         fn() => v.len())\n    v.mut.push(2)\n    print(all[0]())",
+        "def add(all: mut Vec[dyn () -> i32], make: mut () -> dyn () -> i32) -> () = all.mut.push(make())\n\
+         def f() -> () =\n    let (v, n) = ([1], 0)\n    let all: Vec[dyn () -> i32] = []\n    add(all.mut, fn() =>\n        n = n + 1\n        \
+         (fn() => v.len()).dyn)\n    v.mut.push(2)\n    print(all[0]())",
         "`v` cannot be changed while it is borrowed",
     );
     rejects(
-        "def add(all: mut Vec[() -> i32], v: Vec[i32]) -> Option[() -> i32] =\n    all.mut.push(fn() => v.len())\n    all.mut.pop()\n\
-         def f(all: mut Vec[() -> i32]) -> i32 =\n    let v = [1]\n    let a = add(all.mut, v)\n    v.mut.push(2)\n    \
+        "def add(all: mut Vec[dyn () -> i32], v: Vec[i32]) -> Option[dyn () -> i32] =\n    all.mut.push((fn() => v.len()).dyn)\n    all.mut.pop()\n\
+         def f(all: mut Vec[dyn () -> i32]) -> i32 =\n    let v = [1]\n    let a = add(all.mut, v)\n    v.mut.push(2)\n    \
          match a:\n    | Some(f) => f()\n    | None => 0",
         "`v` cannot be changed while it is borrowed",
     );
@@ -3212,7 +3212,7 @@ fn functions_with_a_name_as_values() {
     accepts(&with("print(ps.map(label))"));
     accepts(&with("print(collect(ps.items().map(label)))"));
     accepts(&with("print(collect(vs.items().map(size)))"));
-    accepts(&with("let g: (P) -> String = label\n    print(g(ps[0]))"));
+    accepts(&with("let g: dyn (P) -> String = label\n    print(g(ps[0]))"));
     // Somebody has to write that there is another owner
     let owns = "`keep` takes `p` over, but a function that is used as a value only borrows. Write `fn(p) => keep(p.share)` to give it another owner";
     rejects(&with("print(vs.map(keep))"), owns);
@@ -3220,8 +3220,8 @@ fn functions_with_a_name_as_values() {
     rejects(&with("let g = keep"), owns);
     accepts(&with("print(vs.map(fn(p) => keep(p.share)))"));
     let more = "def put(v: mut Vec[i32], w: given Vec[i32], n: i32) -> () = ()\ndef same(x: given T) -> T for T: type = x\ndef g(vs: Vec[Vec[i32]]) -> () =\n    ";
-    rejects(&format!("{}let h: (mut Vec[i32], Vec[i32], i32) -> () = put", more), "Write `fn(v, w, n) => put(v.mut, w.share, n)`");
-    accepts(&format!("{}let h: (mut Vec[i32], Vec[i32], i32) -> () = fn(v, w, n) => put(v.mut, w.share, n)", more));
+    rejects(&format!("{}let h: dyn (mut Vec[i32], Vec[i32], i32) -> () = put", more), "Write `fn(v, w, n) => put(v.mut, w.share, n)`");
+    accepts(&format!("{}let h: dyn (mut Vec[i32], Vec[i32], i32) -> () = (fn(v, w, n) => put(v.mut, w.share, n)).dyn", more));
     rejects(&format!("{}print(vs.map(same))", more), "Write `fn(x) => same(x.share)`");
     rejects("def same(x: given T) -> T for T: type = x\ndef g(v: Vec[T]) -> Vec[T] for T: type = v.map(same)", "Write `fn(x) => same(x.share)`");
     // What is always copied, and a `ref`
@@ -3229,7 +3229,7 @@ fn functions_with_a_name_as_values() {
     rejects(&with("print(ns.map(label))"), "expected `mut (i32) -> String`, found `({name: String}) -> String`");
     rejects(&with("print(ps.map(size))"), "found `(Vec[i32]) -> i32`");
     rejects(&with("ps.each(grow)"), "expected `mut (P) -> ()`, found `(mut P) -> ()`");
-    rejects(&with("let g: (P, P) -> String = label\n    print(g(ps[0], ps[0]))"), "found `({name: String}) -> String`");
+    rejects(&with("let g: dyn (P, P) -> String = label\n    print(g(ps[0], ps[0]))"), "found `dyn ({name: String}) -> String`");
 }
 
 #[test]
@@ -3243,7 +3243,7 @@ fn an_unknown_type_is_no_second_error() {
 fn what_is_borrowed_can_be_shared() {
     let with = |code: &str| {
         format!(
-            "def type P = {{n: i32}}\ndef type F = {{call: () -> i32}}\ndef type W for I: type without copy = {{inner: I}}\n\
+            "def type P = {{n: i32}}\ndef type F = {{call: dyn () -> i32}}\ndef type W for I: type without copy = {{inner: I}}\n\
              def (Iterate[T] & W[I]).next(self: mut W[I]) -> Option[T] for I: Iterate[ref T], T: type = self.inner.mut.next().shared()\n{}",
             code
         )
@@ -3256,7 +3256,7 @@ fn what_is_borrowed_can_be_shared() {
     // It is another owner, so the original can change
     accepts(&with("def f(ps: mut Vec[P]) -> i32 =\n    let p = ps.first().shared()\n    ps.mut.pop()\n    p.map(fn(p) => p.n).or(0)"));
     // What a function has borrowed stays borrowed.
-    let borrowed = "def f() -> () =\n    let v = [1]\n    let fs = [F(call = fn() => v.len())]\n    let f = fs.first().shared()\n    v.mut.push(1)\n    print(f.map(fn(f) => f.call()))";
+    let borrowed = "def f() -> () =\n    let v = [1]\n    let fs = [F(call = (fn() => v.len()).dyn)]\n    let f = fs.first().shared()\n    v.mut.push(1)\n    print(f.map(fn(f) => f.call()))";
     rejects(&with(borrowed), "`v` cannot be changed while it is borrowed");
 
     rejects(&with("def f(ps: Vec[P]) -> Option[P] = ps.first()"), "The value in it is only borrowed. Write `.shared()` after it for one of your own");
@@ -3797,7 +3797,7 @@ fn any_number_of_arguments() {
     let with = |body: &str| format!("{}def f(v: given Vec[i32], p: P, t: (i32, String)) -> () =\n    {}", common, body);
     for body in [
         "all()", "all(1, \"a\", v, v)", "all(*t, 1, *t)", "sep(\"a\")", "sep(1, 2, s = \"a\")", "js(**p)", "js(a = 1, **p, b = v)", "tag(s = \"a\", b = 1)", "tag(\"a\", n = v, m = v)",
-        "print(p.log(1) + p.log(*t) + p.log())", "let (a, b) = own(v.give, 1)\n    print(a.len() + b)", "[1].each(fn(x) => all(x))", "[1].each(all)", "let g: (i32, String) -> () = all\n    g(1, \"a\")",
+        "print(p.log(1) + p.log(*t) + p.log())", "let (a, b) = own(v.give, 1)\n    print(a.len() + b)", "[1].each(fn(x) => all(x))", "[1].each(all)", "let g: dyn (i32, String) -> () = all\n    g(1, \"a\")",
     ] {
         accepts(&with(body));
     }
@@ -3895,7 +3895,7 @@ fn an_arm_for_each_variant() {
         ("def f(c: C) -> i32 =\n    let G(*x) = c else: return 1\n    2", "only possible in a `match` or an `if let`"),
         ("def f(c: mut C) -> i32 = match c:\n    const for v in C.variants:\n        | v(*xs) =>\n            c = R\n            takesAny(*xs)", "`c` cannot be changed while it is borrowed"),
         ("def trait M for T: type = {m: (mut T, T) -> i32}\ndef M.m(self: mut T, other: T) -> i32 for T: variants type = match self:\n    const for v in T.variants:\n        | v(*xs) =>\n            self = other.share\n            takesAny(*xs)", "`self` cannot be changed while it is borrowed"),
-        ("def ToString & C\ndef type D = | A(() -> i32)\ndef Order & D", "`A` has a `() -> i32`, which does not implement `Order`"),
+        ("def ToString & C\ndef type D = | A(dyn () -> i32)\ndef Order & D", "`A` has a `dyn () -> i32`, which does not implement `Order`"),
     ] {
         rejects(&format!("{}{}", common, code), message);
     }
@@ -4679,7 +4679,7 @@ fn a_result_can_hide_its_type() {
         ("def f() -> Show = A(n = 1)\ndef g() -> A = f()", "Nothing else is known about what `f` gives"),
         ("def f() -> Show = A(n = 1)\ndef g() -> () = f().mut.grow()", "grow"),
         ("def f(b: bool) -> Iterate[i32] = if b: range(0, 1) else: [1].items()", "The result can be `Range | Items[Vec[i32], i32]`, or `dyn Iterate[i32]`"),
-        ("def f(b: bool) -> Iterate[i32] = if b: range(0, 1).filter(fn(x) => x > 1) else: [1].items().filter(fn(x) => x > 1)", "`def type Either = | First(Filtered[Range, i32]) | Second(Filtered[Items[Vec[i32], i32], i32])`"),
+        ("def f(b: bool) -> Iterate[i32] = if b: range(0, 1).filter(fn(x) => x > 1) else: [1].items().filter(fn(x) => x > 1)", "There are functions in them, which have types that nobody can write. Use `dyn Iterate[i32]`, or write `.dyn` after the functions"),
         ("def a() -> Show = A(n = 1)\ndef f(b: bool) -> Show = if b: a() else: A(n = 1)", "If the other function says which type it gives"),
         ("def f() -> Show = A(n = 1)\ndef g() -> Show = A(n = 1)\ndef h() -> i32 = [f(), g()].len()", "Each function gives a type of its own"),
         // It moves, also if it could be copied.
@@ -4716,7 +4716,7 @@ fn one_of_several_types_has_their_traits() {
         "def f(x: given A | B) -> String = x.give.turn()",
         "def type Z without copy = {v: Vec[i32]}\ndef (Turn[String] & Z).turn(self: given Z) -> String = \"\"\ndef f(x: given A | Z) -> String =\n    let y = x.give.turn()\n    y",
         "def f(x: given A | C) -> i32 = x.give.turn()",
-        "def f(x: given Filtered[Range, i32] | Mapped[Range, i32, i32]) -> i32 =\n    let sum = 0\n    for y in x.share: sum += y\n    sum + x.give.map(fn(y) => y + 1).count()",
+        "def f(x: given Filtered[Range, i32, dyn (i32) -> bool] | Mapped[Range, i32, i32, dyn (i32) -> i32]) -> i32 =\n    let sum = 0\n    for y in x.share: sum += y\n    sum + x.give.map(fn(y) => y + 1).count()",
     ] {
         accepts(&with(source));
     }
@@ -4726,11 +4726,11 @@ fn one_of_several_types_has_their_traits() {
         // They need the same arguments.
         ("def f(x: given B | C) -> String = x.give.turn()", "`B | C` has no method `turn`"),
         ("def f(x: given A | B) -> i32 = x.give.turn()", "expected `i32`, found `String`"),
-        ("def f(x: given Filtered[Range, i32] | Mapped[Range, i32, i64]) -> () =\n    for y in x.give: print(y)", "cannot loop over"),
+        ("def f(x: given Filtered[Range, i32, dyn (i32) -> bool] | Mapped[Range, i32, i64, dyn (i32) -> i64]) -> () =\n    for y in x.give: print(y)", "cannot loop over"),
         ("def f(x: A | B) -> String = x.turn()", "`x` is only borrowed here"),
         // Two values can have different types.
         ("def f(x: i32 | String) -> bool = x == x", "`==` cannot be applied"),
-        ("def f(v: mut Vec[i32]) -> () =\n    let x: Items[Vec[i32], i32] | Filtered[Range, i32] = v.items()\n    v.mut.push(1)\n    for y in x.give: print(y)", "`v` cannot be changed while it is borrowed"),
+        ("def f(v: mut Vec[i32]) -> () =\n    let x: Items[Vec[i32], i32] | Filtered[Range, i32, dyn (i32) -> bool] = v.items()\n    v.mut.push(1)\n    for y in x.give: print(y)", "`v` cannot be changed while it is borrowed"),
     ] {
         rejects(&with(source), message);
     }

@@ -137,9 +137,9 @@ export def Site.render(self: Site, script: String) -> Result[Vec[Output], Mistak
     # What a page says about itself comes before what is the same everywhere.
     let fill = fn(name: String, url: String, source: Path, own: Map[String, Value]) -> Result[Output, Mistake] =>
         let template = self.templates.get(name).okOr(mistake(source, 0, f"there is no `templates/{name}.html`"))?
-        let text = template.fill(self.templates, fn(name) => match own.get(name):
+        let text = template.fill(self.templates, (fn(name) => match own.get(name):
             | Some(value) => Some(value.share)
-            | None => common.get(name).shared())
+            | None => common.get(name).shared()).dyn)
         Ok(output(fileOf(url), text.mapErr(fn({name, line, message}) => mistake(path("templates") / (name + ".html"), line, f"{message}, for {source}"))?))
     let pages = self.pages.parallelMap(fn(page) =>
         let own = entry(page)

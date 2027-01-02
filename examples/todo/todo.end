@@ -55,7 +55,7 @@ export def todoApp(ui: Ui) -> View =
             for title in found: append(title)
             status.set(f"loaded {found.len()}"))
     let shown = Binding(
-        get = fn() => todos.get().filter(fn(todo) => not todo.done or not only_open.get()),
+        get = (fn() => todos.get().filter(fn(todo) => not todo.done or not only_open.get())).dyn,
         change = todos.binding().change)
 
     column([

@@ -542,39 +542,50 @@ def (HasAddAll[I] & C).addAll(self: mut C, items: given I) -> () for C: Collecti
 #
 # A `Vec` has some with the same names, which make a new `Vec` right away.
 export def trait Iterator for I: type, T: type = {
-    # Only the items for which `keep` gives `true`.
-    filter: (given I, (T) -> bool) -> Filtered[I, T],
     # At most this many. It does not ask for more.
     take: (given I, i32) -> Limited[I],
     # All but this many at the start.
     skip: (given I, i32) -> Skipping[I],
     # With the position of each, from 0.
     enumerate: (given I) -> Numbered[I],
-    # These go through the items right away.
-    any: (given I, mut (T) -> bool) -> bool,
-    all: (given I, mut (T) -> bool) -> bool,
+    # Goes through the items right away.
     count: (given I) -> i32,
     # The next item, as in `items.filter(...).first()`. It does not ask for more.
     first: (given I) -> Option[T],
 }
 
 open Iterator[T] & I for I: Iterate[T], T: type
-def filter(self: given I, keep: (T) -> bool) -> Filtered[I, T] = {inner = self.give, keep}
 def take(self: given I, count: i32) -> Limited[I] = {inner = self.give, left = count}
 def skip(self: given I, count: i32) -> Skipping[I] = {inner = self.give, left = count}
 def enumerate(self: given I) -> Numbered[I] = {inner = self.give, position = 0}
-def any(self: given I, test: mut (T) -> bool) -> bool =
-    for item in self.give: if test(item): return true
-    false
-def all(self: given I, test: mut (T) -> bool) -> bool =
-    for item in self.give: if not test(item): return false
-    true
 def count(self: given I) -> i32 =
     let count = 0
     for item in self.give: count += 1
     count
 def first(self: given I) -> Option[T] = self.mut.next()
 close Iterator[T] & I
+
+# `items.filter(fn(item) => ...)` has only the items for which the function gives `true`.
+export def trait HasFilter for I: type, T: type, F: (T) -> bool = {
+    filter: (given I, given F) -> Filtered[I, T, F],
+}
+
+def (HasFilter[T, F] & I).filter(self: given I, keep: given F) -> Filtered[I, T, F] for I: Iterate[T], T: type, F: (T) -> bool = {inner = self.give, keep}
+
+# Whether the function gives `true` for one of the items, or for all. They go through the items right away.
+export def trait HasTest for I: type, T: type, F: (T) -> bool = {
+    any: (given I, mut F) -> bool,
+    all: (given I, mut F) -> bool,
+}
+
+open HasTest[T, F] & I for I: Iterate[T], T: type, F: (T) -> bool
+def any(self: given I, test: mut F) -> bool =
+    for item in self.give: if test(item): return true
+    false
+def all(self: given I, test: mut F) -> bool =
+    for item in self.give: if not test(item): return false
+    true
+close HasTest[T, F] & I
 
 # The largest and the smallest item, the first of them if there are several, or `None` if there are no items.
 export def trait HasOrder for I: type, T: type = {
@@ -617,11 +628,11 @@ export def trait HasJoin for I: type = {
 def (HasJoin & I).join(self: given I, separator: String) -> String for I: Iterate[String] = join(collect(self.give), separator)
 
 # `items.map(fn(item) => ...)` gives what the function makes of each.
-export def trait HasMap for I: type, T: type, U: type = {
-    map: (given I, (T) -> U) -> Mapped[I, T, U],
+export def trait HasMap for I: type, T: type, U: type, F: (T) -> U = {
+    map: (given I, given F) -> Mapped[I, T, U, F],
 }
 
-def (HasMap[T, U] & I).map(self: given I, change: (T) -> U) -> Mapped[I, T, U] for I: Iterate[T], T: type, U: type = {inner = self.give, change}
+def (HasMap[T, U, F] & I).map(self: given I, change: given F) -> Mapped[I, T, U, F] for I: Iterate[T], T: type, U: type, F: (T) -> U = {inner = self.give, change}
 
 # `items.zip(others)` gives pairs, until one of them ends.
 export def trait HasZip for I: type, J: type = {
@@ -631,17 +642,17 @@ export def trait HasZip for I: type, J: type = {
 def (HasZip[J] & I).zip(self: given I, other: given J) -> Zipped[I, J] for I: Iterate[T], J: Iterate[U], T: type, U: type = {left = self.give, right = other.give}
 
 # `items.fold(0, fn(sum, item) => sum + item)` goes through the items right away.
-export def trait HasFold for I: type, T: type, U: type = {
-    fold: (given I, given U, mut (U, T) -> U) -> U,
+export def trait HasFold for I: type, T: type, U: type, F: (U, T) -> U = {
+    fold: (given I, given U, mut F) -> U,
 }
 
-def (HasFold[T, U] & I).fold(self: given I, start: given U, step: mut (U, T) -> U) -> U for I: Iterate[T], T: type, U: type =
+def (HasFold[T, U, F] & I).fold(self: given I, start: given U, step: mut F) -> U for I: Iterate[T], T: type, U: type, F: (U, T) -> U =
     let result: U = start.give
     for item in self.give: result = step(result, item)
     result
 
-export def type Filtered for I: type, T: type without copy = {private inner: I, private keep: (T) -> bool}
-export def type Mapped for I: type, T: type, U: type without copy = {private inner: I, private change: (T) -> U}
+export def type Filtered for I: type, T: type, F: (T) -> bool without copy = {private inner: I, private keep: F}
+export def type Mapped for I: type, T: type, U: type, F: (T) -> U without copy = {private inner: I, private change: F}
 export def type Limited for I: type without copy = {private inner: I, private left: i32}
 export def type Skipping for I: type without copy = {private inner: I, private left: i32}
 export def type Numbered for I: type without copy = {private inner: I, private position: i32}
@@ -649,21 +660,21 @@ export def type Shared for I: type without copy = {private inner: I}
 export def type Zipped for I: type, J: type without copy = {private left: I, private right: J}
 
 # Without anybody who asks for the items, the functions are never called.
-def MustUse & Filtered[I, T] for I: type, T: type
-def MustUse & Mapped[I, T, U] for I: type, T: type, U: type
+def MustUse & Filtered[I, T, F] for I: type, T: type, F: (T) -> bool
+def MustUse & Mapped[I, T, U, F] for I: type, T: type, U: type, F: (T) -> U
 def MustUse & Limited[I] for I: type
 def MustUse & Skipping[I] for I: type
 def MustUse & Numbered[I] for I: type
 def MustUse & Shared[I] for I: type
 def MustUse & Zipped[I, J] for I: type, J: type
 
-def (Iterate[T] & Filtered[I, T]).next(self: mut Filtered[I, T]) -> Option[T] for I: Iterate[T], T: type =
+def (Iterate[T] & Filtered[I, T, F]).next(self: mut Filtered[I, T, F]) -> Option[T] for I: Iterate[T], T: type, F: (T) -> bool =
     while true:
         match self.inner.mut.next().give:
         | Some(item) => if self.keep(item): return Some(item.give)
         | None => return None
 
-def (Iterate[U] & Mapped[I, T, U]).next(self: mut Mapped[I, T, U]) -> Option[U] for I: Iterate[T], T: type, U: type =
+def (Iterate[U] & Mapped[I, T, U, F]).next(self: mut Mapped[I, T, U, F]) -> Option[U] for I: Iterate[T], T: type, U: type, F: (T) -> U =
     match self.inner.mut.next():
     | Some(item) => Some(self.change(item))
     | None => None
@@ -1235,9 +1246,9 @@ def siftDown(heap: mut Vec[T], first: i32, start: i32, end: i32, compare: mut (T
 # Changes every element, on several threads.
 export def Slice[T].parallelEach(self: mut Slice[T], f: (mut T) -> ()) -> () for T: type =
     # Several parts for each thread, as above. No two of them have the same elements.
-    changeParts(self.whole.mut, self.start, self.length, self.length / (threads() * 8) + 1, f)
+    changeParts(self.whole.mut, self.start, self.length, self.length / (threads() * 8) + 1, f.dyn)
 
-def changeParts(vec: mut Vec[T], start: i32, count: i32, size: i32, f: (mut T) -> ()) -> () for T: type = builtin
+def changeParts(vec: mut Vec[T], start: i32, count: i32, size: i32, f: dyn (mut T) -> ()) -> () for T: type = builtin
 
 def (ToString & Slice[T]).toString(self: Slice[T]) -> String for T: ToString =
     let parts: Vec[String] = []
@@ -1633,11 +1644,11 @@ def (Equal & Set[T]).equals(a: Set[T], b: Set[T]) -> bool for T: Hash = a.len() 
 
 # Do something at the same time as other things. The task sees everything as it was when it was made. The
 # program waits for all tasks before it ends.
-export def spawn(work: given () -> T) -> Task[T] for T: type = startTask[T](fn() => [work()])
+export def spawn(work: given () -> T) -> Task[T] for T: type = startTask[T]((fn() => [work()]).dyn)
 
 export def type Task for T: type = pass
 
-def startTask(work: given () -> Vec[T]) -> Task[T] for T: type = builtin
+def startTask(work: given dyn () -> Vec[T]) -> Task[T] for T: type = builtin
 
 # Like `spawn`, with a value that belongs to the task from then on. So it can change it without copying it first, and it is
 # released when the task is done. A `Vec` that the function around it still has would be copied.
@@ -2261,14 +2272,14 @@ def fileRelease(number: i64) -> () = builtin
 #     {path = path, cleanup = onRelease(fn() => removeFile(path))}
 #
 # That does not happen after a `panic` or `exit`.
-export def onRelease(work: given () -> T) -> Cleanup for T: type = cleanupWith(fn() =>
+export def onRelease(work: given () -> T) -> Cleanup for T: type = cleanupWith((fn() =>
     work()
-    ())
+    ()).dyn)
 
 export def type Cleanup without copy = pass
 def MustUse & Cleanup
 
-def cleanupWith(work: given () -> ()) -> Cleanup = builtin
+def cleanupWith(work: given dyn () -> ()) -> Cleanup = builtin
 
 # How long something takes. It is never negative, and always says its unit: `seconds(1.5)`, `milliseconds(20)`.
 export def type Duration = {private nanoseconds: i64}
@@ -2345,20 +2356,20 @@ export def sleep(time: Duration) -> () = sleepFor(time.toSeconds())
 def sleepFor(seconds: f64) -> () = builtin
 
 # Calls a function once, after this time. If nobody has the result any more before that, it is not called.
-export def after(time: Duration, f: given () -> T) -> Cleanup for T: type = timer(time.toSeconds(), 0.0, fn() -> () => f())
+export def after(time: Duration, f: given () -> T) -> Cleanup for T: type = timer(time.toSeconds(), 0.0, (fn() -> () => f()).dyn)
 
 # Calls a function again and again, with this time between the starts, as long as somebody has the result. It never
 # runs twice at the same time. If it takes too long, some calls are left out.
 export def every(time: Duration, f: given () -> T) -> Cleanup for T: type =
     if time.nanoseconds == 0: panic("the time between two calls must be more than 0")
-    timer(time.toSeconds(), time.toSeconds(), fn() -> () => f())
+    timer(time.toSeconds(), time.toSeconds(), (fn() -> () => f()).dyn)
 
-def timer(first: f64, period: f64, f: given () -> ()) -> Cleanup =
+def timer(first: f64, period: f64, f: given dyn () -> ()) -> Cleanup =
     let timer = startTimer(first, period, f)
     onRelease(fn() => stopTimer(timer))
 
 def type Timer = pass
-def startTimer(first: f64, period: f64, f: given () -> ()) -> Timer = builtin
+def startTimer(first: f64, period: f64, f: given dyn () -> ()) -> Timer = builtin
 def stopTimer(timer: Timer) -> () = builtin
 
 # What was written after the name of the program when it was started.

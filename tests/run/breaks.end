@@ -198,8 +198,8 @@ def main() -> () =
     print(sums([Some(3), Some(0), Some(4), None, Some(9)]))
     let mine = part()
     print(mine.name + "!")
-    let functions: Vec[() -> i32] = []
+    let functions: Vec[dyn () -> i32] = []
     for i in range(0, 5):
         if i == 3: break
-        functions.mut.push(fn() => i)
+        functions.mut.push((fn() => i).dyn)
     print(functions.map(fn(f) => f()))

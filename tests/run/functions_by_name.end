@@ -22,7 +22,7 @@ def main() -> () =
     let points = [Point(x = 1, y = 2)]
     print(points.first().map(sum))
     print(collect(points.items().map(sum)))
-    let f: (ref Vec[i32]) -> i32 = size
+    let f: dyn (ref Vec[i32]) -> i32 = size
     print(f(all[0]))
     print(collect(all.items().map(fn(v) => eat(v.share))))
     let words = ["a".repeat(2), "b".repeat(3)]

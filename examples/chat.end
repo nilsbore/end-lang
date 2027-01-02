@@ -4,7 +4,7 @@
 #     dacapo run examples/chat.end -- say "hello"       # from another program
 #
 # Each page keeps a WebSocket open. `Room` knows all of them, and is the only thing that they share.
-from std.server import startServer, routes, webSocket, Response, Unreachable
+from std.server import startServer, route, routes, webSocket, Response, Unreachable
 from std.http import connectWebSocket, HttpError
 from std.websocket import WebSocket, Message
 
@@ -53,8 +53,8 @@ def main() -> Result[(), Unreachable | HttpError] =
     let port = words.first().map(fn(port) => port.toInt().or(8000)).or(8000)
     let room = Room.new()
     let server = startServer("127.0.0.1", u16(port), routes([
-        ("GET", "/", fn(_) => Response.html(page)),
-        ("GET", "/live", fn(request) => webSocket(request, fn(socket) => talk(room, socket))),
+        route("GET", "/", fn(_) => Response.html(page)),
+        route("GET", "/live", fn(request) => webSocket(request, fn(socket) => talk(room, socket))),
     ]))?
     print(f"http://{server.address}")
     server.wait()

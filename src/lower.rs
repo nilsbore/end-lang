@@ -110,7 +110,7 @@ fn lower_body(
         }
     }
     let params = params.len();
-    let mut function = Function { locals, params, blocks, builtin, captures, closures, generator: None };
+    let mut function = Function { locals, params, blocks, builtin, captures, number: None, closures, generator: None };
     if body.yields.is_none() {
         release(&mut function);
     }
@@ -568,7 +568,7 @@ impl<'a> Lowering<'a> {
                     false => Argument::Value(self.operand(&capture.place, Mode::Copy, &[])),
                 };
                 let captures = closure.captures.iter().map(capture).collect();
-                self.closures.push(lower_closure(self.env, closure));
+                self.closures.push(Function { number: closure.number, ..lower_closure(self.env, closure) });
                 self.assign(target, Value::Closure(self.closures.len() - 1, captures), span);
             }
             ExprKind::Tuple(items) => {
@@ -834,8 +834,8 @@ impl<'a> Lowering<'a> {
                 let callee = Callee::Member { trait_: trait_.clone(), member: *member, ty: ty.clone() };
                 (callee, params.iter().map(passing).collect())
             }
-            typed::Callee::Value(function) => {
-                let passed = function.ty.function_params().iter().map(value_passing).collect();
+            typed::Callee::Value(function, shape) => {
+                let passed = shape.function_params().iter().map(value_passing).collect();
                 // One that changes variables is never replaced, and cannot be copied.
                 let later = if function.ty.is_changing() { &[][..] } else { &all[..] };
                 let value = self.operand(function, Mode::Borrow, later);

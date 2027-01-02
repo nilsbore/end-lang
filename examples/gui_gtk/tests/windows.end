@@ -17,7 +17,7 @@ def compare(seed: u64) -> Result[(), NoDisplay] =
     let items: State[Vec[Item]] = ui.state([])
     let only_open = ui.state(false)
     let word = ui.state("")
-    let shown = Binding(get = fn() => items.get().filter(fn(item) => not (item.done and only_open.get())), change = items.binding().change)
+    let shown = Binding(get = (fn() => items.get().filter(fn(item) => not (item.done and only_open.get()))).dyn, change = items.binding().change)
     let view = fn() -> View => column([
         field("word", word.binding()),
         toggle("only open", only_open.binding()),
@@ -54,11 +54,11 @@ def test "the program decides what is in a field" -> Result[(), NoDisplay] =
     startGtk()?
     let ui = Ui.new(wakeUp)
     let short = ui.state("")
-    let limited = Binding(get = fn() => short.get(), change = fn(f: (mut String) -> ()) => short.change(fn(text) =>
+    let limited = Binding(get = (fn() => short.get()).dyn, change = (fn(f: dyn (mut String) -> ()) => short.change(fn(text) =>
         let new = text
         f(new.mut)
-        if new.len() <= 3: text = new))
-    let never = Binding(get = fn() => false, change = fn(f: (mut bool) -> ()) => ())
+        if new.len() <= 3: text = new)).dyn)
+    let never = Binding(get = (fn() => false).dyn, change = (fn(f: dyn (mut bool) -> ()) => ()).dyn)
     let content = Content.new(ui, column([field("name", limited), toggle("never", never)]))
     let shown = content.shown()
     shown.use("name", "abc")

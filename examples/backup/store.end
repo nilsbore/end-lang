@@ -27,17 +27,17 @@ export def type StoreError = Unavailable | Refused
 export def type Store = {
     # For messages
     name: String,
-    read: (String) -> Result[Vec[u8], NotStored | StoreError],
+    read: dyn (String) -> Result[Vec[u8], NotStored | StoreError],
     # Whoever reads it sees all of it or nothing, also if the power fails.
-    write: (String, Vec[u8]) -> Result[(), StoreError],
+    write: dyn (String, Vec[u8]) -> Result[(), StoreError],
     # Only if there is nothing yet. If several do it at the same time, only one of them can.
-    create: (String, Vec[u8]) -> Result[(), Taken | StoreError],
+    create: dyn (String, Vec[u8]) -> Result[(), Taken | StoreError],
     # Also fine if it is gone already
-    remove: (String) -> Result[(), StoreError],
+    remove: dyn (String) -> Result[(), StoreError],
     # All names that start with this, in order
-    list: (String) -> Result[Vec[String], StoreError],
+    list: dyn (String) -> Result[Vec[String], StoreError],
     # Removes what was left before this time by programs that were stopped in the middle. It has no name, so it is only in the way.
-    tidy: (Moment) -> Result[(), StoreError],
+    tidy: dyn (Moment) -> Result[(), StoreError],
 }
 
 def names: Regex = regex(r"objects/[0-9a-f]{2}/[0-9a-f]{64}|snapshots/\d{8}T\d{9}Z-[0-9a-f]{16}|lock|format").orPanic()
@@ -65,10 +65,10 @@ export def retry(tries: i32, wait: Duration, tell: (String) -> (), work: () -> R
 # A store that does not give up right away
 export def patient(store: Store, tries: i32, wait: Duration, tell: (String) -> ()) -> Store = {
     name = store.name,
-    read = fn(name) => retry(tries, wait, tell, fn() => store.read(name)),
-    write = fn(name, bytes) => retry(tries, wait, tell, fn() => store.write(name, bytes)),
-    create = fn(name, bytes) => retry(tries, wait, tell, fn() => store.create(name, bytes)),
-    remove = fn(name) => retry(tries, wait, tell, fn() => store.remove(name)),
-    list = fn(start) => retry(tries, wait, tell, fn() => store.list(start)),
-    tidy = fn(before) => retry(tries, wait, tell, fn() => store.tidy(before)),
+    read = (fn(name) => retry(tries, wait, tell, fn() => store.read(name))).dyn,
+    write = (fn(name, bytes) => retry(tries, wait, tell, fn() => store.write(name, bytes))).dyn,
+    create = (fn(name, bytes) => retry(tries, wait, tell, fn() => store.create(name, bytes))).dyn,
+    remove = (fn(name) => retry(tries, wait, tell, fn() => store.remove(name))).dyn,
+    list = (fn(start) => retry(tries, wait, tell, fn() => store.list(start))).dyn,
+    tidy = (fn(before) => retry(tries, wait, tell, fn() => store.tidy(before))).dyn,
 }

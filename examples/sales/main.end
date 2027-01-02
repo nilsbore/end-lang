@@ -60,8 +60,8 @@ def pipeline(dir: Path) -> Result[(), FileError | BadTable] =
     let parts = by_shop(sorted, shops.len()).parallelMap(fn(batches) => finish(batches))
     let report = Report.new()
     for part in parts: report.mut.merge(part.report)
-    let sum = fn(count: (Part) -> i32) => parts.fold(0, fn(sum, part) => sum + count(part)).toString()
-    print(sum(fn(p) => p.sales) + " sales, " + sum(fn(p) => p.doubles) + " doubles, " + sum(fn(p) => p.wrong) + " rejected")
+    let sum = fn(count: dyn (Part) -> i32) => parts.fold(0, fn(sum, part) => sum + count(part)).toString()
+    print(sum((fn(p) => p.sales).dyn) + " sales, " + sum((fn(p) => p.doubles).dyn) + " doubles, " + sum((fn(p) => p.wrong).dyn) + " rejected")
 
     let titles = "order,date,shop,category,product,customer,quantity,total\n"
     writeFile(dir / "clean.csv", titles + join(parts.map(fn(part) => part.clean), ""))?
