@@ -111,6 +111,8 @@ pub struct Local {
     pub copy_of: Option<String>,
     /// What a `match` without `.mut` takes apart, if that is a variable, or a part of one. A change moves this part out of it.
     pub part_of: Option<String>,
+    /// For a variable of a loop, the body of that. It can get its value long before, as in a `const for`, where those of all rounds do that at the same time.
+    pub body: Option<Span>,
     /// How the compiler gets its value.
     pub known: Option<Box<Known>>,
     /// It is the field of a `const for` in something that a trait offers. This parameter stands for the type of that field. For a variant, it is a tuple with

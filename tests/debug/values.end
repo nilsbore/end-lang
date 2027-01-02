@@ -1,0 +1,80 @@
+# Looked at by `tests/debugger.rs`, which stops at the lines with a `stop`.
+
+def type Point = {x: i32, y: i32}
+def type Shape = | Empty | Circle(Point, f64) | Named(String)
+def type Tree without copy = {value: i32, kids: Vec[Tree]}
+def type Missing = {path: String}
+def trait Scale for T: type = {scale: (T, i32) -> T}
+
+open Scale & Point
+def scale(self: Point, by: i32) -> Point =
+    let x = self.x * by
+    {x, y = self.y * by}  # stop in a method
+close Scale & Point
+
+def describe(shape: Shape) -> i32 = match shape:
+    | Empty => 0
+    | Circle(center, _) => center.x  # stop in an arm
+    | Named(name) => name.len()
+
+def Tree.total(self: Tree) -> i32 =
+    let sum = self.value
+    for kid in self.kids: sum += kid.total()
+    sum  # stop in a tree
+
+def grow(numbers: mut Vec[i32], count: mut i32) -> () =
+    let alias = numbers.mut
+    alias.mut.push(count)
+    count += 1  # stop in grow
+
+def largest(a: T, b: T) -> T for T: Order = if a < b: b.share else: a.share  # stop in a generic function
+
+def doubled(all: Vec[i32], label: String) -> Iterate[i32] =
+    for x in all:
+        let twice = x * 2
+        yield twice  # stop in a generator
+    print(label)
+
+def find(name: String) -> Result[i32, Missing | String] =
+    if name == "x": return Err(Missing(path = name))
+    if name.isEmpty(): Err("empty") else: Ok(name.len())
+
+def main() -> () =
+    let name = "Ada " + "\"Löve\""
+    let numbers = [1, 2, 3]
+    let none: Vec[String] = []
+    let ages = toMap([("Ada", 36), ("Bo", 7)])
+    let seen = toSet(["a", "b"])
+    let tree = Tree(value = 1, kids = [Tree(value = 2, kids = [])])
+    let pair = (1.5, 'x', true)
+    let single = (name.share,)
+    let shapes = [Empty, Circle(Point(x = 1, y = 2), 0.5), Named("dot")]
+    let maybe = [Some("a"), None]
+    let missing = [find("x"), find(""), find("abc")]
+    let part = numbers[1..]
+    let point = Point(x = 3, y = 4)
+    let grid: Array[Array[i32, 2], 2] = [[1, 2], [3, 4]]
+    let counter = Mutex.new(0)
+    let long = collect(range(0, 1000))
+    print(part.len(), counter.get())  # stop in main
+    let point = point.scale(2).x
+    print(point)  # stop after another point
+    print(describe(shapes[1]), tree.total())
+    let count = 5
+    let kept = numbers.share
+    grow(numbers.mut, count.mut)
+    let lengths = kept.map(fn(n) =>
+        let more = n + count
+        more * point)  # stop in a function without a name
+    let change = fn(by: i32) =>
+        count += by  # stop where a variable outside changes
+    change(2)
+    print(largest("a", "b"), largest(1, 2))
+    for x in doubled(numbers, "done"): print(x)
+    let taken = name.give
+    print(taken, lengths.len())  # stop after a move
+    print(seen.contains("a"), maybe.len(), none.len(), ages["Bo"], pair.toString(), single.toString())  # stop after a release
+    const for (i, item) in (10, "b").enumerate():
+        let shown = item.toString()
+        print(i, shown)  # stop in a round
+    print(missing.len(), long.len(), grid[1][0], numbers[count])

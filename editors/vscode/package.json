@@ -14,6 +14,7 @@
       { "id": "end", "aliases": ["End"], "extensions": [".end"], "configuration": "./language-configuration.json" }
     ],
     "grammars": [{ "language": "end", "scopeName": "source.end", "path": "./syntaxes/end.tmLanguage.json" }],
+    "breakpoints": [{ "language": "end" }],
     "configuration": {
       "title": "End",
       "properties": {

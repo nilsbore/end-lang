@@ -25,6 +25,7 @@ jobs:
       RUSTFLAGS: -D warnings
       # Without this, `tests/random.rs` only compares what programs print if clang has no sanitizers.
       REQUIRE_SANITIZERS: 1
+      REQUIRE_DEBUGGERS: 1
     steps:
       - uses: actions/checkout@v5
       - name: Install tools
@@ -33,7 +34,7 @@ jobs:
           sudo apt-get update -q
           # Without valgrind, the tests for released memory would be skipped.
           # With MinGW and Wine, `tests/windows.rs` runs programs for Windows here too.
-          sudo apt-get install -qy --no-install-recommends clang libclang-rt-18-dev valgrind gcc-mingw-w64-x86-64-posix wine64
+          sudo apt-get install -qy --no-install-recommends clang libclang-rt-18-dev valgrind gcc-mingw-w64-x86-64-posix wine64 gdb lldb
           clang --version
           valgrind --version
       - name: Build

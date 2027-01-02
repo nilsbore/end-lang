@@ -140,6 +140,8 @@ pub struct Block {
     pub entry: check::State,
     pub statements: Vec<Statement>,
     pub end: End,
+    /// As in `ir::Block`.
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]

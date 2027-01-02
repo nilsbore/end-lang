@@ -22,8 +22,21 @@ pub struct Function {
     pub number: Option<usize>,
     /// The functions without a name inside this one.
     pub closures: Vec<Function>,
+    /// For the `next` of a generator: the variables that are in its state, for debuggers.
+    pub stored: Vec<Stored>,
     /// For a function with a `yield`. Then it has those of its body.
     pub generator: Option<Box<crate::generator::Generator>>,
+}
+
+/// A variable of a generator, while that waits.
+#[derive(Debug, Clone)]
+pub struct Stored {
+    pub name: String,
+    pub scope: Span,
+    /// Its position in the state.
+    pub at: usize,
+    /// There is an `Option` of it, as it does not always have a value.
+    pub is_option: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -34,11 +47,15 @@ pub struct LocalDef {
     pub kind: LocalKind,
     /// The variables that a borrowed one or a pointer needs, which must not be released before.
     pub needs: Vec<LocalId>,
+    /// Where in the text its name stands for it, which is only for debuggers. Nothing if nobody has written it. `EVERYWHERE` is for parameters.
+    pub scope: Option<Span>,
 }
+
+pub const EVERYWHERE: Span = 0..usize::MAX;
 
 impl LocalDef {
     pub fn new(ty: Ty, kind: LocalKind) -> Self {
-        LocalDef { name: String::new(), ty, kind, needs: Vec::new() }
+        LocalDef { name: String::new(), ty, kind, needs: Vec::new(), scope: None }
     }
 }
 
@@ -99,7 +116,7 @@ impl Function {
                 End::Yield(a) => End::Yield(*a),
                 End::Unreachable => End::Unreachable,
             };
-            Block { statements, end }
+            Block { statements, end, span: block.span.clone() }
         });
         let own = LocalDef { name: "captured".to_string(), ..LocalDef::new(ty, LocalKind::Borrowed) };
         let shift = |local: &LocalDef| LocalDef { needs: local.needs.iter().map(|id| id + 1).collect(), ..local.clone() };
@@ -112,6 +129,7 @@ impl Function {
             number: None,
             // They are found by where they are written.
             closures: Vec::new(),
+            stored: Vec::new(),
             generator: None,
         }
     }
@@ -134,6 +152,8 @@ impl Function {
 pub struct Block {
     pub statements: Vec<Statement>,
     pub end: End,
+    /// What decides where control goes, for debuggers. Empty if that is the last statement, or nothing.
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]

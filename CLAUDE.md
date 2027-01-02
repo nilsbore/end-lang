@@ -20,7 +20,7 @@ This is **end-lang**, an experimental programming language that combines structu
 ## Programs
 
 - `endc` is the compiler (`src/bin/endc.rs`): `endc hello.end` makes `hello`. It takes a file or a directory with modules
-- `dacapo` is the tool for packages (`src/bin/dacapo.rs`): `new`, `add`, `check`, `build`, `run`, `test`, `doc`, `format` and `lsp`. It takes files too
+- `dacapo` is the tool for packages (`src/bin/dacapo.rs`): `new`, `add`, `check`, `build`, `run`, `debug`, `test`, `doc`, `format` and `lsp`. It takes files too
 - Both are thin, and share everything in `src/lib.rs`. `dacapo` does not start `endc`
 - Neither is called `end`, because that is a reserved word in zsh and fish
 
@@ -75,6 +75,7 @@ This is **end-lang**, an experimental programming language that combines structu
    - `src/codegen/constants.rs` computes constants while compiling, and writes the file `-constants` with all of them. `run.rs` runs the last form of functions for that,
      `natives.rs` has what `builtin` functions do there, `numbers.rs` arithmetic and `characters.rs` the tables of `unicode.c`. A new `builtin` belongs into `natives.rs`, or into the list of
      those that are not possible, and one that changes has to be changed there too
+   - `src/codegen/debug.rs` has what debuggers know: lines, variables and types, as metadata of LLVM. See Debuggers below
    - `src/link.rs` runs `clang` on all modules in parallel and links them
 
 6. **Module loading** (`src/module_system.rs`): Finds files and names their modules
@@ -1110,6 +1111,31 @@ link = ["ssl"]                      # `libssl.so` of the computer. On macOS, the
 - It works with the `clang` of Apple. GitHub runs all tests on it, since there is no way to try it on Linux
 - `posix.c` is for both systems. `shutdown` does nothing to a socket that listens there, and `sigaltstack` remembers what was disabled
 
+### Debuggers
+
+```bash
+dacapo debug             # starts `gdb`, or `lldb` if there is no `gdb`. `END_DEBUGGER=lldb` names one
+dacapo debug -- a b      # with arguments for the program
+```
+
+- `break main`, `break Box.show`, `break Vec.map` and `break shapes.end:12` all work, and so do `next`, `step`, `finish` and `backtrace`. If the program fails, it stops at the line that did it, with all variables
+- Values look as in the program: `[Circle(Point(x = 1, y = 2), 0.5), Empty]`. `src/codegen/debugger.py` does that for both debuggers. `dacapo debug --script` says where it is, for editors
+- A variable has no value any more after it moved or was released, which is usually after its last use. Then there is `<no value here>`, and never what is in that memory now
+- Every program that is not optimized can be debugged. With `-g`, an optimized one can be too, and profilers such as `perf` know its lines. There, variables can have old values, or none
+- The library is in the cache as files, so that `step` can go into it. It goes over calls through a `dyn` or an `A | B`, so set a breakpoint for those
+- For tests, `dacapo test -o tests` only makes the program, and `gdb -x "$(dacapo debug --script)" --args tests 0` runs the first one
+
+How it works:
+
+- `src/debugger.rs` is `dacapo debug`, and `src/codegen/debug.rs` has what programs say about themselves
+- Each `LocalDef` has the part of the text where its name counts (`scope`), from `lower.rs`. A loop can set its variables before its body, so the checker notes that they belong there (`belong_to` in `body.rs`). `ir::Block::span` is the place of a condition. Spans of statements are the lines, so a new kind of statement needs a good one
+- `mir::check::values` says where each variable has a value. If it holds something that counts its owners, a second variable has its address, or that of `end_nowhere` in the runtime. So debuggers go by what the checker knows. Only programs without optimizations have these
+- All of that is a part of what a module is compiled to. So a comment above a function can make its module new, and nothing may depend on lines in other modules, except for those of generic functions. Types have no lines for that reason
+- To C, a `String` is a structure with a pointer `inside`. `print list.inside->elements[2]` works in both debuggers
+- `gdb` needs `clang LLVM` at the start of the producer, and a pointer to the frame in each function, or it stops before parameters are there
+- `clang` leaves out everything if one node is wrong, and only warns about that, which nobody sees. `llvm_accepts_it` in `tests/debugger.rs` does
+- On macOS, `lldb` looks for lines in the object files, which the cache can have removed. Nobody has tried that, nor Windows
+
 ### Downloads
 
 - `.github/workflows/release.yml` makes them for Linux, macOS and Windows, and tries each on other machines, as somebody who has just downloaded it
@@ -1177,6 +1203,7 @@ cargo build                    # Build the project
 cargo run -- check <path>      # Check a file, or all modules in a directory. `cargo run` is `dacapo`
 cargo run -- run <path>        # Compile and run. Needs clang 15 or later
 cargo run -- run <path> -- a b # Pass arguments to the program
+cargo run -- debug <path>      # Start `gdb` or `lldb` with it
 cargo run -- build -o x <path> # Compile to the executable x
 cargo run -- build             # Compile the package here, to target/debug/NAME
 cargo run -- build --release   # Optimize it, to target/release/NAME. Also for `run` and `test`
@@ -1250,6 +1277,8 @@ Whole programs are in `tests/pass` and `tests/fail`, run by `tests/programs.rs`:
 - `the_runtime_keeps_its_promises` checks every call of the runtime in many programs, with `--sanitize=promises` (`src/codegen/promises.c`). It fails if no program calls a new `builtin`. Those that keep
   something of their own, such as a channel, are in `KEEPING` in `emit.rs`. `tests/library/random_calls.end` calls functions with random values that have several owners, so a new one belongs there
 - If a proof does not work because a rule is wrong, add the function that it accepts to `gaps_are_closed` there, and as a file to `tests/mir/wrong`, which `tests/proof.rs` checks
+- `tests/debugger.rs` runs programs in `gdb` and `lldb`, if they are installed. `tests/debug/values.end` has a line for each kind of value and variable, with a comment where the debuggers stop.
+  `nobody_sees_released_memory` looks at all variables after each step, while freed memory has something else in it. After a change to `release.rs` or `debug.rs`, let it go further, with `DEBUG_STEPS=5000`
 - `tests/proof.rs` builds the proofs in `proof`, and lets the checker there look at some programs. That needs `lake` of Lean, in the version of `proof/lean-toolchain`
 - `tests/mir/example.mir` is there to be read. `UPDATE_MESSAGES=1` writes it again too
 - `benches/compare.py OLD NEW` compares two versions of the compiler: how long they take, and how fast the programs are

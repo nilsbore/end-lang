@@ -27,6 +27,7 @@ mod native;
 mod packages;
 mod parallel;
 mod parser;
+mod debugger;
 mod release;
 mod testing;
 
@@ -63,6 +64,7 @@ options:
   --check                 only report errors
   --release               optimize the program. This takes longer, so it is not done otherwise
   --opt=N                 how much LLVM optimizes, from 0 to 3. `--release` is 2, and the default 0
+  -g                      keep what debuggers and profilers have to know, also in an optimized program. Others always have it
   --emit-llvm=DIR         also write the LLVM code of each module to this directory
   --emit-mir=DIR          the same for what comes before that, in which every use of memory is written out and checked
   --sanitize=KIND         stop the program when it uses memory wrongly (address), when threads get in the way of each
@@ -89,6 +91,8 @@ commands:
   check                   report errors in the program
   build                   compile it to an executable. That of a package goes to target/debug or target/release
   run                     compile it and run it, with the arguments after `--`
+  debug                   compile it and start `gdb` or `lldb` with it, which show its values as they look in the program.
+                          `END_DEBUGGER` names another one. `--script` only says which file does that, for editors
   test                    run every `def test`, or with `-- WORD...` those that have one of these in their name
   doc [--library]         write pages about everything that others can use, with the comments in front of it. Those of a
                           package go to target/doc. `--library` is for the library of the language instead
@@ -100,6 +104,7 @@ options:
   -o FILE                 with `build`: where to put the executable. With `test`: only build the program with the
                           tests, which runs the one whose number it gets. With `doc`: the directory for the pages
   --opt=N                 how much LLVM optimizes, from 0 to 3. `--release` is 2, and the default 0
+  -g                      keep what debuggers and profilers have to know, also in an optimized program. Others always have it
   --emit-llvm=DIR         also write the LLVM code of each module to this directory
   --emit-mir=DIR          the same for what comes before that, in which every use of memory is written out and checked
   --sanitize=KIND         stop the program when it uses memory wrongly (address), when threads get in the way of each
@@ -124,6 +129,7 @@ enum Action {
     Check,
     Build,
     Run,
+    Debug,
     Test,
     Doc,
 }
@@ -139,6 +145,8 @@ struct Options {
     emit_mir: Option<PathBuf>,
     use_cache: bool,
     optimize: u8,
+    /// Debuggers can look at the program, although it is optimized.
+    keep_debug: bool,
     sanitize: Option<link::Sanitizer>,
     target: Option<String>,
     parse_only: bool,
@@ -149,6 +157,8 @@ struct Options {
     interpret: bool,
     /// With that: say where something was copied because it had other owners.
     finds_copies: bool,
+    /// With `debug`: only say where the script for debuggers is.
+    wants_script: bool,
     /// With `doc`: about the library, and not a program.
     is_library: bool,
 }
@@ -167,6 +177,7 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
         emit_mir: None,
         use_cache: true,
         optimize: 0,
+        keep_debug: false,
         sanitize: None,
         target: None,
         parse_only: false,
@@ -175,6 +186,7 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
         trace: false,
         interpret: false,
         finds_copies: false,
+        wants_script: false,
         is_library: false,
     };
     while let Some(arg) = args.next() {
@@ -183,7 +195,7 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
             _ => (arg.as_str(), None),
         };
         match (name, value) {
-            ("--", None) if matches!(options.action, Action::Run | Action::Test) => options.arguments = args.by_ref().collect(),
+            ("--", None) if matches!(options.action, Action::Run | Action::Debug | Action::Test) => options.arguments = args.by_ref().collect(),
             ("--check", None) if is_compiler => options.action = Action::Check,
             ("--parse-only", None) if is_compiler => options.parse_only = true,
             ("--error-format", Some("short")) => options.error_format = ErrorFormat::Short,
@@ -193,6 +205,8 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
             ("--copies", None) if options.interpret => options.finds_copies = true,
             ("--library", None) if options.action == Action::Doc => options.is_library = true,
             ("--release", None) => options.optimize = 2,
+            ("-g", None) => options.keep_debug = true,
+            ("--script", None) if options.action == Action::Debug => options.wants_script = true,
             ("--threads", Some(value)) => {
                 let threads = value.parse().ok().filter(|threads| *threads > 0);
                 options.threads = threads.ok_or("`--threads` needs a positive number")?;
@@ -234,7 +248,7 @@ fn parse_arguments(tool: Tool, action: Action, args: &[String]) -> Result<Option
     }
     options.path = match path {
         Some(_) if options.is_library => return Err("`--library` is about the library, so there is no path".to_string()),
-        None if options.is_library => return Ok(options),
+        None if options.is_library || options.wants_script => return Ok(options),
         Some(path) if is_compiler && path.join(packages::MANIFEST).is_file() => {
             return Err(format!("{} is a package, so use `dacapo build {0}`", module_system::shown(&path)));
         }
@@ -278,20 +292,22 @@ fn compile_for_tests(text: &str) -> codegen::Generation {
     let program = parser::parse_program(text).expect("the program has no syntax errors");
     let source = Source { path: String::new(), imports: Default::default(), has_c: false, program: &program };
     let checked = checker::check(&[source], 2).unwrap_or_else(|errors| panic!("{:?}", errors));
-    codegen::generate(&checked, &[("test.end".to_string(), text)], None, Vec::new(), &|_| None, 2, false, true, false, false, false).unwrap_or_else(|errors| panic!("{:?}", errors))
+    codegen::generate(&checked, &[("test.end".to_string(), text)], None, Vec::new(), &|_| None, 2, false, true, false, false, false, None).unwrap_or_else(|errors| panic!("{:?}", errors))
 }
 
 /// Compile as far as the options ask. Returns the exit code.
 fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, options: &Options) -> Result<ExitCode, Failure> {
     let is_shown = options.trace || options.interpret || options.emit_llvm.is_some() || options.emit_mir.is_some();
-    let is_built = matches!(options.action, Action::Build | Action::Run | Action::Test) && !options.parse_only;
+    let is_built = matches!(options.action, Action::Build | Action::Run | Action::Debug | Action::Test) && !options.parse_only;
     let cache = if options.use_cache && is_built { link::Cache::open() } else { None };
     // If `clang` is not there, mistakes in the program are still more important.
     let toolchain = cache.as_ref().and_then(|cache| link::toolchain(Some(cache)).ok());
+    let debug = (is_built && (options.optimize == 0 || options.keep_debug || options.action == Action::Debug)).then(|| debug_paths(files));
     // Who wants to see the code of all modules needs all of them.
     let reused = cache.as_ref().filter(|_| !is_shown).zip(toolchain.as_deref()).map(|(cache, toolchain)| {
         let action = if options.action == Action::Test { "test" } else { "build" };
-        (cache, format!("{} -O{} {:?} {:?}\n{}", action, options.optimize, options.sanitize, options.target, toolchain))
+        // Where the files are is only a part of the program if debuggers look for them.
+        (cache, format!("{} -O{} {:?} {:?} {:?}\n{}", action, options.optimize, options.sanitize, options.target, debug, toolchain))
     });
     let key = || {
         let (_, settings) = reused.as_ref()?;
@@ -435,7 +451,7 @@ fn compile(files: &[SourceFile], native: &[Arc<Native>], package: Option<&str>, 
         Some(calls)
     };
     let codegen::Generation { modules: code, constants } =
-        codegen::generate(&checked, &texts, tested, needs, &find_constants, options.threads, options.trace, options.emit_mir.is_some(), checks_promises, options.optimize > 0, is_for_windows)?;
+        codegen::generate(&checked, &texts, tested, needs, &find_constants, options.threads, options.trace, options.emit_mir.is_some(), checks_promises, options.optimize > 0, is_for_windows, debug)?;
     let names = files.iter().map(|file| if file.module.is_empty() { "main" } else { &file.module });
     let names: Vec<String> = std::iter::once("-prelude").chain(names).map(str::to_string).collect();
     let shown = |text: fn(&codegen::Code) -> &str| -> Vec<(String, &str)> {
@@ -531,6 +547,9 @@ fn finish(files: &[SourceFile], package: Option<&str>, options: &Options, make: 
         return Ok(if is_fine { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
     make(&program)?;
+    if options.action == Action::Debug {
+        return Ok(debugger::start(&program, &options.arguments)?);
+    }
     let status = testing::command(&program).args(&options.arguments).status().map_err(|error| error.to_string())?;
     match status.code() {
         // Windows keeps all of it.
@@ -539,6 +558,16 @@ fn finish(files: &[SourceFile], package: Option<&str>, options: &Options, make: 
         Some(code) => Ok(ExitCode::from(code as u8)),
         None => Err(format!("the program was stopped: {}", status).into()),
     }
+}
+
+/// Where a debugger finds each module, starting with the prelude.
+fn debug_paths(files: &[SourceFile]) -> Vec<String> {
+    let library = library::written_whole().unwrap_or_else(|| PathBuf::from("library"));
+    let path = |file: &SourceFile| match library::name(&file.module) {
+        Some(name) => library.join(name),
+        None => module_system::full(&file.path).unwrap_or_else(|_| file.path.clone()),
+    };
+    std::iter::once(library.join("prelude.end")).chain(files.iter().map(path)).map(|path| module_system::shown(&path)).collect()
 }
 
 /// What packages say about C. Those of the library are not in a `dacapo.toml`.
@@ -729,6 +758,15 @@ fn add(arguments: &[String]) -> ExitCode {
 }
 
 fn run(options: &Options) -> ExitCode {
+    if options.wants_script {
+        return match debugger::script() {
+            Ok(path) => {
+                println!("{}", module_system::shown(&path));
+                ExitCode::SUCCESS
+            }
+            Err(message) => failed(&message.into(), options.error_format),
+        };
+    }
     let loaded = match options.is_library {
         true => Ok(packages::Program { name: None, files: library::all(), native: Vec::new() }),
         false => packages::load(&options.path, options.threads),
@@ -821,10 +859,11 @@ pub fn dacapo(arguments: Vec<String>) -> ExitCode {
         "check" => Action::Check,
         "build" => Action::Build,
         "run" => Action::Run,
+        "debug" => Action::Debug,
         "test" => Action::Test,
         "doc" => Action::Doc,
         _ => {
-            let commands = ["new", "add", "check", "build", "run", "test", "doc", "format", "lsp"];
+            let commands = ["new", "add", "check", "build", "run", "debug", "test", "doc", "format", "lsp"];
             let near = hints::did_you_mean(command, commands);
             eprintln!("error: there is no command `{}`{}\nThere are {}. `dacapo --help` says more", command, near, commands.join(", "));
             return ExitCode::from(2);

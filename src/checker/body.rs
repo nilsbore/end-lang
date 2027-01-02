@@ -402,6 +402,7 @@ fn check_written(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<Di
             item: None,
             copy_of: None,
             part_of: None,
+            body: None,
             known: None,
             part: None,
         });
@@ -851,6 +852,7 @@ impl<'a> BodyChecker<'a> {
             item: None,
             copy_of: None,
             part_of: None,
+            body: None,
             known: None,
             part: None,
         });
@@ -1006,6 +1008,7 @@ impl<'a> BodyChecker<'a> {
             item: None,
             copy_of: None,
             part_of: None,
+            body: None,
             ..self.outer[level - 1].locals[outer].clone()
         };
         let frame = self.outer.get_mut(level).unwrap_or(&mut self.frame);
@@ -2305,6 +2308,7 @@ impl<'a> BodyChecker<'a> {
 
             let mut items = Vec::new();
             checker.frame.scopes.push(HashMap::new());
+            let before = checker.frame.locals.len();
             let parts = if is_set { &["allKeys"][..] } else { &["allKeys", "allValues"] };
             for ((name, pattern), ty) in parts.iter().zip(pattern).zip(&type_args) {
                 let first = checker.frame.locals.len();
@@ -2332,7 +2336,10 @@ impl<'a> BodyChecker<'a> {
                 let item = if *name == "allValues" { checker.item.clone() } else { ". The keys of a `Map` cannot change".to_string() };
                 checker.mark_items(first, &item);
             }
-            items.push(checker.round(&for_.body, span));
+            let variables = before..checker.frame.locals.len();
+            let round = checker.round(&for_.body, span);
+            checker.belong_to(variables, &round);
+            items.push(round);
             checker.frame.scopes.pop();
             let body = unit_expr(ExprKind::Block(items), span);
             let loop_ = unit_expr(ExprKind::For(index, Box::new(positions), Box::new(body)), span);
@@ -2395,7 +2402,9 @@ impl<'a> BodyChecker<'a> {
             };
             let advice = checker.item.clone();
             checker.mark_items(first, &advice);
+            let variables = first..checker.frame.locals.len();
             let round = checker.round(&for_.body, span);
+            checker.belong_to(variables, &round);
             checker.frame.scopes.pop();
             let body = unit_expr(ExprKind::Block(vec![item, round]), span);
             let loop_ = unit_expr(ExprKind::For(index, Box::new(places), Box::new(body)), span);
@@ -7199,7 +7208,7 @@ let method = &self.env.trait_(trait_).members[0].name;
             self.bind_part(&for_.pattern, &part, round, &types, &tuples, &mut patterns, &mut start);
             self.mark_items(first, &advice);
             let scope = self.frame.scopes.pop().expect("it was just added");
-            starts.push((scope, start));
+            starts.push((scope, start, first..self.frame.locals.len()));
             // They all have the same mistake.
             if self.errors.len() > before {
                 return error_expr(span);
@@ -7207,7 +7216,7 @@ let method = &self.env.trait_(trait_).members[0].name;
         }
         let mut items = taken_apart_first(&self.infer, tuples, patterns, for_.pattern.span());
         let guards = self.guards.len();
-        for (round, (scope, mut start)) in starts.into_iter().enumerate() {
+        for (round, (scope, mut start, variables)) in starts.into_iter().enumerate() {
             let note = Note::new(format!("this is {} in round {}", part.shown(round, &types, self), round + 1), for_.pattern.span().clone());
             let before = self.errors.len();
             self.frame.scopes.push(scope);
@@ -7218,6 +7227,7 @@ let method = &self.env.trait_(trait_).members[0].name;
             let body = self.with_type_name(&for_.type_name, ty, |checker| checker.noted(note, |checker| checker.round(&for_.body, span)));
             self.in_variants -= is_variant as usize;
             self.frame.scopes.pop();
+            self.belong_to(variables, &body);
             self.left.iter_mut().for_each(|left| left.scopes.truncate(self.frame.scopes.len()));
             self.come_together(Leaves::Round, guards);
             // Most of what is known about a field is written where it is needed.
@@ -7595,7 +7605,7 @@ let method = &self.env.trait_(trait_).members[0].name;
             if let Some(round) = round {
                 self.know(first, KnownValue::Item(round), &Pattern::Bind(id));
             }
-            return (id, self.loop_rest(for_, first, span));
+            return (id, self.loop_rest_with(for_, first, span));
         }
         let id = self.declare(String::new(), ty.clone());
         let place = for_.pattern.span();
@@ -7609,8 +7619,21 @@ let method = &self.env.trait_(trait_).members[0].name;
         if let (Some(round), ExprKind::Destructure(pattern, ..)) = (round, &take_apart.kind) {
             self.know(first, KnownValue::Item(round), &pattern.clone());
         }
-        let body = self.loop_rest(for_, first, span);
+        let body = self.loop_rest_with(for_, first, span);
         (id, unit_expr(ExprKind::Block(vec![take_apart, body]), span))
+    }
+
+    /// The body, which the variables since `first` belong to.
+    fn loop_rest_with(&mut self, for_: &ast::ForExpr, first: LocalId, span: &Span) -> Expr {
+        let variables = first..self.frame.locals.len();
+        let body = self.loop_rest(for_, first, span);
+        self.belong_to(variables, &body);
+        body
+    }
+
+    /// These variables of a loop can only be seen in its body, wherever they get their values.
+    fn belong_to(&mut self, variables: std::ops::Range<LocalId>, body: &Expr) {
+        self.frame.locals[variables].iter_mut().for_each(|local| local.body = Some(text_of(body)));
     }
 
     /// How a type implements `Iterate` or `Collection` of the prelude, if loops over it are not built in.
@@ -9128,6 +9151,14 @@ fn taken_apart_first(infer: &Infer, tuples: Vec<Expr>, patterns: Vec<Vec<Pattern
     items
 }
 
+/// Where the body of a loop is written. What is around it in the tree can have the place of the whole loop.
+fn text_of(body: &Expr) -> Span {
+    match &body.kind {
+        ExprKind::Round(inner) | ExprKind::PerField { body: inner, .. } => text_of(inner),
+        _ => body.span.clone(),
+    }
+}
+
 /// The value for one round of a `const for` in brackets, after `start`. A variable that is only read is the same as what it stands for: in `const for x in pair: x`, that is
 /// `pair.0`. So this is exactly like `*pair`.
 fn with_places(mut start: Vec<Expr>, mut value: Expr) -> Expr {
@@ -9206,6 +9237,7 @@ fn plain_local(ty: Ty) -> Local {
         item: None,
         copy_of: None,
         part_of: None,
+        body: None,
         known: None,
         part: None,
     }

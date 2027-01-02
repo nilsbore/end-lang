@@ -144,6 +144,9 @@ pub struct Built {
     pub function: Function,
     /// The names of the variables, for people.
     pub names: Vec<String>,
+    /// Where in the text each of them has its name. Those of a generator that are in its state come on their own.
+    pub scopes: Vec<Option<Span>>,
+    pub stored: Vec<ir::Stored>,
     /// The symbols of the functions that it calls.
     pub calls: Vec<String>,
 }
@@ -202,7 +205,10 @@ pub fn build(
     builder.blocks.resize_with(graph.blocks.len(), Block::default);
     for (index, block) in graph.blocks.iter().enumerate() {
         builder.current = index;
+        // What is released at its start belongs to no line.
+        builder.span = 0..0;
         builder.block(block)?;
+        builder.blocks[builder.current].span = block.span.clone();
     }
     let Builder { mut locals, blocks, calls, .. } = builder;
     // Only parameters and captured variables are lent. Others say themselves what they came from.
@@ -214,7 +220,8 @@ pub fn build(
     }
     let names = graph.locals.iter().map(|local| local.name.clone()).collect();
     let function = Function { symbol, signature, locals, captures: graph.captures.clone(), result: graph.result(), blocks };
-    Ok(Built { function, names, calls })
+    let scopes = graph.locals.iter().map(|local| local.scope.clone()).collect();
+    Ok(Built { function, names, scopes, stored: graph.stored.clone(), calls })
 }
 
 /// The graph of a function that only calls another one, which owns some of what this one only borrows.
@@ -229,7 +236,7 @@ pub fn borrowing(signature: &Signature, owning: &Signature, id: FuncId, args: &[
     let passed = owning.params.iter().enumerate().map(pass).collect();
     let value = ir::Value::Call(ir::Callee::Func(id, args.to_vec()), passed);
     let call = ir::Statement::Assign { target: ir::Place::local(params), value, span: 0..0 };
-    let block = ir::Block { statements: vec![call], end: ir::End::Return };
+    let block = ir::Block { statements: vec![call], end: ir::End::Return, span: 0..0 };
     ir::Function { locals, params, blocks: vec![block], ..ir::Function::default() }
 }
 
@@ -244,7 +251,7 @@ pub fn boxing(signature: &Signature, dyn_: &Ty, ty: &Ty) -> ir::Function {
         assign(1, ir::Value::Call(ir::Callee::DynTable(dyn_.clone(), ty.clone()), Vec::new())),
         assign(2, ir::Value::Record(vec![("methods".to_string(), own(1, ir::Mode::Copy)), ("value".to_string(), own(0, ir::Mode::Move))])),
     ];
-    ir::Function { locals, params: 1, blocks: vec![ir::Block { statements, end: ir::End::Return }], ..ir::Function::default() }
+    ir::Function { locals, params: 1, blocks: vec![ir::Block { statements, end: ir::End::Return, span: 0..0 }], ..ir::Function::default() }
 }
 
 /// The graph of a method in such a table, which gets the box and calls the one for the value in it.
@@ -273,7 +280,7 @@ pub fn unboxing(signature: &Signature, trait_: TraitRef, member: usize, ty: &Ty)
     }
     // The result comes last.
     statements.push(assign(locals.len() - 1, ir::Value::Call(ir::Callee::Member { trait_, member, ty: ty.clone() }, args)));
-    ir::Function { locals, params, blocks: vec![ir::Block { statements, end: ir::End::Return }], ..ir::Function::default() }
+    ir::Function { locals, params, blocks: vec![ir::Block { statements, end: ir::End::Return, span: 0..0 }], ..ir::Function::default() }
 }
 
 /// The graph of a function for an `A | B`, which calls the one for the type that the value has.
@@ -315,15 +322,15 @@ pub fn choosing(signature: &Signature, trait_: &TraitRef, member: usize, ty: &Ty
         let next = blocks.len() + 1;
         if index + 1 < types.len() {
             let end = ir::End::IsType(ir::Place::local(0), ty.clone(), next, next + 1);
-            blocks.push(ir::Block { statements: Vec::new(), end });
+            blocks.push(ir::Block { statements: Vec::new(), end, span: 0..0 });
         } else {
             // It has to be the last one. That is asked all the same, so that nobody has to believe it.
             let end = ir::End::IsType(ir::Place::local(0), ty.clone(), next, next + 1);
-            blocks.push(ir::Block { statements: Vec::new(), end });
+            blocks.push(ir::Block { statements: Vec::new(), end, span: 0..0 });
         }
-        blocks.push(ir::Block { statements, end: ir::End::Return });
+        blocks.push(ir::Block { statements, end: ir::End::Return, span: 0..0 });
     }
-    blocks.push(ir::Block { statements: Vec::new(), end: ir::End::Unreachable });
+    blocks.push(ir::Block { statements: Vec::new(), end: ir::End::Unreachable, span: 0..0 });
     ir::Function { locals, params, blocks, ..ir::Function::default() }
 }
 

@@ -495,7 +495,7 @@ impl Program<'_> {
             return None;
         }
         let graph = self.known_const(id)?;
-        let [ir::Block { statements, end: ir::End::Return }] = &graph.blocks[..] else { return None };
+        let [ir::Block { statements, end: ir::End::Return, .. }] = &graph.blocks[..] else { return None };
         let mut values: Vec<Option<ir::Constant>> = vec![None; graph.locals.len()];
         for statement in statements {
             let ir::Statement::Assign { target, value, .. } = statement else { continue };

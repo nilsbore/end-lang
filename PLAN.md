@@ -766,6 +766,26 @@ A parser of 570 lines passes all official tests of TOML 1.1. What got in the way
 - [ ] A function in a trait or a type of another module cannot be implemented where both are used, so `ToString` of an error has to be
   next to its type. That is on purpose, since implementations apply everywhere
 
+#### Debuggers
+
+**Done (2027-01-02):** programs say which line each instruction is from, where variables are and what types look like, and `dacapo debug` starts `gdb` or `lldb` with them.
+
+- **Decided: all programs without optimizations have it.** Nobody knows before that they need it. Optimized ones only have it with `-g`, as it makes them larger
+- **Decided: a variable without a value says so.** Values are released after their last use, and not at the end of the block. Keeping them longer for the debugger would be
+  another program: a `Vec` with one more owner is copied when it changes, and a `Weak` can tell. Showing what is there would be wrong, or a strange number. The checker of the last
+  form knows where each variable has a value, so this needs no analysis that could be wrong in another way
+- **Decided: one script for both debuggers,** and types as C has them. DWARF has a form for enums, which `gdb` knows for Rust, and `lldb` does not. Neither would show a `Map`
+- The address of each such variable is stored whenever its value comes or goes. The other way, telling LLVM where a value ends (`llvm.dbg.value`), does not work for places on the stack without optimizations
+
+What it costs, without optimizations: builds take 3 to 17 % longer, programs need up to 6 % more instructions, and are 1.5 to 3 times as large. Programs with `--release` stay the same.
+
+What is missing:
+
+- macOS needs `dsymutil`, or object files that stay. Windows is not tested either
+- Names of numbers in `lldb`, which says `int` for an `i32`
+- `step` goes over calls through a `dyn` or an `A | B`, since nobody has written what is in between. The expressions of debuggers are those of C
+- `dacapo debug` for a test by its name, and a command in the extension for Visual Studio Code
+
 #### Language server
 
 It has mistakes, types and comments of names, definitions, references, outlines, completion, renaming and the types of variables.

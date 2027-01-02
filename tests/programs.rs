@@ -876,8 +876,11 @@ fn nothing_is_done_if_nothing_has_changed() {
     assert_eq!((compiled, linked), (0, 0));
 
     // The same code does not have to be linked again.
-    program.write("a.end", "# one\nexport def f() -> i32 = 1\n");
+    program.write("a.end", "export def f() -> i32 = 1\n# one\n");
     program.prints("1\n", 0, 0);
+    // Debuggers have to know that the function is in another line now.
+    program.write("a.end", "# one\nexport def f() -> i32 = 1\n");
+    program.prints("1\n", 1, 1);
     program.write("a.end", "export def f() -> i32 = 2\n");
     program.prints("2\n", 1, 1);
     program.write("a.end", "export def f() -> i32 = 1\n");

@@ -57,7 +57,7 @@ pub fn place_releases(function: &mut Function) {
             let old = *target;
             *target = *detours.entry(old).or_insert_with(|| {
                 let statements = dead.into_iter().map(|id| Statement::Release(Place::local(id)));
-                blocks.push(Block { statements: statements.collect(), end: End::Goto(old) });
+                blocks.push(Block { statements: statements.collect(), end: End::Goto(old), span: 0..0 });
                 blocks.len() - 1
             });
         }
@@ -154,7 +154,7 @@ pub fn settle(function: &mut Function) {
             // The last one goes first.
             let kept: Vec<Statement> = at_end.iter().rev().filter(|id| !next.contains(id)).map(|id| Statement::Keep(*id)).collect();
             if !kept.is_empty() {
-                function.blocks.push(Block { statements: kept, end: End::Goto(*target) });
+                function.blocks.push(Block { statements: kept, end: End::Goto(*target), span: 0..0 });
                 *target = function.blocks.len() - 1;
             }
         }
@@ -297,7 +297,7 @@ mod tests {
     /// Locals are strings, `r` is the last, and the first `params` are owned parameters.
     fn run(locals: usize, params: usize, blocks: Vec<(Vec<Statement>, End)>) -> Vec<String> {
         let string = LocalDef::new(Ty::Prim(Prim::String), LocalKind::Owned);
-        let blocks = blocks.into_iter().map(|(statements, end)| Block { statements, end }).collect();
+        let blocks = blocks.into_iter().map(|(statements, end)| Block { statements, end, span: 0..0 }).collect();
         let mut function = Function { locals: vec![string; locals], params, blocks, ..Function::default() };
         release(&mut function);
         let show = |statement: &Statement| match statement {

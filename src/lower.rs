@@ -57,9 +57,11 @@ fn lower_body(
         .collect();
     for (local, kind) in locals.iter_mut().zip(&params) {
         local.kind = *kind;
+        local.scope = Some(EVERYWHERE);
     }
     // The function value keeps them, and exists for as long as the call.
     for (id, changes) in &captures {
+        locals[*id].scope = Some(EVERYWHERE);
         locals[*id].kind = if *changes { LocalKind::Pointer } else { LocalKind::Borrowed };
     }
     let captures = captures.into_iter().map(|(id, _)| id).collect();
@@ -76,6 +78,7 @@ fn lower_body(
         blocks: vec![Block::default()],
         current: 0,
         result: RESULT,
+        span: 0..0,
         closures: Vec::new(),
         kept: Vec::new(),
         leaving: Vec::new(),
@@ -110,7 +113,7 @@ fn lower_body(
         }
     }
     let params = params.len();
-    let mut function = Function { locals, params, blocks, builtin, captures, number: None, closures, generator: None };
+    let mut function = Function { locals, params, blocks, builtin, captures, number: None, closures, stored: Vec::new(), generator: None };
     if body.yields.is_none() {
         release(&mut function);
     }
@@ -155,6 +158,8 @@ struct Lowering<'a> {
     blocks: Vec<Block>,
     current: BlockId,
     result: LocalId,
+    /// The condition or value that is looked at right now.
+    span: Span,
     closures: Vec<Function>,
     /// Variables of the blocks around this point that keep their values until the end of those.
     kept: Vec<LocalId>,
@@ -278,6 +283,9 @@ impl<'a> Lowering<'a> {
 
     /// Finish the current block and continue in `next`.
     fn end_then(&mut self, end: End, next: BlockId) {
+        if end.targets().len() > 1 {
+            self.blocks[self.current].span = self.span.clone();
+        }
         self.blocks[self.current].end = end;
         self.current = next;
     }
@@ -299,6 +307,9 @@ impl<'a> Lowering<'a> {
                 if self.locals[id].kind == LocalKind::Borrowed && !self.renamed.contains_key(&id) {
                     let own = self.temporary(&self.locals[id].ty.clone());
                     self.renamed.insert(id, own.local);
+                    // For debuggers, this is the parameter now.
+                    self.locals[own.local].name = self.locals[id].name.clone();
+                    self.locals[own.local].scope = self.locals[id].scope.take();
                     let param = Operand::Place(Place::local(id), Mode::Copy);
                     self.assign(own, Value::Use(param), &expr.span);
                 }
@@ -376,6 +387,13 @@ impl<'a> Lowering<'a> {
             .enumerate()
             .map(|(index, expr)| self.operand(expr, Mode::Copy, &exprs[index + 1..]))
             .collect()
+    }
+
+    /// Where in the text variables have their names, if somebody has written those.
+    fn show(&mut self, ids: &[LocalId], scope: Span) {
+        for id in ids.iter().filter(|id| self.variables[**id].origin.is_some()) {
+            self.locals[*id].scope = Some(self.variables[*id].body.clone().unwrap_or(scope.clone()));
+        }
     }
 
     /// From here on, a variable keeps its value until the end of its block, if anyone can notice when
@@ -618,6 +636,7 @@ impl<'a> Lowering<'a> {
                 let both = self.temporary(&expr.ty);
                 self.store(left, both.clone());
                 let (more, done) = (self.new_block(), self.new_block());
+                self.span = left.span.clone();
                 let left = Operand::Place(both.clone(), Mode::Borrow);
                 let end = match op {
                     BinaryOp::And => End::Branch(left, more, done),
@@ -658,7 +677,9 @@ impl<'a> Lowering<'a> {
                     } else {
                         self.effect(item);
                     }
-                    declared(item).into_iter().for_each(|id| self.keep(id));
+                    let declared = declared(item);
+                    self.show(&declared, item.span.end..expr.span.end);
+                    declared.into_iter().for_each(|id| self.keep(id));
                 }
                 self.end_kept(outside);
             }
@@ -690,6 +711,7 @@ impl<'a> Lowering<'a> {
                 let value = self.place(unconverted(value));
                 if let Some(otherwise) = otherwise {
                     let (no, fits) = (self.new_block(), self.new_block());
+                    self.span = span.clone();
                     self.test(pattern, &value, no);
                     self.end_then(End::Goto(fits), no);
                     self.effect(otherwise);
@@ -729,8 +751,10 @@ impl<'a> Lowering<'a> {
                 self.end(End::Return);
             }
             ExprKind::If(condition, then, otherwise) => {
+                let at = condition.span.clone();
                 let condition = self.operand(condition, Mode::Borrow, &[]);
                 let (yes, no, done) = (self.new_block(), self.new_block(), self.new_block());
+                self.span = at;
                 self.end_then(End::Branch(condition, yes, no), yes);
                 self.branch(then, &expr.ty, &target);
                 self.end_then(End::Goto(done), no);
@@ -790,7 +814,9 @@ impl<'a> Lowering<'a> {
             ExprKind::While(condition, body) => {
                 let (start, again, done) = (self.new_block(), self.new_block(), self.new_block());
                 self.end_then(End::Goto(start), start);
+                let at = condition.span.clone();
                 let condition = self.operand(condition, Mode::Borrow, &[]);
+                self.span = at;
                 self.end_then(End::Branch(condition, again, done), again);
                 self.effect(body);
                 self.end_then(End::Goto(start), done);
@@ -799,15 +825,18 @@ impl<'a> Lowering<'a> {
             ExprKind::Match(value, arms) => {
                 // The variables of a pattern are set before its arm can change the value.
                 let exact = unconverted_place(value).map_or(false, can_be_borrowed);
+                let at = value.span.clone();
                 let value = self.place(unconverted(value));
                 let done = self.new_block();
                 for (pattern, body) in arms {
                     let next = self.new_block();
+                    self.span = at.clone();
                     self.test(pattern, &value, next);
                     self.bind(pattern, &value, span, exact);
                     let outside = self.kept.len();
                     let mut variables = Vec::new();
                     bound(pattern, &mut variables);
+                    self.show(&variables, body.span.clone());
                     variables.into_iter().for_each(|id| self.keep(id));
                     self.branch(body, &expr.ty, &target);
                     self.end_kept(outside);
@@ -1046,6 +1075,7 @@ impl<'a> Lowering<'a> {
         }
         let compare = Value::Binary(read(&next), BinaryOp::Less, read(&end));
         self.assign(more.clone(), compare, span);
+        self.span = span.clone();
         self.end_then(End::Branch(read(&more), again, done), again);
         if is_range {
             self.assign(Place::local(id), Value::Use(read(&next)), span);
@@ -1057,6 +1087,7 @@ impl<'a> Lowering<'a> {
         let one = Operand::Constant(Constant::Int(1), i32_);
         self.assign(next.clone(), Value::Binary(read(&next), BinaryOp::Add, one), span);
         let outside = self.kept.len();
+        self.show(&[id], body.span.clone());
         self.keep(id);
         self.effect(body);
         self.end_kept(outside);

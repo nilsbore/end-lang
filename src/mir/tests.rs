@@ -165,7 +165,7 @@ fn check_blocks(types: &Types, params: &[TypeId], result: TypeId, blocks: Vec<(O
         if let Some(case) = case {
             entry.cases.insert(Place::local(0), vec![case]);
         }
-        Block { entry, statements: ops.into_iter().map(|op| Statement { op, span: 0..0 }).collect(), end }
+        Block { entry, statements: ops.into_iter().map(|op| Statement { op, span: 0..0 }).collect(), end, span: 0..0 }
     });
     let function = Function { symbol: "f".to_string(), signature, locals, captures: Vec::new(), result: params.len(), blocks: blocks.collect() };
     check(types, &function)
@@ -257,7 +257,7 @@ fn gaps_are_closed() {
     let block = |live: &[LocalId], ops: Vec<Op>, end: End| {
         let mut entry = check::State::default();
         live.iter().for_each(|id| entry.live.add(*id));
-        Block { entry, statements: ops.into_iter().map(|op| Statement { op, span: 0..0 }).collect(), end }
+        Block { entry, statements: ops.into_iter().map(|op| Statement { op, span: 0..0 }).collect(), end, span: 0..0 }
     };
     let lend = || Arg::Lend(Place::local(1));
     let calls = |args: Vec<Arg>| function(vec![param(0, Kind::Pointer)], vec![block(&[0], vec![make.clone(), call(args), Op::Release(1)], End::Return)]);
@@ -293,7 +293,7 @@ fn lent_functions_stay_in_their_variables() {
             locals: params.iter().map(|param| Local { ty: param.ty, kind: param.kind, is_lent: param.is_lent }).collect(),
             captures: Vec::new(),
             result,
-            blocks: vec![Block { entry, statements, end: End::Return }],
+            blocks: vec![Block { entry, statements, end: End::Return, span: 0..0 }],
         };
         check(&types, &function).is_ok()
     };
@@ -332,7 +332,7 @@ fn gaps_for_pointers_are_closed() {
         let result = locals.len() - 1;
         let blocks = blocks.into_iter().map(|(ops, end)| {
             let statements = ops.into_iter().map(|op| Statement { op, span: 0..0 }).collect();
-            Block { entry: check::State::default(), statements, end }
+            Block { entry: check::State::default(), statements, end, span: 0..0 }
         });
         let mut function = Function {
             symbol: "f".to_string(),
@@ -432,7 +432,7 @@ fn a_dyn_can_be_a_handle() {
             locals: all.iter().map(|param| Local { ty: param.ty, kind: param.kind, is_lent: false }).collect(),
             captures: Vec::new(),
             result,
-            blocks: vec![Block { entry: check::State::default(), statements, end: End::Return }],
+            blocks: vec![Block { entry: check::State::default(), statements, end: End::Return, span: 0..0 }],
         };
         check::annotate(&types, &mut function).and_then(|()| check(&types, &function)).unwrap_or_else(|error| panic!("{}: {}", symbol, error));
         plant_mistakes(&types, &function);
