@@ -1538,8 +1538,8 @@ Rules that are easy to miss:
   last argument. The value owns what it captured, although the borrow checker treats it as borrowed. Of what it
   changes, it only knows the address
 - A function that is made and then only lent, to parameters such as `f: mut (A) -> B`, is on the stack. `lend` in `mir/optimize.rs` finds these variables, which are `owned lent` then, and the checker makes sure that
-  such a function never leaves its variable. One for a plain `(A) -> B` is on the heap if it captures something, since whoever gets it could keep it. That is no reason to write `mut`,
-  which is only for functions that may change something. `PLAN.md` has the plan, under "Counting less"
+  such a function never leaves its variable. That is for functions without a type of their own, such as those that change something. One for a plain `(A) -> B` has one, so it is
+  only a record and never on the heap, and a `.dyn` is. `PLAN.md` has more, under "Counting less"
 - Counts are changed atomically once `end_threads` is set, which happens when the first task is made. Whoever sees a
   count of one is the only owner. After copying a value to change it, the old one may have no owner left
 - `src/codegen/unicode.c` has tables about characters, which `tests/unicode.rs` makes from Rust and compares with it.
