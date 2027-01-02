@@ -551,9 +551,8 @@ impl<'a> ModuleWriter<'a> {
             }
         }
         // Every module has its own copy of these, and the linker keeps one.
-        // Functions without a name are only known in their own module. A constant that has one has a copy of it, which `read` knows of.
-        let is_kept = self.module == CONSTANTS && matches!(instance, Instance::Closure(..));
-        let is_copied = is_kept || !types.is_empty() || matches!(instance, Instance::Borrowing(..) | Instance::Direct(_));
+        // Functions without a name are only known in their own module. If something that is copied has one, it is copied with that, and so it is for a constant, which `read` knows of.
+        let is_copied = !types.is_empty() || matches!(instance, Instance::Borrowing(..) | Instance::Direct(_) | Instance::Closure(..));
         if is_copied || home == self.module {
             self.request(instance);
         } else {
