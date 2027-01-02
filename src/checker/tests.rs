@@ -4842,6 +4842,28 @@ fn a_method_of_a_trait_can_hide_its_result() {
 }
 
 #[test]
+fn what_a_function_lends_to_another_stays_borrowed() {
+    let with = |code: &str| format!("def type Tree without copy = {{name: String, kids: Vec[Tree]}}\ndef type Box without copy = {{tree: Tree}}\ndef look(self: Box, f: (ref Tree) -> U) -> U for U: type = f(self.tree)\ndef trait Look for T: type = {{see: (T, (ref Tree) -> U) -> U for U: type, grow: (mut T) -> ()}}\ndef (Look & Box).see(self: Box, f: (ref Tree) -> U) -> U for U: type = f(self.tree)\ndef (Look & Box).grow(self: mut Box) -> () = self.tree.name = \"\"\n{}", code);
+    for (source, message) in [
+        ("def f(b: mut Box) -> () =\n    let t = look(b, fn(t) => t)\n    b.tree.name = \"\"\n    print(t.name)", "`b.tree.name` cannot be changed while it is borrowed"),
+        ("def f(b: mut Box) -> () =\n    for k in look(b, fn(t) => t.kids.items()).give: b.tree.kids.mut.push(k.share)", "`b.tree.kids` cannot be changed while it is borrowed"),
+        ("def f(b: given Box) -> () =\n    let t = look(b, fn(t) => Some(t))\n    let _ = b.give\n    let _ = t", "`b` cannot be moved while it is borrowed"),
+        ("def f(b: mut Box) -> () =\n    let t = b.see(fn(t) => t)\n    b.mut.grow()\n    print(t.name)", "`b` cannot be changed while it is borrowed"),
+        ("def f(b: mut T) -> () for T: Look =\n    let t = b.see(fn(t) => t)\n    b.mut.grow()\n    print(t.name)", "`b` cannot be changed while it is borrowed"),
+    ] {
+        rejects(&with(source), message);
+    }
+    for source in [
+        // These have nothing of it.
+        "def f(b: mut Box) -> () =\n    let n = look(b, fn(t) => t.kids.len())\n    b.tree.name = \"\"\n    print(n)",
+        "def f(b: mut T) -> () for T: Look =\n    let t = b.see(fn(t) => t.share)\n    b.mut.grow()\n    print(t.name)",
+        "def f(b: mut Box) -> () =\n    print(look(b, fn(t) => t).name)\n    b.tree.name = \"\"",
+    ] {
+        accepts(&with(source));
+    }
+}
+
+#[test]
 fn a_pattern_at_the_end_is_no_value() {
     rejects("def f(x: (i32, i32)) -> String =\n    let (n, _) = x", "expected a value of type `String` at the end of this block");
     rejects("def f(x: Option[i32]) -> String =\n    let Some(n) = x else: return \"\"", "expected a value of type `String` at the end of this block");

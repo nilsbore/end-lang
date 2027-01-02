@@ -1743,8 +1743,8 @@ In all three, whoever gets the value only knows what is written there.
 - The last form and the proof know nothing about it, as they only see functions for certain types
 - Errors for now: an offer for such a method, and `map: (given T, (A) -> U) -> Iterate[U]`. What that gives is another type for each `U`, so a type parameter of the trait cannot stand for it, as in 4. It would need a type such as "what `map` of `T` gives for `U`". With that, `HasMap`, `HasFilter` and so on could be one trait.
   `HasFold` and `HasTest` could go already
-- **Open:** if a function gets a `ref` and its caller decides what it gives, as in `f: (ref Tree) -> U`, then with `fn(t) => t` the result has a reference to what the function had, which `possible_origins` does not see. So that can change while the reference is used. It has another owner then, so that no memory is used wrongly.
-  That goes for all functions, and not only for methods of a trait
+- With `f: (ref Tree) -> U`, whoever calls it decides what it gives, and with `fn(t) => t`, that is a reference to what the function had. The borrow checker did not see that, for all functions. A program then saw an old value, or changed a list while it went through it.
+  No memory was used wrongly, which is what the proof is about: a result has an owner of its own. Since 2027-01-02, such a result can be borrowed from all arguments
 
 **Order**
 

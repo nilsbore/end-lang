@@ -56,7 +56,7 @@ This is **end-lang**, an experimental programming language that combines structu
    - `constants.rs` makes a constant without a name from each `const` in a function, once all bodies are checked
    - `captures.rs` finds out what functions without a name use, and which of it they change
    - `permissions.rs` checks who owns values: moves, borrowed parameters, `mut` arguments
-   - `borrows.rs` checks that nothing changes while it is borrowed. Compiled programs rely on this for memory safety
+   - `borrows.rs` checks that nothing changes while it is borrowed. Memory safety does not depend on it, since `src/mir/check.rs` looks at the result. But if it misses something, a program sees old values, or the compiler stops with an error of its own
    - `declarations.rs` checks signatures, and if implementations are complete. `patterns.rs` finds what a `match` does not cover
    - `foreign.rs` has the border to C, and `index.rs` what editors want to know
    - `tests.rs` has the tests, and `ported_tests.rs` those of an older type checker
@@ -1480,7 +1480,7 @@ Rules that are easy to miss:
   part, and others wait in `Infer::waiting` until more is known. A trait cannot be implemented for an `Array[T, N + 1]`
 - An `Array` is copyable if its elements are. A loop over one borrows it all the same
 - If the type of a result is or contains a type parameter without a bound, what it borrows can only come from the arguments
-  whose types mention it, or a parameter that they share with those (`possible_origins` in `borrows.rs`)
+  whose types mention it, or a parameter that they share with those (`possible_origins` in `borrows.rs`). With `f: (ref Tree) -> U`, it can come from all of them, since `f` can give the `Tree` back (`lends_to_result`)
 - `-> () -> i32` is a function that can use its arguments, so they stay borrowed while it is used. `-> ref[self] () -> i32` is a reference to one that was
   there before, such as `self.run`, and a copy of that is independent of `self` (`is_reference` in `borrows.rs`)
 - What a function value gives can only be borrowed from the captured variables that `given` in `borrows.rs` finds, by looking

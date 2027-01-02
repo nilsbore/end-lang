@@ -110,7 +110,9 @@ struct Inside {
 
 impl Inside {
     fn of_member(env: &Env, trait_: TraitId, member: &TraitMember) -> Option<Inside> {
-        if borrows(&member.result_permission) || env.is_borrowing(&member.result) {
+        let trait_def = env.trait_(trait_);
+        let generics: Vec<GenericParam> = trait_def.generics.iter().chain(&member.generics).cloned().collect();
+        if borrows(&member.result_permission) || env.is_borrowing(&member.result) || lends_to_result(&member.params, &generics, &member.result) {
             return None;
         }
         let is_ref = |param: &ParamDef| param.permission.as_ref().map_or(false, |found| found.kind == PermissionKind::Ref);
@@ -151,6 +153,31 @@ impl Inside {
         let member = env.trait_(trait_).members.iter().find(|member| member.name == func.name)?;
         Inside::of_member(env, trait_, member)
     }
+}
+
+/// With `f: (ref Tree) -> U`, whoever calls the function decides what a `U` is. That can be the `ref Tree`, from any argument with a `Tree` in it. For a
+/// `(ref T) -> U`, the type of an argument says if there is a `T` in it.
+fn lends_to_result(params: &[ParamDef], generics: &[GenericParam], result: &Ty) -> bool {
+    let indices = |ty: &Ty| {
+        let mut found = BTreeSet::new();
+        ty.any(&mut |ty| {
+            if let Ty::Param(param) = ty {
+                found.insert(param.index);
+            }
+            false
+        });
+        found
+    };
+    let given = indices(result);
+    params.iter().any(|param| {
+        let ty = match param.ty.unheld() {
+            Ty::Param(Param { index, is_function: true, .. }) => generics.get(*index).and_then(|param| param.bound.ty.as_ref()),
+            ty => Some(ty),
+        };
+        let Some(Ty::Func(lent, made)) = ty else { return false };
+        let is_lent = |ty: &Ty| ty.any(&mut |ty| matches!(ty, Ty::Held(Hold::Ref, inner) if indices(inner).is_empty()));
+        lent.iter().any(is_lent) && !indices(made).is_disjoint(&given)
+    })
 }
 
 fn borrows(permission: &Option<Permission>) -> bool {
@@ -1064,7 +1091,7 @@ impl<'a> Builder<'a> {
     /// With `(self: Screen, compute: () -> T) -> T`, the function does not know what a `T` is. So everything
     /// that is borrowed in its result comes from `compute`.
     fn possible_origins(&self, func: &FuncDef) -> Option<Vec<usize>> {
-        if func.result_permission.is_some() || self.env.is_borrowing(&func.result) {
+        if func.result_permission.is_some() || self.env.is_borrowing(&func.result) || lends_to_result(&func.params, &func.generics, &func.result) {
             return None;
         }
         let mentioned = |ty: &Ty| {
