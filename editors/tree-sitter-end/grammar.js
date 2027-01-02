@@ -505,8 +505,8 @@ module.exports = grammar({
       $.dyn_type,
     ),
 
-    // `dyn Show`
-    dyn_type: $ => seq('dyn', field('trait', $._simple_type)),
+    // `dyn Show`, or `dyn (A) -> B` for any function like that
+    dyn_type: $ => choice(seq('dyn', field('trait', $._simple_type)), prec(1, seq('dyn', field('trait', $.function_type)))),
 
     _primitive_type: _ => choice('bool', 'int', 'nat', 'real', 'char', 'str'),
 
@@ -558,7 +558,7 @@ module.exports = grammar({
 
     place: $ => sep1($.identifier, '.'),
 
-    function_type: $ => prec.right(seq(
+    function_type: $ => prec.right(1, seq(
       choice($._simple_type, $.intersection_type, $.union_type),
       '->',
       $._type,

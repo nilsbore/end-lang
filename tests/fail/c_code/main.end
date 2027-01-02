@@ -9,10 +9,10 @@
 # error: 31: `Handle` has no field `pointer`
 # error: 32: `Handle` does not implement `ToString`
 # error: 33: `h` gets a new owner here
-# error: 35: C cannot call a `() -> String`
-# error: 36: C cannot call a `(mut i32) -> ()`. Such a function can get
-# error: 37: C cannot call a `() -> String`
-# error: 38: C cannot call a `(() -> ()) -> ()`
+# error: 35: C cannot call a `dyn () -> String`
+# error: 36: C cannot call a `dyn (mut i32) -> ()`. Such a function can get
+# error: 37: C cannot call a `dyn () -> String`
+# error: 38: C cannot call a `dyn (dyn () -> ()) -> ()`
 # error: 42: this function changes `n`
 
 def type Copied = c
@@ -35,7 +35,7 @@ def both(h: given Handle) -> Vec[Handle] = [h, h]
 def keep(f: given dyn () -> String) -> () = c
 def change(f: dyn (mut i32) -> ()) -> () = c
 def text(f: dyn () -> String) -> () = c
-def nested(f: dyn (() -> ()) -> ()) -> () = c
+def nested(f: dyn (dyn () -> ()) -> ()) -> () = c
 def lent(f: dyn () -> i32, g: mut dyn (String) -> ()) -> () = c
 def another(task: i32) -> () =
     let n = 0

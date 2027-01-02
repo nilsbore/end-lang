@@ -1168,7 +1168,11 @@ impl<'a> Resolver<'a> {
         }
         let mut hides = None;
         if let Some((written, permission)) = hidden {
-            let problem = if permission.is_some() {
+            let problem = if is_function(&written.0) && matches!(permission, Some(Permission { kind: PermissionKind::Mut, .. })) {
+                Some("a function that changes what it captured cannot be returned yet".to_string())
+            } else if permission.is_some() && is_function(&written.0) {
+                Some(format!("a function that is made here is always a value of its own, which can still borrow from the parameters. Write `-> {0}`, or `-> ref dyn {0}` for one that was there before", written.0))
+            } else if permission.is_some() {
                 Some(format!("what is only known as `{0}` is always a value of its own, which can still borrow from the parameters. Write `-> {0}`", written.0))
             } else if func.rest.is_some() {
                 Some(format!("a function with any number of arguments cannot hide the type of its result yet. Write the type, or `dyn {}`", written.0))

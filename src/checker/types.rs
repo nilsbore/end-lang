@@ -1302,6 +1302,12 @@ impl Env {
         format!("{}[{}]", name, args.join(", "))
     }
 
+    /// The parameters and the result of a function that has a name.
+    pub fn show_signature(&self, ty: &Ty) -> String {
+        let text = self.show(ty);
+        text.strip_prefix("dyn ").filter(|_| matches!(ty, Ty::Func(..))).map(str::to_string).unwrap_or(text)
+    }
+
     /// A type as the programmer would write it.
     pub fn show(&self, ty: &Ty) -> String {
         let list = |items: &[Ty]| {

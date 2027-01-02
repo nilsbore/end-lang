@@ -233,7 +233,7 @@ fn implementation(env: &Env, id: ImplId, def: &ImplDef, errors: &mut Vec<Diagnos
         let actual: Vec<_> = func.params.iter().map(|param| param.ty.clone()).collect();
         if !infer.unify_all(&params, &actual) || !infer.unify(&result, &func.result) {
             let show = |params: Vec<Ty>, result: &Ty| {
-                env.show(&Ty::Func(params, Box::new(result.clone())))
+                env.show_signature(&Ty::Func(params, Box::new(result.clone())))
             };
             let (needed, found) = (Ty::Func(params.clone(), Box::new(result.clone())), &func.result);
             let found = Ty::Func(actual.clone(), Box::new(found.clone()));

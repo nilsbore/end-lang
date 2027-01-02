@@ -1153,7 +1153,8 @@ impl<'a> BodyChecker<'a> {
         let message = format!(
             "{}, so it can only be called, or passed to a parameter of the type `{}`",
             what,
-            self.show(&value.ty)
+            // That is what a parameter asks for.
+            self.show(&value.ty).replacen("mut dyn ", "mut ", 1)
         );
         self.error(message, &value.span);
     }
@@ -1854,7 +1855,10 @@ impl<'a> BodyChecker<'a> {
             // "expected `A`, found `B`"
             let types: Vec<&str> = headline.split('`').skip(1).step_by(2).take(2).collect();
             let name = |ty: &str| ty.split('[').next().unwrap_or_default().to_string();
+            let has_own = |ty: &&str| ty.match_indices('(').any(|(at, _)| !ty[..at].ends_with("dyn ") && ty[at..].contains(") -> "));
             let advice = match types[..] {
+                _ if matches!(bound.ty, Some(Ty::Func(..))) => format!("To give any of several, make the result a `dyn {}`, and write `.dyn` after each", written.0),
+                _ if types.iter().any(has_own) => format!("There are functions in them, which have types that nobody can write. Use `dyn {}`, or write `.dyn` after the functions, and the result can be an `A | B`", written.0),
                 // Nobody can write this one.
                 _ if types.iter().any(|ty| ty.contains(" of ")) => format!("If the other function says which type it gives, the result can be an `A | B`. Or use `dyn {}`", written.0),
                 _ if types.len() < 2 || types.iter().any(|ty| ty.starts_with("dyn ")) => format!("Use an enum with the trait, or `dyn {}` if others can add more", written.0),
@@ -2616,7 +2620,11 @@ impl<'a> BodyChecker<'a> {
         match problem {
             None => self.only_called(&value),
             Some(false) => {
-                let mut message = format!("expected `{}`, found {}", shown(self), self.described(&value.ty));
+                let found = match value.kind {
+                    ExprKind::Func(..) => format!("`{}`", self.env.show_signature(&self.infer.resolve(&value.ty))),
+                    _ => self.described(&value.ty),
+                };
+                let mut message = format!("expected `{}`, found {}", shown(self), found);
                 let result = match asked {
                     Ty::Func(params, result) if params.is_empty() => Some(result),
                     _ => None,

@@ -4175,18 +4175,44 @@
       ]
     },
     "dyn_type": {
-      "type": "SEQ",
+      "type": "CHOICE",
       "members": [
         {
-          "type": "STRING",
-          "value": "dyn"
+          "type": "SEQ",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "dyn"
+            },
+            {
+              "type": "FIELD",
+              "name": "trait",
+              "content": {
+                "type": "SYMBOL",
+                "name": "_simple_type"
+              }
+            }
+          ]
         },
         {
-          "type": "FIELD",
-          "name": "trait",
+          "type": "PREC",
+          "value": 1,
           "content": {
-            "type": "SYMBOL",
-            "name": "_simple_type"
+            "type": "SEQ",
+            "members": [
+              {
+                "type": "STRING",
+                "value": "dyn"
+              },
+              {
+                "type": "FIELD",
+                "name": "trait",
+                "content": {
+                  "type": "SYMBOL",
+                  "name": "function_type"
+                }
+              }
+            ]
           }
         }
       ]
@@ -4858,7 +4884,7 @@
     },
     "function_type": {
       "type": "PREC_RIGHT",
-      "value": 0,
+      "value": 1,
       "content": {
         "type": "SEQ",
         "members": [
