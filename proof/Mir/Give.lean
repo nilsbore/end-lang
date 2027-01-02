@@ -310,12 +310,12 @@ def Sight (c : Ctx) (m : Mem) (s : State) (place : Place) (x : Nat) (w : Way) : 
 
 /-- **What the checker lets somebody read is data, and there is somebody who owns it.** -/
 theorem read_source (h : Inv₀ c extra m s) {place : Place} {x : Nat} (hr : place.root = some x) (hu : Usable s x) {o : Loc} (ho : m.start c x = .ok o) {p : List Step}
-    (hfit : Fits (c.now m) place.path p) {v : V} (hh : Holds m o p v) (hc : Clear s place .read) (hcar : s.carries place = false) :
+    (hfit : Fits (c.now m) place.path p) {v : V} (hh : Holds m o p v) (hc : Clear s place .read) (hcar : s.carries place = false) (hlent : c.isLent place = false) :
     v.isData = true ∧ (v.refs = [] ∨ ∃ w, NewSource c m s (seenLoans c s place) v v w ∧ Sight c m s place x w) := by
   rcases kinds c x with hk | ⟨hk, hp⟩
   · obtain ⟨b, l, hs, hl, hroot, hf⟩ := start_way h hu hk
     rw [ho] at hl; cases hl
-    have hspots : Spots c m s place x b p := ⟨⟨hr, hs, hfit⟩, hu, fun hpx v hv => h.is_data hr hcar hu hpx hv⟩
+    have hspots : Spots c m s place x b p := ⟨⟨hr, hs, hfit⟩, hu, fun hpx v hv => h.is_data hr hcar hlent hu hpx hv⟩
     have hh := (holds_from (follow_weaken hf)).mp hh
     have hdata : v.isData = true := by
       cases hv₀ : m.loc b.root with
@@ -330,7 +330,7 @@ theorem read_source (h : Inv₀ c extra m s) {place : Place} {x : Nat} (hr : pla
   · obtain ⟨u, hu₀⟩ := h.some_ x hu.1
     have : o = home (c.slot x) := by simpa [Mem.start, hp, pure, Except.pure] using ho.symm
     subst this
-    have hdata := holds_data h.counts hu₀ (h.is_data hr hcar hu hp hu₀) hh
+    have hdata := holds_data h.counts hu₀ (h.is_data hr hcar hlent hu hp hu₀) hh
     refine ⟨hdata, ?_⟩
     rcases h.sources x u u hu hu₀ (by simp [sourcesOf, hk, hp]) with h0 | ⟨w, hs⟩
     · left

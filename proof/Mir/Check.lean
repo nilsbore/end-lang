@@ -139,7 +139,10 @@ def isOwner (id : Nat) : Bool := (c.var id).kind = .owned && c.counted (c.var id
 def isPointer (id : Nat) : Bool := (c.var id).kind = .pointer && !(c.var id).isLent
 
 /-- Whether the value of a variable belongs to somebody else, who does not want it to change. That includes functions that are lent, which are only called. -/
-def onlyReads (id : Nat) : Bool := (c.var id).kind = .borrowed || (c.var id).kind = .pointer && (c.var id).isLent
+def onlyReads (id : Nat) : Bool := (c.var id).kind = .borrowed || (c.var id).isLent
+
+/-- Whether this is a function that may be in a variable, and not on the heap. So nobody gets a copy, but everybody can call it, as long as it changes nothing. -/
+def isLent (place : Place) : Bool := place.root.any fun id => (c.var id).isLent
 
 /-- Whether the variable has a value from the start. -/
 def isGiven (id : Nat) : Bool := id < c.function.signature.params.length || c.function.captures.contains id
@@ -247,7 +250,7 @@ def read (s : State) (place : Place) : Checked Nat :=
   | some id =>
     if !s.live.contains id then throw s!"variable {id} has no value, or it is not valid any more"
     else if s.stale.contains id then throw s!"something else has used what the function in variable {id} changes"
-    else if !place.path.isEmpty && s.carries place then throw "a function has no parts"
+    else if !place.path.isEmpty && (s.carries place || (c.var id).isLent) then throw "a function has no parts"
     else return (← walk c s id place.path.reverse).1
 
 /-- Whether nobody else can see what is on the way to a place. `before` is the path up to here. -/
@@ -353,7 +356,7 @@ def operand (s : State) : Operand → Checked (State × Nat × Loans)
   | .copy place => do
     let ty ← read c s place
     if !c.counted ty then pure (← use c s place .read, ty, [])
-    else if s.carries place then throw "a function that changes variables cannot be copied"
+    else if s.carries place || c.isLent place then throw "a function that is only lent cannot be copied"
     else pure (← look c s place, ty, [])
   | .move id => do
     let ty ← read c s ⟨some id, []⟩
@@ -410,10 +413,11 @@ def pass (isCaptured : Bool) (s : State) : List Arg → List Param → Checked (
       unless' (param.kind = .borrowed && !isCaptured) "this is passed in the wrong way"
       c.expect (← constant c k ty) param.ty
       pass isCaptured s args params
+    -- Only functions that are lent themselves can capture something that others have.
     | .borrow (.read place) => do
-      unless' (param.kind = .borrowed && !isCaptured) "this is passed in the wrong way"
+      unless' (param.kind = .borrowed && (!isCaptured || param.isLent)) "this is passed in the wrong way"
       c.expect (← read c s place) param.ty
-      unless' (!s.carries place) "a function that changes variables can only be lent"
+      unless' (!s.carries place && (param.isLent || !c.isLent place)) "this function can only be lent"
       let (s, changed, read) ← pass isCaptured (← look c s place) args params
       pure (s, changed, place :: read)
     | .mut place => do
@@ -440,10 +444,13 @@ def Arg.loan? : Arg → Option Loan
   | .mut place | .lend place => some ⟨.changes, place⟩
   | _ => none
 
-/-- The loans of a new function without a name. One that is made to be lent is in its variable, and not on the heap. So nobody may have a copy of it, as if it changed something
-that nobody here knows. -/
-def captured (target : Nat) (args : List Arg) : Loans :=
-  args.filterMap (·.loan?) ++ if (c.var target).isLent then [⟨.changes, none, []⟩] else []
+/-- The place that is only read, by a function that has captured it. -/
+def Arg.seen? : Arg → Option Loan
+  | .borrow (.read place) => some ⟨.like, place⟩
+  | _ => none
+
+/-- The loans of a new function without a name. -/
+def captured (args : List Arg) : Loans := args.filterMap (·.loan?) ++ args.filterMap (·.seen?)
 
 def Value.isClosure : Value → Bool
   | .closure _ _ => true
@@ -463,6 +470,7 @@ def borrowed (s : State) (place : Place) : Loans := match place.root with
   | some id =>
     -- Whoever calls one of the two, it is the same function.
     if s.carries place then [⟨.changes, place⟩]
+    else if c.isLent place then [⟨.like, place⟩]
     -- The bits are those of what a borrowed variable came from itself.
     else if (c.var id).kind = .borrowed then (s.loans.filter (·.1 = id)).map fun (_, loan) =>
       if loan.kind = .like then { loan with place := ⟨loan.place.root, loan.place.path ++ place.path⟩ } else loan
@@ -504,6 +512,7 @@ def value (s : State) (target : Nat) (v : Value) : Checked (State × Loans) := d
   | .borrow place =>
     unless' (kind = .borrowed) s!"variable {target} cannot borrow"
     c.expect (← read c s place) ty
+    unless' ((c.var target).isLent || !c.isLent place) "this function can only be lent"
     pure (← look c s place, borrowed c s place)
   | .address place =>
     unless' (kind = .pointer) s!"variable {target} is no pointer"
@@ -605,7 +614,8 @@ def value (s : State) (target : Nat) (v : Value) : Checked (State × Loans) := d
     match c.shape ty, c.signatures symbol, c.captures symbol with
     | .func expected, some found, some params => do
       unless' (c.sameSignature found expected) s!"`{symbol}` has another type"
-      pure (← give c true s args params, captured c target args)
+      unless' ((c.var target).isLent || args.all (·.seen?.isNone)) "only a function that is lent can use what others have"
+      pure (← give c true s args params, captured args)
     | _, _, _ => throw s!"there is no function `{symbol}`"
 
 /-! ## Statements and blocks -/
@@ -613,10 +623,10 @@ def value (s : State) (target : Nat) (v : Value) : Checked (State × Loans) := d
 def op (s : State) : Op → Checked State
   | .assign target v => do
     unless' (target < c.function.locals.length) s!"there is no variable {target}"
-    unless' (!(c.var target).isLent || v.isClosure) s!"variable {target} is only for a function that is made there"
+    unless' (!(c.var target).isLent || v.isClosure || (c.var target).kind = .borrowed) s!"variable {target} is only for a function that is made there"
     let (s, loans) ← value c s target v
     if c.isOwner target && s.live.contains target then throw s!"nobody releases the old value of variable {target}"
-    if (c.isGiven target || (c.var target).isLent) && (c.var target).kind ≠ .owned then throw s!"variable {target} belongs to the caller"
+    if (c.isGiven target && (c.var target).kind ≠ .owned) || ((c.var target).isLent && (c.var target).kind = .pointer) then throw s!"variable {target} belongs to the caller"
     if loans.any (·.place.root = some target) then throw s!"variable {target} comes from itself"
     let s := (endLoans c s target).forget target
     -- That can also be over another variable, which has just ended.
@@ -706,7 +716,7 @@ def ending (s : State) (last : Option Op) : End → Checked (List (Nat × State)
     if c.function.signature.givesMut then
       unless' (comesFromCaller c s (s.live.length + 2) result) "the result can point at what ends here"
     else
-      unless' (!s.carries ⟨some result, []⟩) "the result can change variables of this function"
+      unless' (!s.carries ⟨some result, []⟩ && !(c.var result).isLent) "the result can use variables of this function"
     forAll (fun id => unless' (id = result || !c.isOwner id) s!"nobody releases variable {id}") s.live
     pure []
   | .unreachable => do
@@ -721,7 +731,7 @@ def ending (s : State) (last : Option Op) : End → Checked (List (Nat × State)
 def start : State :=
   let ids := List.range c.function.locals.length
   { live := ids.filter fun id => c.isGiven id || ((c.type (c.var id).ty).size = 0 && (c.var id).kind = .owned)
-    loans := (ids.filter fun id => c.isGiven id && (c.var id).isLent).map (·, ⟨.changes, none, []⟩) }
+    loans := (ids.filter fun id => c.isGiven id && (c.var id).isLent && (c.var id).kind = .pointer).map (·, ⟨.changes, none, []⟩) }
 
 def ops (s : State) : List Op → Checked State
   | [] => pure s

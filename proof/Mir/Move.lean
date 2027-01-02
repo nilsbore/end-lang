@@ -95,7 +95,8 @@ theorem move_sound (h : Inv c extra m s) {t id : Nat} {ty : Nat} {n : Int} (hkt 
   obtain ⟨hk, h₂⟩ := ok_if h₂
   have hk : (c.var id).kind = .owned := by simpa using hk
   obtain ⟨_, _, h₂⟩ := ok_bind h₂
-  obtain ⟨_, _, h₂⟩ := ok_bind h₂
+  obtain ⟨_, hnl, h₂⟩ := ok_bind h₂
+  have hnl := ok_unless hnl
   obtain ⟨s₁, h₃, h₄⟩ := ok_bind h₂
   have h₄ := ok_pure h₄
   simp only [Prod.mk.injEq] at h₄
@@ -135,7 +136,8 @@ theorem move_sound (h : Inv c extra m s) {t id : Nat} {ty : Nat} {n : Int} (hkt 
         (c.off ≤ w.root → Usable s₁ (w.root - c.off)) → c.off ≤ w.root → Usable s₀ (w.root - c.off) := fun hr hown hus ho =>
       (via ((hown _ (hus ho) (root_kind hr ho)).of_loans (f' := false) (by nofun))).usable (slot_sub ho) (h₀.tidy hIg.tidy) hroots
     refine ⟨fun h => (by rw [hnp] at h; cases h), fun _ => ?_, hbits, hroots, fun a ha => ?_, hI₁.self id v hu₁ hv, fun u hu => ?_, fun x u u' hx hu hu' => ?_, fun h => by rw [hnp] at h; cases h⟩
-    · exact (hI₁.data id v hu₁ (not_pointer hk) hv).imp (fun h => h) fun ⟨p, hp⟩ => ⟨p, List.mem_map.mpr ⟨_, List.mem_filter.mpr ⟨hp, by simp⟩, rfl⟩⟩
+    · refine (hI₁.data id v hu₁ (not_pointer hk) hv).imp (fun h => h.imp (fun h => h) fun h => ?_) fun ⟨p, hp⟩ => ⟨p, List.mem_map.mpr ⟨_, List.mem_filter.mpr ⟨hp, by simp⟩, rfl⟩⟩
+      simp [h.1] at hnl
     · obtain ⟨w, ho, _⟩ := Open.again hI₁.toInv₀ hu₁ (not_pointer hk) hq₁ hv ha (loans := [⟨.at, ⟨some id, []⟩⟩]) (List.mem_singleton.mpr rfl) (by nofun)
       have hh : Has c m id w := ⟨v, a, hv, ha, ho.points⟩
       refine ⟨w, ⟨ho.points, own_usable ho.points.1 (fun y hy hky => hI₁.own id w y hu₁ hy hh hky) ho.usable, ho.content, ho.data, ho.var, ho.bits, ho.free⟩, ?_, ?_, ?_⟩

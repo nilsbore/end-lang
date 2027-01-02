@@ -116,7 +116,7 @@ theorem replace_sound (h : Inv c extra m s) {place : Place} {o : Operand} (n : N
       intro loc old hloc hold ht₁ ht₂ hbits
       obtain ⟨_, _, p, hfit, hf⟩ := hlok loc hloc
       have hspots : Spots c m₁ s' place x b p := ⟨⟨hroot, hs, hfit⟩, husable x (mentions_root hroot),
-        fun hp v hv => hI'.toInv₀.is_data hroot (hless.carries (by simpa using hcar)) (husable x (mentions_root hroot)) hp hv⟩
+        fun hp v hv => hI'.toInv₀.is_data hroot (hless.carries (by simpa using hcar)) (write_lent hw) (husable x (mentions_root hroot)) hp hv⟩
       obtain ⟨m₂, hput, hchanged, howners, hcount, hsize, hpend, hfresh, hother, hsome⟩ :=
         put_effect (c := c) (new := new) hI.counts.fresh (root_of_follow hI.counts (p := b.path ++ p) hbr hf hold) hold
       have hresp := change_respects hI.counts hI'.toInv₀.on (hspots.free hI'.toInv₀ hclear) (w := b.more p) hbr hf hold (noTag_iff.mp ht₂) hd (noTag_iff.mp ht₁)

@@ -12,14 +12,14 @@ variable {c : Ctx} {m m' : Mem} {s s' s₀ : State} {extra : Nat → Nat} {ls : 
 theorem NewSource.all {all all' v : V} {w : Way} (h : NewSource c m s ls all v w) (ha : ∀ a ∈ all'.addrs, ∀ b, Points c m b a → Sep w b) : NewSource c m s ls all' v w :=
   ⟨h.root, h.usable, h.holds, h.own, h.others, ha, h.alone, h.outer⟩
 
-/-- What is in a place that is passed, if it is no function that changes something. -/
-theorem view_source (h : Inv₀ c extra m s) {place : Place} {x : Nat} (hr : place.root = some x) (hu : Usable s x) {o : Loc} (ho : m.start c x = .ok o) {p : List Step}
+/-- What is in a place that is passed, if it is only data. -/
+theorem data_source (h : Inv₀ c extra m s) {place : Place} {x : Nat} (hr : place.root = some x) (hu : Usable s x) {o : Loc} (ho : m.start c x = .ok o) {p : List Step}
     (hfit : Fits (c.now m) place.path p) {v : V} (hh : Holds m o p v) {u : Use} (hc : Clear s place u) (hcar : s.carries place = false ∨ c.isPointer x = true)
-    {k : LoanKind} (hl : ⟨k, place⟩ ∈ ls) : v.isData = true ∧ (v.refs = [] ∨ ∃ w, NewSource c m s ls v v w ∧ Sight c m s place x w) := by
+    (hlent : c.isLent place = false) {k : LoanKind} (hl : ⟨k, place⟩ ∈ ls) : v.isData = true ∧ (v.refs = [] ∨ ∃ w, NewSource c m s ls v v w ∧ Sight c m s place x w) := by
   rcases kinds c x with hk | ⟨hk, hp⟩
   · obtain ⟨b, l, hs, hl', hroot, hf⟩ := start_way h hu hk
     rw [ho] at hl'; cases hl'
-    have hspots : Spots c m s place x b p := ⟨⟨hr, hs, hfit⟩, hu, fun hpx v hv => h.is_data hr (hcar.resolve_right (by simp [hpx])) hu hpx hv⟩
+    have hspots : Spots c m s place x b p := ⟨⟨hr, hs, hfit⟩, hu, fun hpx v hv => h.is_data hr (hcar.resolve_right (by simp [hpx])) hlent hu hpx hv⟩
     have hh := (holds_from (follow_weaken hf)).mp hh
     have hdata : v.isData = true := by
       cases hv₀ : m.loc b.root with
@@ -29,7 +29,7 @@ theorem view_source (h : Inv₀ c extra m s) {place : Place} {x : Nat} (hr : pla
   · obtain ⟨u, hu₀⟩ := h.some_ x hu.1
     have : o = home (c.slot x) := by simpa [Mem.start, hp, pure, Except.pure] using ho.symm
     subst this
-    have hdata := holds_data h.counts hu₀ (h.is_data hr (hcar.resolve_right (by simp [hp])) hu hp hu₀) hh
+    have hdata := holds_data h.counts hu₀ (h.is_data hr (hcar.resolve_right (by simp [hp])) hlent hu hp hu₀) hh
     refine ⟨hdata, ?_⟩
     have hsrc : u ∈ sourcesOf c x u := by simp [sourcesOf, hk, hp]
     rcases h.sources x u u hu hu₀ hsrc with h0 | ⟨w, hs⟩
@@ -46,18 +46,30 @@ theorem view_source (h : Inv₀ c extra m s) {place : Place} {x : Nat} (hr : pla
       · subst hyx; exact .inl ((hs.self b hb').mono (w.le_more p) (Way.le_refl b))
       · exact (hs.others y b hy hyx hb').via (by nofun) (w.le_more p) hl hr
 
+/-- What is in a place that is passed, if it is no function that changes something. One that is lent can have functions of others in it. -/
+theorem view_source (h : Inv₀ c extra m s) {place : Place} {x : Nat} (hr : place.root = some x) (hu : Usable s x) {o : Loc} (ho : m.start c x = .ok o) {p : List Step}
+    (hfit : Fits (c.now m) place.path p) {v : V} (hh : Holds m o p v) {u : Use} (hc : Clear s place u) (hcar : s.carries place = false ∨ c.isPointer x = true)
+    (hpath : place.path = [] ∨ c.isLent place = false) {k : LoanKind} (hl : ⟨k, place⟩ ∈ ls) :
+    v.addrs = [] ∧ (c.isLent place = false → v.isData = true) ∧ ∀ u ∈ v :: v.views, u.refs = [] ∨ ∃ w, NewSource c m s ls v u w ∧ Sight c m s place x w := by
+  cases hlent : c.isLent place with
+  | false =>
+    obtain ⟨hd, hs⟩ := data_source h hr hu ho hfit hh hc hcar hlent hl
+    exact ⟨data_addrs hd, fun _ => hd, fun u hu => by simp only [data_views hd, List.mem_singleton] at hu; subst hu; exact hs⟩
+  | true =>
+    obtain ⟨ha, hs⟩ := lent_source h hr hu ho hfit hh hc hcar hpath hlent hl
+    exact ⟨ha, nofun, hs⟩
+
 /-- What a value is that somebody gets for an argument. -/
-inductive Shape' (isCaptured : Bool) : Arg → V → Prop where
-  | own {o v} : v.isData = true → Shape' isCaptured (.own o) v
-  | const {k ty n} : Shape' isCaptured (.borrow (.const k ty)) (.num n)
-  | read {place v} : v.isData = true → Shape' isCaptured (.borrow (.read place)) v
-  | addr {place b k f} : Shape' isCaptured (.mut place) (.addr b k f)
-  | lend {place v} : Shape' isCaptured (.lend place) (if isCaptured then .view v else v)
+inductive Shape' (c : Context) (isCaptured : Bool) : Arg → V → Prop where
+  | own {o v} : v.isData = true → Shape' c isCaptured (.own o) v
+  | const {k ty n} : Shape' c isCaptured (.borrow (.const k ty)) (.num n)
+  | read {place v} : v.addrs = [] → (c.isLent place = false → v.isData = true) → Shape' c isCaptured (.borrow (.read place)) (if isCaptured then .view v else v)
+  | addr {place b k f} : Shape' c isCaptured (.mut place) (.addr b k f)
+  | lend {place v} : Shape' c isCaptured (.lend place) (if isCaptured then .view v else v)
 
 /-- What belongs to somebody else in such a value. -/
 def seenIn (isCaptured : Bool) : Arg → V → List V
-  | .borrow _, v => [v]
-  | .lend _, v => if isCaptured then v.views else v :: v.views
+  | .borrow _, v | .lend _, v => if isCaptured then v.views else v :: v.views
   | _, _ => []
 
 def allSeen (isCaptured : Bool) : List Arg → List V → List V
@@ -66,36 +78,38 @@ def allSeen (isCaptured : Bool) : List Arg → List V → List V
 
 /-- One value that somebody gets from a place. -/
 structure Gift (c : Ctx) (m : Mem) (s : State) (ls : List Loan) (isCaptured isChange : Bool) (place : Place) (arg : Arg) (v : V) : Prop where
-  shape : Shape' isCaptured arg v
+  shape : Shape' c isCaptured arg v
   self : v.addrs.Pairwise fun a a' => ∀ w w', Points c m w a → Points c m w' a' → Sep w w'
   opens : ∀ a ∈ v.addrs, ∃ w, NewOpen c m s ls a w ∧ (c.core m s).Free w ∧ isChange = true ∧ ∃ x, Usable s x ∧ Grab c m place x w
   sources : ∀ u ∈ seenIn isCaptured arg v, u.refs = [] ∨ ∃ w, NewSource c m s ls v u w ∧ ∃ x, Usable s x ∧ Sight c m s place x w
 
 /-- `s₀` is the state in which somebody uses the values, and `s` the one that the checker has seen. -/
+theorem view_gift {isCaptured isChange : Bool} {place : Place} {x : Nat} (hu₀ : Usable s₀ x) {v : V} (ha : v.addrs = []) (hd : c.isLent place = false → v.isData = true)
+    (hs : ∀ u ∈ v :: v.views, u.refs = [] ∨ ∃ w, NewSource c m s₀ ls v u w ∧ Sight c m s₀ place x w) :
+    Gift c m s₀ ls isCaptured isChange place (.borrow (.read place)) (if isCaptured then .view v else v) ∧
+      Gift c m s₀ ls isCaptured isChange place (.lend place) (if isCaptured then .view v else v) := by
+  have haddrs : (if isCaptured then V.view v else v).addrs = [] := by cases isCaptured <;> simpa [V.addrs] using ha
+  have sources_ : ∀ u ∈ (if isCaptured then (V.view v).views else v :: v.views), u.refs = [] ∨
+      ∃ w, NewSource c m s₀ ls (if isCaptured then .view v else v) u w ∧ ∃ x, Usable s₀ x ∧ Sight c m s₀ place x w := by
+    intro u hu
+    have hu : u ∈ v :: v.views := by cases isCaptured <;> simpa [V.views] using hu
+    exact (hs u hu).imp (fun h => h) fun ⟨w, h₁, h₂⟩ => ⟨w, h₁.all (by simp [haddrs]), x, hu₀, h₂⟩
+  refine ⟨⟨.read ha hd, by simp [haddrs], by simp [haddrs], fun u hu => sources_ u ?_⟩, ⟨.lend, by simp [haddrs], by simp [haddrs], fun u hu => sources_ u ?_⟩⟩ <;>
+    cases isCaptured <;> simpa [seenIn] using hu
+
 theorem read_gift (h : Inv c extra m s) (h₀ : Less c s s₀) {isCaptured : Bool} {place : Place} {ty : Nat} (hread : Mir.read c s place = .ok ty)
-    (hu₀ : ∀ x, place.root = some x → Usable s₀ x) (hc : Clear s place .read) (hcar : s.carries place = false) (hl : ⟨.changes, place⟩ ∈ ls) :
+    (hu₀ : ∀ x, place.root = some x → Usable s₀ x) (hc : Clear s place .read) (hcar : s.carries place = false) {k : LoanKind} (hl : ⟨k, place⟩ ∈ ls) :
     (∀ e, m.read c place = .error e → e ≠ .memory) ∧ ∀ v, m.read c place = .ok v →
-      (isCaptured = false → Gift c m s₀ ls isCaptured false place (.borrow (.read place)) v) ∧ Gift c m s₀ ls isCaptured false place (.lend place) (if isCaptured then .view v else v) := by
+      Gift c m s₀ ls isCaptured false place (.borrow (.read place)) (if isCaptured then .view v else v) ∧ Gift c m s₀ ls isCaptured false place (.lend place) (if isCaptured then .view v else v) := by
   obtain ⟨x, o, hr, hu, ho, _, he, hok⟩ := read_sound h.toInv₀ hread
   refine ⟨he, fun v hv => ?_⟩
   obtain ⟨⟨p, hfit, hh⟩, _⟩ := hok v hv
-  have hI₀ := h.less h₀
-  obtain ⟨hd, hs⟩ := view_source hI₀.toInv₀ hr (hu₀ x hr) ho hfit hh (hc.weaken h₀) (.inl (h₀.carries hcar)) hl
-  have hs' : v.refs = [] ∨ ∃ w, NewSource c m s₀ ls v v w ∧ ∃ x, Usable s₀ x ∧ Sight c m s₀ place x w := hs.imp (fun h => h) fun ⟨w, h₁, h₂⟩ => ⟨w, h₁, x, hu₀ x hr, h₂⟩
-  constructor
-  · intro _
-    exact ⟨.read hd, by simp [data_addrs hd], by simp [data_addrs hd], fun u hu => by simp only [seenIn, List.mem_singleton] at hu; subst hu; exact hs'⟩
-  · cases isCaptured with
-    | false =>
-      refine ⟨.lend (isCaptured := false), by simp [data_addrs hd], by simp [data_addrs hd], fun u hu => ?_⟩
-      simp [seenIn, data_views hd] at hu; subst hu; exact hs'
-    | true =>
-      refine ⟨.lend (isCaptured := true), by simp [V.addrs, data_addrs hd], by simp [V.addrs, data_addrs hd], fun u hu => ?_⟩
-      simp [seenIn, V.views, data_views hd] at hu; subst hu
-      exact hs'.imp (fun h => h) fun ⟨w, h₁, h₂⟩ => ⟨w, h₁.all (by simp [V.addrs, data_addrs hd]), h₂⟩
+  obtain ⟨_, _, _, _, hpath, _⟩ := read_ok hread
+  obtain ⟨ha, hd, hs⟩ := view_source (h.less h₀).toInv₀ hr (hu₀ x hr) ho hfit hh (hc.weaken h₀) (.inl (h₀.carries hcar)) (hpath.imp (fun h => h) And.right) hl
+  exact view_gift (hu₀ x hr) ha hd hs
 
 theorem mut_gift (h : Inv c extra m s) (h₀ : Less c s s₀) {isCaptured : Bool} {place : Place} {k : LoanKind} (hk : k ≠ .like) {ty : Nat} (hw : Mir.write c s place = .ok ty)
-    (hu₀ : ∀ x, place.root = some x → Usable s₀ x) (hc : Clear s place .write) (hcar : s.carries place = false) (hl : ⟨k, place⟩ ∈ ls) :
+    (hu₀ : ∀ x, place.root = some x → Usable s₀ x) (hc : Clear s place .write) (hcar : s.carries place = false) (hreads : place.root.any c.onlyReads = false) (hl : ⟨k, place⟩ ∈ ls) :
     (∀ e, m.address c place = .error e → e ≠ .memory) ∧ ∀ v, m.address c place = .ok v → Gift c m s₀ ls isCaptured true place (.mut place) v := by
   obtain ⟨x, b, hr, hu, hs, hbr, _, hlerr, hlok⟩ := write_sound h.toInv₀ hw
   constructor
@@ -115,7 +129,7 @@ theorem mut_gift (h : Inv c extra m s) (h₀ : Less c s s₀) {isCaptured : Bool
     subst hv
     obtain ⟨_, _, p, hfit, hf⟩ := hlok loc hloc
     have hI₀ := h.less h₀
-    have hspots : Spots c m s₀ place x b p := ⟨⟨hr, hs, hfit⟩, hu₀ x hr, fun hpx v hv => hI₀.toInv₀.is_data hr (h₀.carries hcar) (hu₀ x hr) hpx hv⟩
+    have hspots : Spots c m s₀ place x b p := ⟨⟨hr, hs, hfit⟩, hu₀ x hr, fun hpx v hv => hI₀.toInv₀.is_data hr (h₀.carries hcar) (by simp [hr, Context.onlyReads] at hreads; simp [Context.isLent, hr, hreads.2]) (hu₀ x hr) hpx hv⟩
     refine ⟨.addr, by simp [V.addrs], fun a ha => ?_, fun u hu => by cases hu⟩
     simp only [V.addrs, List.mem_singleton] at ha; subst ha
     exact ⟨_, hspots.open hI₀.toInv₀ (hc.weaken h₀) hf hat (noTag_iff.mp (by simpa using need_ok ht)) hl hk, free_core (hspots.free hI₀.toInv₀ (hc.weaken h₀)), rfl,
@@ -129,19 +143,12 @@ theorem lend_gift (h : Inv c extra m s) (h₀ : Less c s s₀) {isCaptured : Boo
   obtain ⟨⟨p, hfit, hh⟩, _⟩ := hok v hv
   have hI₀ := h.less h₀
   have hc₀ := hc.weaken h₀
-  -- With data, nobody can change anything.
+  obtain ⟨_, _, _, _, hwhole, _⟩ := read_ok hread
+  -- Without addresses, nobody can change anything.
   have data_ : s₀.carries place = false ∨ c.isPointer x = true → Gift c m s₀ ls isCaptured true place (.lend place) (if isCaptured then .view v else v) := by
     intro hcar
-    obtain ⟨hd, hs⟩ := view_source hI₀.toInv₀ hr (hu₀ x hr) ho hfit hh hc₀ hcar hl
-    have hs' : v.refs = [] ∨ ∃ w, NewSource c m s₀ ls v v w ∧ ∃ x, Usable s₀ x ∧ Sight c m s₀ place x w := hs.imp (fun h => h) fun ⟨w, h₁, h₂⟩ => ⟨w, h₁, x, hu₀ x hr, h₂⟩
-    cases isCaptured with
-    | false =>
-      refine ⟨.lend (isCaptured := false), by simp [data_addrs hd], by simp [data_addrs hd], fun u hu => ?_⟩
-      simp [seenIn, data_views hd] at hu; subst hu; exact hs'
-    | true =>
-      refine ⟨.lend (isCaptured := true), by simp [V.addrs, data_addrs hd], by simp [V.addrs, data_addrs hd], fun u hu => ?_⟩
-      simp [seenIn, V.views, data_views hd] at hu; subst hu
-      exact hs'.imp (fun h => h) fun ⟨w, h₁, h₂⟩ => ⟨w, h₁.all (by simp [V.addrs, data_addrs hd]), h₂⟩
+    obtain ⟨ha, hd, hs⟩ := view_source hI₀.toInv₀ hr (hu₀ x hr) ho hfit hh hc₀ hcar (hwhole.imp (fun h => h) And.right) hl
+    exact (view_gift (hu₀ x hr) ha hd hs).2
   cases hcar : s₀.carries place with
   | false => exact data_ (.inl hcar)
   | true =>
@@ -150,7 +157,7 @@ theorem lend_gift (h : Inv c extra m s) (h₀ : Less c s s₀) {isCaptured : Boo
     | false =>
       obtain ⟨_, _, hr', _, hpath, _⟩ := read_ok hread
       rw [hr] at hr'; cases hr'
-      have hpath : place.path = [] := hpath.resolve_right (fun h => by rw [h₀.carries h] at hcar; cases hcar)
+      have hpath : place.path = [] := hpath.resolve_right (fun h => by rw [h₀.carries h.1] at hcar; cases hcar)
       have hplace : place = ⟨some x, []⟩ := by cases place; simp_all
       subst hplace
       cases hfit
@@ -158,13 +165,7 @@ theorem lend_gift (h : Inv c extra m s) (h₀ : Less c s s₀) {isCaptured : Boo
       subst this
       have hv₀ := holds_start.mp hh
       have hux := hu₀ x rfl
-      have halone : ∀ q ∈ s₀.alone, q.root ≠ some x := by
-        intro q hq hqr
-        have := (hc₀.alone q hq).1
-        obtain ⟨r, path⟩ := q
-        dsimp only at hqr; subst hqr
-        simp [Place.contains, bare, relation] at this
-      have hsrc := function_sources hI₀.toInv₀ hux hpx hc₀.loans halone hv₀ hl
+      have hsrc := function_sources hI₀.toInv₀ hux hpx hc₀.loans hc₀.alone_root hv₀ hl
       have hopens : ∀ a ∈ v.addrs, ∃ w, NewOpen c m s₀ ls a w ∧ (c.core m s₀).Free w ∧ true = true ∧ ∃ x', Usable s₀ x' ∧ Grab c m ⟨some x, []⟩ x' w := by
         intro a ha
         obtain ⟨w, h₁, h₂⟩ := Open.again hI₀.toInv₀ hux hpx hc₀.loans hv₀ ha hl (by nofun)
@@ -179,7 +180,7 @@ theorem lend_gift (h : Inv c extra m s) (h₀ : Less c s s₀) {isCaptured : Boo
 
 /-- All values that somebody gets. -/
 structure Gifts (c : Ctx) (m : Mem) (s : State) (ls : List Loan) (isCaptured : Bool) (ch rd : List Place) (args : List Arg) (vs : List V) : Prop where
-  shapes : args.length = vs.length ∧ ∀ (i : Nat) (arg : Arg) (v : V), args[i]? = some arg → vs[i]? = some v → Shape' isCaptured arg v
+  shapes : args.length = vs.length ∧ ∀ (i : Nat) (arg : Arg) (v : V), args[i]? = some arg → vs[i]? = some v → Shape' c isCaptured arg v
   self : (vs.flatMap (·.addrs)).Pairwise fun a a' => ∀ w w', Points c m w a → Points c m w' a' → Sep w w'
   opens : ∀ a ∈ vs.flatMap (·.addrs), ∃ w, NewOpen c m s ls a w ∧ (c.core m s).Free w ∧ ∃ place ∈ ch, ∃ x, Usable s x ∧ Grab c m place x w
   sources : ∀ u ∈ allSeen isCaptured args vs, u.refs = [] ∨ ∃ w, NewSource c m s ls (ofList vs) u w ∧ ∃ place ∈ ch ++ rd, ∃ x, Usable s x ∧ Sight c m s place x w
@@ -239,7 +240,7 @@ theorem Gifts.cons (h : Inv₀ c extra m s) {isCaptured isChange : Bool} {ch rd 
       · exact hs.self a (by rw [addrs_ofList]; exact ha) b hb
 
 theorem Gifts.data {isCaptured : Bool} {ch rd : List Place} {arg : Arg} {args : List Arg} {v : V} {vs : List V}
-    (hd : v.isData = true) (hshape : Shape' isCaptured arg v) (hseen : ∀ u ∈ seenIn isCaptured arg v, u.refs = []) (hgs : Gifts c m s ls isCaptured ch rd args vs) :
+    (hd : v.isData = true) (hshape : Shape' c isCaptured arg v) (hseen : ∀ u ∈ seenIn isCaptured arg v, u.refs = []) (hgs : Gifts c m s ls isCaptured ch rd args vs) :
     Gifts c m s ls isCaptured ch rd (arg :: args) (v :: vs) := by
   refine ⟨⟨by simp [hgs.shapes.1], fun i arg' v' h₁ h₂ => ?_⟩, by simpa [data_addrs hd] using hgs.self, by simpa [data_addrs hd] using hgs.opens, ?_⟩
   · cases i with
@@ -265,7 +266,7 @@ theorem apart_ok {ch rd : List Place} (h : apart c s ch rd = .ok ()) : pairs ch 
 
 theorem looks_sound (h : Inv c extra m s) (h₀ : Less c s s₀) {isCaptured : Bool} {args : List Arg} {params : List Param} {ch rd : List Place}
     (hp : Passed c isCaptured s args params ch rd) (hpairs : pairs ch rd = true) (hread : ∀ p ∈ ch ++ rd, ∃ ty, Mir.read c s p = .ok ty)
-    (hwrite : ∀ p ∈ ch, (∃ ty, Mir.write c s p = .ok ty) ∨ p.root.any c.onlyReads = true) (hls : ∀ p ∈ ch ++ rd, (⟨.changes, p⟩ : Loan) ∈ ls)
+    (hwrite : ∀ p ∈ ch, (∃ ty, Mir.write c s p = .ok ty) ∨ p.root.any c.onlyReads = true) (hls : (∀ p ∈ ch, (⟨.changes, p⟩ : Loan) ∈ ls) ∧ ∀ p ∈ rd, ∃ k, (⟨k, p⟩ : Loan) ∈ ls)
     (hroots : ∀ p ∈ ch ++ rd, ∀ x, p.root = some x → Usable s₀ x) {vs₀ : List V} (hg : Given args vs₀) :
     (∀ e, m.looks c isCaptured args vs₀ = .error e → e ≠ .memory) ∧ ∀ vs, m.looks c isCaptured args vs₀ = .ok vs → Gifts c m s₀ ls isCaptured ch rd args vs ∧
       (∀ a, occ a (ofList vs₀) = occ a (ofList (List.zipWith (fun arg v => if arg.isOwn then v else .nil) args vs))) := by
@@ -276,7 +277,7 @@ theorem looks_sound (h : Inv c extra m s) (h₀ : Less c s s₀) {isCaptured : B
     induction hp with
     | nil => simp
     | own _ _ ih | const _ _ _ ih => exact ih
-    | read _ _ hc _ _ ih | view _ _ hc _ _ ih => exact ⟨ih.1, by simpa using ⟨hc.weaken h₀, ih.2⟩⟩
+    | read _ hc _ _ ih | view _ _ hc _ _ ih => exact ⟨ih.1, by simpa using ⟨hc.weaken h₀, ih.2⟩⟩
     | «mut» _ _ hc _ _ _ ih | lend _ _ hc _ ih => exact ⟨by simpa using ⟨hc.weaken h₀, ih.1⟩, ih.2⟩
   have pairs_read : ∀ {ch : List Place} {rd : List Place} {p}, pairs ch (p :: rd) = true → pairs ch rd = true ∧ ∀ q ∈ ch, p.overlaps q = false := by
     intro ch
@@ -358,17 +359,23 @@ theorem looks_sound (h : Inv c extra m s) (h₀ : Less c s s₀) {isCaptured : B
         obtain ⟨vs', hvs, h'⟩ := run_ok h'
         cases run_pure h'
         obtain ⟨g₁, g₂⟩ := o₂ vs' hvs
-        exact ⟨g₁.data rfl .const (by simp [seenIn, V.refs]), fun a => by simp [ofList, occ, Arg.isOwn, g₂ a]⟩
-  | @read place param args params ch rd _ hcap hc hcar hp ih =>
+        exact ⟨g₁.data rfl .const (by intro u hu; cases isCaptured <;> simp [seenIn, V.views] at hu; subst hu; rfl), fun a => by simp [ofList, occ, Arg.isOwn, g₂ a]⟩
+  | @read place param args params ch rd _ hc hcar hp ih =>
     cases hg with
     | @other _ n₀ _ vs₀ _ hg =>
       obtain ⟨hp₁, hp₂⟩ := pairs_read hpairs
       have hin : place ∈ ch ++ place :: rd := by simp
       have sub : ∀ p ∈ ch ++ rd, p ∈ ch ++ place :: rd := by intro p hp; simp at hp ⊢; rcases hp with h | h <;> simp [h]
       obtain ⟨ty, hr⟩ := hread place hin
-      have := read_gift (isCaptured := isCaptured) h h₀ hr (hroots place hin) hc hcar (hls place hin)
-      exact step (isChange := false) rfl (fun _ => rfl) hp (hc.weaken h₀) hp₂ (by nofun) ⟨this.1, fun v hv => (this.2 v hv).1 hcap⟩
-        (ih hp₁ (fun p hp => hread p (sub p hp)) hwrite (fun p hp => hls p (sub p hp)) (fun p hp => hroots p (sub p hp)) hg)
+      obtain ⟨_, hk⟩ := hls.2 place (by simp)
+      have := read_gift (isCaptured := isCaptured) h h₀ hr (hroots place hin) hc hcar hk
+      refine step (isChange := false) rfl (fun _ => rfl) hp (hc.weaken h₀) hp₂ (by nofun) ⟨fun e he => ?_, fun v hv => ?_⟩
+        (ih hp₁ (fun p hp => hread p (sub p hp)) hwrite ⟨hls.1, fun p hp => hls.2 p (by simp [hp])⟩ (fun p hp => hroots p (sub p hp)) hg)
+      · rcases run_error he with he | ⟨_, _, he⟩
+        · exact this.1 e he
+        · exact (run_no_error he).elim
+      · obtain ⟨v', hv', he⟩ := run_ok hv
+        cases run_pure he; exact (this.2 v' hv').1
   | @view place param args params ch rd _ _ hc hcar hp ih =>
     cases hg with
     | @other _ n₀ _ vs₀ _ hg =>
@@ -376,9 +383,10 @@ theorem looks_sound (h : Inv c extra m s) (h₀ : Less c s s₀) {isCaptured : B
       have hin : place ∈ ch ++ place :: rd := by simp
       have sub : ∀ p ∈ ch ++ rd, p ∈ ch ++ place :: rd := by intro p hp; simp at hp ⊢; rcases hp with h | h <;> simp [h]
       obtain ⟨ty, hr⟩ := hread place hin
-      have := read_gift (isCaptured := isCaptured) h h₀ hr (hroots place hin) hc hcar (hls place hin)
+      obtain ⟨_, hk⟩ := hls.2 place (by simp)
+      have := read_gift (isCaptured := isCaptured) h h₀ hr (hroots place hin) hc hcar hk
       refine step (isChange := false) rfl (fun _ => rfl) hp (hc.weaken h₀) hp₂ (by nofun) ⟨fun e he => ?_, fun v hv => ?_⟩
-        (ih hp₁ (fun p hp => hread p (sub p hp)) hwrite (fun p hp => hls p (sub p hp)) (fun p hp => hroots p (sub p hp)) hg)
+        (ih hp₁ (fun p hp => hread p (sub p hp)) hwrite ⟨hls.1, fun p hp => hls.2 p (by simp [hp])⟩ (fun p hp => hroots p (sub p hp)) hg)
       · rcases run_error he with he | ⟨_, _, he⟩
         · exact this.1 e he
         · exact (run_no_error he).elim
@@ -393,9 +401,9 @@ theorem looks_sound (h : Inv c extra m s) (h₀ : Less c s s₀) {isCaptured : B
       have hw : ∃ ty, Mir.write c s place = .ok ty := by
         exact (hwrite place (by simp)).resolve_right (by simp [hreads])
       obtain ⟨ty, hw⟩ := hw
-      have := mut_gift (isCaptured := isCaptured) h h₀ (k := .changes) (by nofun) hw (hroots place hin) hc hcar (hls place hin)
+      have := mut_gift (isCaptured := isCaptured) h h₀ (k := .changes) (by nofun) hw (hroots place hin) hc hcar hreads (hls.1 place (by simp))
       exact step (isChange := true) rfl (fun _ => rfl) hp (hc.weaken h₀) (fun p hp => hpairs.1 p (by simp [hp])) (fun p hp _ => hpairs.1 p (by simp [hp])) this
-        (ih hpairs.2 (fun p hp => hread p (sub p hp)) (fun p hp => hwrite p (by simp [hp])) (fun p hp => hls p (sub p hp)) (fun p hp => hroots p (sub p hp)) hg)
+        (ih hpairs.2 (fun p hp => hread p (sub p hp)) (fun p hp => hwrite p (by simp [hp])) ⟨fun p hp => hls.1 p (by simp [hp]), hls.2⟩ (fun p hp => hroots p (sub p hp)) hg)
   | @lend place param args params ch rd _ _ hc hp ih =>
     cases hg with
     | @other _ n₀ _ vs₀ _ hg =>
@@ -403,9 +411,9 @@ theorem looks_sound (h : Inv c extra m s) (h₀ : Less c s s₀) {isCaptured : B
       have hin : place ∈ place :: ch ++ rd := by simp
       have sub : ∀ p ∈ ch ++ rd, p ∈ place :: ch ++ rd := by intro p hp; simp at hp ⊢; exact .inr hp
       obtain ⟨ty, hr⟩ := hread place hin
-      have := lend_gift (isCaptured := isCaptured) h h₀ hr (hroots place hin) hc (hls place hin)
+      have := lend_gift (isCaptured := isCaptured) h h₀ hr (hroots place hin) hc (hls.1 place (by simp))
       refine step (isChange := true) rfl (fun _ => rfl) hp (hc.weaken h₀) (fun p hp => hpairs.1 p (by simp [hp])) (fun p hp _ => hpairs.1 p (by simp [hp])) ⟨fun e he => ?_, fun v hv => ?_⟩
-        (ih hpairs.2 (fun p hp => hread p (sub p hp)) (fun p hp => hwrite p (by simp [hp])) (fun p hp => hls p (sub p hp)) (fun p hp => hroots p (sub p hp)) hg)
+        (ih hpairs.2 (fun p hp => hread p (sub p hp)) (fun p hp => hwrite p (by simp [hp])) ⟨fun p hp => hls.1 p (by simp [hp]), hls.2⟩ (fun p hp => hroots p (sub p hp)) hg)
       · rcases run_error he with he | ⟨_, _, he⟩
         · exact this.1 e he
         · exact (run_no_error he).elim

@@ -47,6 +47,8 @@ structure Arrives (c : Ctx) (extra : Nat → Nat) (m m' : Mem) (s : State) (site
     m'.loc (site.slot id) = if (site.type (site.var id).ty).size = 0 ∧ (site.var id).kind = .owned then some .nil else none
   pointer : ∀ id v, (id, v) ∈ got → site.isPointer id = true → ∃ b k f, v = .addr b k f
   data : ∀ id v, (id, v) ∈ got → site.isPointer id = false → (site.var id).isLent = false → v.isData = true
+  /-- Only pointers have addresses, and functions that change something. -/
+  still : ∀ id v, (id, v) ∈ got → (site.var id).kind ≠ .pointer → v.addrs = []
   owned : ∀ id v, (id, v) ∈ got → (site.var id).kind = .owned → v.isData = true
   flat : (got.flatMap (·.2.addrs)).Pairwise fun a a' => ∀ w w', Points c m w a → Points c m w' a' → Sep w w'
   opens : ∀ a ∈ got.flatMap (·.2.addrs), ∃ ls w, NewOpen c m s ls a w ∧ (c.core m s).Free w
@@ -227,11 +229,13 @@ theorem enter_sound {given : Nat → Nat} (h : Inv c given m s) {site : Site} {g
   · intro id v hu hp hv
     rcases mine hu.1 hv with hg | rfl
     · cases hlent : (d.var id).isLent with
-      | false => exact .inl (ha.data id v hg hp hlent)
+      | false => exact .inl (.inl (ha.data id v hg hp hlent))
       | true =>
         have hgiven := (ha.given id).mpr ⟨v, hg⟩
-        exact .inr ⟨⟨none, []⟩, by simp [start, hgiven, hlent, (start_live.mp hu.1).1]⟩
-    · exact .inl rfl
+        by_cases hk : (d.var id).kind = .pointer
+        · exact .inr ⟨⟨none, []⟩, by simp [start, hgiven, hlent, hk, (start_live.mp hu.1).1]⟩
+        · exact .inl (.inr ⟨rfl, ha.still id v hg hk⟩)
+    · exact .inl (.inl rfl)
   · -- Nothing has changed for the callers.
     rw [houter, hmem]
     exact respects_enter h.toInv₀.on ha.loc there follow hcount hrooted

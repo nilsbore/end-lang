@@ -159,7 +159,7 @@ theorem Program.Accepted.start (hp : p.Accepted) {symbol : String} {f : Function
     intro i arg h
     rw [List.getElem?_map] at h
     obtain ⟨_, _, e⟩ := Option.map_eq_some_iff.mp h; exact e.symm
-  have htakes : (vs.map fun _ => gift).length = f.signature.params.length ∧ ∀ (i : Nat) (arg : Arg) (param : Param), (vs.map fun _ => gift)[i]? = some arg → f.signature.params[i]? = some param → Takes param arg :=
+  have htakes : (vs.map fun _ => gift).length = f.signature.params.length ∧ ∀ (i : Nat) (arg : Arg) (param : Param), (vs.map fun _ => gift)[i]? = some arg → f.signature.params[i]? = some param → Takes nobody.toContext param arg :=
     ⟨by simpa using hlen, fun i arg param h₁ h₂ => by rw [hown h₁]; exact hparams param (List.mem_iff_getElem?.mpr ⟨i, h₂⟩)⟩
   have hzip : List.zipWith (fun arg v => if arg.isOwn then v else V.nil) (vs.map fun _ => gift) vs = vs := by
     exact zip_own vs

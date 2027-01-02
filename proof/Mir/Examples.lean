@@ -257,6 +257,42 @@ example : isMade true moved = false ∧ isMade false moved = true := by native_d
 example : isMade false [.assign 6 (.use (.move 2)), .release 6] = false := by native_decide
 example : isMade true [] = false := by native_decide
 
+/-- A function that is only borrowed, and changes nothing. It can be in a variable of somebody else. -/
+def borrowedLent : Param := ⟨2, .borrowed, true⟩
+
+/-- `def both(f: () -> i32, g: () -> i32) -> i32`, which calls them in turns. -/
+def both : Function := ⟨"both", ⟨[borrowedLent, borrowedLent], 0, false⟩, [], [borrowedLent, borrowedLent, number, number, number], 4,
+  [⟨{ live := [0, 1] }, [.assign 2 (.call .value [.lend ⟨some 0, []⟩]), .assign 3 (.call .value [.lend ⟨some 1, []⟩]), .assign 4 (.call .value [.lend ⟨some 0, []⟩])], .return⟩]⟩
+
+/-- `fn() => f()` for such a function. -/
+def again : Function := ⟨"again", ⟨[], 0, false⟩, [0], [borrowedLent, number], 1, [⟨{ live := [0] }, [.assign 1 (.call .value [.lend ⟨some 0, []⟩])], .return⟩]⟩
+
+/-- `def user(f: () -> i32) -> i32`. -/
+def user (ops : List Op) : Function := ⟨"user", ⟨[borrowedLent], 0, false⟩, [], [borrowedLent, number, ⟨2, .owned, true⟩, ⟨2, .owned, true⟩, ⟨2, .owned, false⟩, borrowedLent], 1,
+  [⟨{ live := [0] }, ops, .return⟩]⟩
+
+def uses (ops : List Op) : Module :=
+  { types, functions := [user ops, both, again], signatures := [user ops, both, again].map fun f => (f.symbol, f.signature) }
+
+def isUsed (ops : List Op) : Bool := (uses ops).check.isEmpty
+def callBoth (f g : Nat) : Op := .assign 1 (.call (.func "both") [.borrow (.read ⟨some f, []⟩), .borrow (.read ⟨some g, []⟩)])
+def wrap (id : Nat) : Op := .assign id (.closure "again" [.borrow (.read ⟨some 0, []⟩)])
+
+-- As it changes nothing, somebody can get it twice, and several others can use it.
+example : isUsed [callBoth 0 0] = true := by native_decide
+example : isUsed [wrap 2, wrap 3, callBoth 2 3, callBoth 2 0, .release 2, .release 3] = true := by native_decide
+example : isUsed [.assign 5 (.borrow ⟨some 0, []⟩), callBoth 5 0] = true := by native_decide
+-- Nobody can keep it, and neither can a function on the heap.
+example : isUsed [.assign 4 (.use (.copy ⟨some 0, []⟩)), callBoth 4 4, .release 4] = false := by native_decide
+example : isUsed [wrap 4, callBoth 4 4, .release 4] = false := by native_decide
+-- What a function uses has to stay as long as that.
+def whole (ops : List Op) : Module :=
+  let f := maker true ([.assign 6 (.closure "again" [.borrow (.read ⟨some 2, []⟩)])] ++ ops)
+  { types, functions := [f, both, again, look, once], signatures := [f, both, again, look, once].map fun f => (f.symbol, f.signature) }
+def callOnce (id : Nat) : Op := .assign 3 (.call (.func "once") [.lend ⟨some id, []⟩])
+example : (whole [callOnce 6, callOnce 2, callOnce 6, .release 6, .release 2]).check.isEmpty = true := by native_decide
+example : (whole [.release 2, callOnce 6, .release 6]).check.isEmpty = false := by native_decide
+
 /-- What is on the heap at the end, with the owners. -/
 def left (isLent : Bool) (ops : List Op) : Run (List (Option Nat)) := do
   let m := makes isLent ops

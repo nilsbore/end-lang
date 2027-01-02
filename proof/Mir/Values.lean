@@ -50,7 +50,7 @@ theorem New.mono {t : Nat} {v : V} (h : New c m s t v loans) {loans' : List Loan
     fun u hu => (h.sources u hu).imp (fun h => h) fun ⟨w, h⟩ => ⟨w, h.mono fun l h => (hl l).mp h⟩, h.seen, h.given⟩
 
 /-- A function that somebody has, for whoever gets it as well. -/
-theorem function_sources (h : Inv₀ c extra m s) {x : Nat} (hx : Usable s x) (hpx : c.isPointer x = false) (hq : Quiet s ⟨some x, []⟩ .write)
+theorem function_sources (h : Inv₀ c extra m s) {x : Nat} (hx : Usable s x) (hpx : c.isPointer x = false) {use : Use} (hq : Quiet s ⟨some x, []⟩ use)
     (halone : ∀ q ∈ s.alone, q.root ≠ some x) {v : V} (hv : m.loc (c.slot x) = some v) {k : LoanKind} (hl : ⟨k, ⟨some x, []⟩⟩ ∈ loans) :
     ∀ u ∈ v :: v.views, u.refs = [] ∨ ∃ w, NewSource c m s loans v u w ∧ Sight c m s ⟨some x, []⟩ x w := by
   have has : ∀ a ∈ v.addrs, ∀ b, Points c m b a → Has c m x b := fun a ha b hb => ⟨v, a, hv, ha, hb⟩
@@ -58,7 +58,7 @@ theorem function_sources (h : Inv₀ c extra m s) {x : Nat} (hx : Usable s x) (h
   rcases List.mem_cons.mp hu with rfl | hu
   · by_cases hk : (c.var x).kind = .owned
     · right
-      have ended : ∀ {y f g b b'}, Usable s y → From s f y b' x g b → Sep b' b := fun hy hf => hf.whole h.tidy.linked hy hq (.inl rfl) rfl rfl
+      have ended : ∀ {y g b b'}, Usable s y → From s true y b' x g b → Sep b' b := fun hy hf => hf.whole h.tidy.linked hy hq (.inr rfl) rfl rfl
       have mine : ∀ b, Has c m x b → Sep ⟨c.slot x, []⟩ b := by
         rintro b ⟨v', a, hv', ha, hp⟩
         refine sep_roots fun e => ?_
@@ -90,6 +90,34 @@ theorem function_sources (h : Inv₀ c extra m s) {x : Nat} (hx : Usable s x) (h
   · have hs' : u ∈ sourcesOf c x v := by simp [sourcesOf, hu]
     exact (h.sources x v u hx hv hs').imp (fun h => h) fun ⟨w, hs⟩ => ⟨w, hs.again has hl rfl, .inr ⟨v, u, w, [], hv, hs', hs, by simp⟩⟩
 
+/-- Nobody else has a fact about a variable that is looked at. -/
+theorem Clear.alone_root {x : Nat} {u : Use} (hc : Clear s ⟨some x, []⟩ u) : ∀ q ∈ s.alone, q.root ≠ some x := by
+  intro q hq hqr
+  have := (hc.alone q hq).1
+  obtain ⟨r, path⟩ := q
+  dsimp only at hqr; subst hqr
+  simp [Place.contains, bare, relation] at this
+
+/-- What is in a place with a function that is lent. It can have functions of others in it, but no addresses. -/
+theorem lent_source (h : Inv₀ c extra m s) {place : Place} {x : Nat} (hr : place.root = some x) (hu : Usable s x) {o : Loc} (ho : m.start c x = .ok o) {p : List Step}
+    (hfit : Fits (c.now m) place.path p) {v : V} (hh : Holds m o p v) {u : Use} (hc : Clear s place u) (hcar : s.carries place = false ∨ c.isPointer x = true)
+    (hpath : place.path = [] ∨ c.isLent place = false) (hlent : c.isLent place = true) {k : LoanKind} (hl : ⟨k, place⟩ ∈ loans) :
+    v.addrs = [] ∧ ∀ u ∈ v :: v.views, u.refs = [] ∨ ∃ w, NewSource c m s loans v u w ∧ Sight c m s place x w := by
+  have hplace : place = ⟨some x, []⟩ := by cases place; simp_all
+  subst hplace
+  have hlx : (c.var x).isLent = true := by simpa [Context.isLent] using hlent
+  have hpx : c.isPointer x = false := by simp [Context.isPointer, hlx]
+  cases hfit
+  have : o = home (c.slot x) := by simpa [Mem.start, hpx, pure, Except.pure] using ho.symm
+  subst this
+  have hv := holds_start.mp hh
+  refine ⟨?_, function_sources h hu hpx hc.loans hc.alone_root hv hl⟩
+  rcases h.data x v hu hpx hv with (hd | ⟨_, ha⟩) | ⟨q, hq⟩
+  · exact data_addrs hd
+  · exact ha
+  · have := hcar.resolve_right (by simp [hpx])
+    rw [(carries_iff rfl).mpr ⟨q, hq⟩] at this; cases this
+
 /-- What is true about a value that was made for a variable. -/
 def ValueSound (c : Ctx) (extra : Nat → Nat) (m : Mem) (s' : State) (t : Nat) (loans : List Loan) (r : Run (Mem × V)) : Prop :=
   (∀ e, r = .error e → e ≠ .memory) ∧ ∀ m' v, r = .ok (m', v) → m'.pending = m.pending ∧
@@ -119,8 +147,8 @@ theorem ValueSound.bind {t : Nat} {α : Type} {x : Run α} {f : α → Run (Mem 
 
 /-- To borrow what is in a place. -/
 theorem borrow_sound (h : Inv c extra m s) {t : Nat} (hk : (c.var t).kind = .borrowed) {place : Place} {ty : Nat} (hread : Mir.read c s place = .ok ty)
-    (hl : look c s place = .ok s') {x : Nat} (hr : place.root = some x) :
-    ValueSound c extra m s' t (if s.carries place then [⟨.changes, place⟩] else if (c.var x).kind = .borrowed then (s.loans.filter (·.1 = x)).map fun (_, loan) =>
+    (hl : look c s place = .ok s') (hlt : (c.var t).isLent = true ∨ c.isLent place = false) {x : Nat} (hr : place.root = some x) :
+    ValueSound c extra m s' t (if s.carries place then [⟨.changes, place⟩] else if c.isLent place then [⟨.like, place⟩] else if (c.var x).kind = .borrowed then (s.loans.filter (·.1 = x)).map fun (_, loan) =>
       if loan.kind = .like then { loan with place := ⟨loan.place.root, loan.place.path ++ place.path⟩ } else loan else [⟨.like, place⟩]) (do pure (m, ← m.read c place)) := by
   obtain ⟨x', o, hr', hu, ho, _, he, hok⟩ := read_sound h.toInv₀ hread
   rw [hr] at hr'; cases hr'
@@ -139,21 +167,33 @@ theorem borrow_sound (h : Inv c extra m s) {t : Nat} (hk : (c.var t).kind = .bor
   have only : ∀ u ∈ sourcesOf c t v, u = v ∨ u ∈ v.views := by
     intro u hu; simpa [sourcesOf, hk, hnp] using hu
   -- Without a function, there is only one source.
-  have plain_ : v.isData = true → (v.refs = [] ∨ ∃ w, NewSource c m s₀ (if s.carries place then [⟨.changes, place⟩] else if (c.var x).kind = .borrowed then
+  have plain_ : v.isData = true → (v.refs = [] ∨ ∃ w, NewSource c m s₀ (if s.carries place then [⟨.changes, place⟩] else if c.isLent place then [⟨.like, place⟩] else if (c.var x).kind = .borrowed then
       (s.loans.filter (·.1 = x)).map fun (_, loan) => if loan.kind = .like then { loan with place := ⟨loan.place.root, loan.place.path ++ place.path⟩ } else loan
-      else [⟨.like, place⟩]) v v w) → New c m s₀ t v (if s.carries place then [⟨.changes, place⟩] else if (c.var x).kind = .borrowed then
+      else [⟨.like, place⟩]) v v w) → New c m s₀ t v (if s.carries place then [⟨.changes, place⟩] else if c.isLent place then [⟨.like, place⟩] else if (c.var x).kind = .borrowed then
       (s.loans.filter (·.1 = x)).map fun (_, loan) => if loan.kind = .like then { loan with place := ⟨loan.place.root, loan.place.path ++ place.path⟩ } else loan
       else [⟨.like, place⟩]) := by
     intro hd hs
-    refine ⟨fun h => (by rw [hnp] at h; cases h), fun _ => .inl hd, fun _ => hbits hnp, hroots, by simp [data_addrs hd], by simp [data_addrs hd], ?_, seen_data (hI.less h₀).toInv₀ hd, fun h => by rw [hnp] at h; cases h⟩
+    refine ⟨fun h => (by rw [hnp] at h; cases h), fun _ => .inl (.inl hd), fun _ => hbits hnp, hroots, by simp [data_addrs hd], by simp [data_addrs hd], ?_, seen_data (hI.less h₀).toInv₀ hd, fun h => by rw [hnp] at h; cases h⟩
     intro u hu
     rcases only u hu with rfl | hu
     · exact hs
     · simp [data_views hd] at hu
   cases hcar : s.carries place with
   | false =>
-    obtain ⟨hd, hs⟩ := read_source hI.toInv₀ hr hux ho hfit hh hclear (hless.carries hcar)
-    rw [hcar] at plain_ hroots
+    cases hlent : c.isLent place with
+    | true =>
+      rw [hcar, hlent] at hroots
+      simp only [Bool.false_eq_true, if_false, if_true] at hroots ⊢
+      have hI₀ := hI.less h₀
+      obtain ⟨_, _, _, _, hpath, _⟩ := read_ok hread
+      obtain ⟨ha, hs⟩ := lent_source hI₀.toInv₀ hr (hroots _ (List.mem_singleton.mpr rfl) x hr) ho hfit hh (hclear.weaken h₀) (.inl ((hless.trans h₀).carries hcar))
+        (hpath.imp (fun h => h) And.right) hlent (List.mem_singleton.mpr rfl)
+      refine ⟨fun h => (by rw [hnp] at h; cases h), fun _ => .inl (.inr ⟨hlt.resolve_right (by simp [hlent]), ha⟩), fun _ => hbits hnp, hroots, by simp [ha], by simp [ha],
+        fun u hu => ?_, seen_of hI₀.toInv₀ (by simp [ha]), fun h => by rw [hnp] at h; cases h⟩
+      exact (hs u ((only u hu).elim (fun h => by simp [h]) fun h => List.mem_cons_of_mem _ h)).imp (fun h => h) fun ⟨w, h, _⟩ => ⟨w, h⟩
+    | false =>
+    obtain ⟨hd, hs⟩ := read_source hI.toInv₀ hr hux ho hfit hh hclear (hless.carries hcar) hlent
+    rw [hcar, hlent] at plain_ hroots
     simp only [Bool.false_eq_true, if_false] at plain_ hroots ⊢
     refine plain_ hd (hs.imp (fun h => h) fun ⟨w, hs, _⟩ => ⟨w, (hs.mono ?_).weaken h₀ hI.tidy hroots⟩)
     intro l hl'
@@ -196,13 +236,8 @@ theorem borrow_sound (h : Inv c extra m s) {t : Nat} (hk : (c.var t).kind = .bor
       refine ⟨fun h => (by rw [hnp] at h; cases h), fun _ => .inr ⟨_, hmem⟩, fun _ => hbits hnp, hroots,
         fun a ha => (again a ha).imp fun _ h => h.1, hI₀.self x v hu₀ hv₀, fun u hu => ?_, seen_of hI₀.toInv₀ (fun a ha b hb => by
           obtain ⟨w, h₁, h₂⟩ := again a ha; cases h₁.points.unique hI₀.counts hb; exact h₂), fun h => by rw [hnp] at h; cases h⟩
-      refine (function_sources hI₀.toInv₀ hu₀ hpx hq (fun q hq hqr => ?_) hv₀ hmem u ((only u hu).elim (fun h => by simp [h]) fun h => List.mem_cons_of_mem _ h)).imp
+      refine (function_sources hI₀.toInv₀ hu₀ hpx hq (hclear.weaken h₀).alone_root hv₀ hmem u ((only u hu).elim (fun h => by simp [h]) fun h => List.mem_cons_of_mem _ h)).imp
         (fun h => h) fun ⟨w, h, _⟩ => ⟨w, h⟩
-      have := (hclear.weaken h₀).alone q hq
-      obtain ⟨r, path⟩ := q
-      dsimp only at hqr; subst hqr
-      simp [Place.contains, bare, relation] at this
-
 /-- To take the address of a place. -/
 theorem address_sound (h : Inv c extra m s) {t : Nat} (hp : c.isPointer t = true) {place : Place} {ty : Nat} (hw : Mir.write c s place = .ok ty)
     (hcar : s.carries place = false) (hc : change c s place = .ok s') : ValueSound c extra m s' t [⟨.at, place⟩] (do pure (m, ← m.address c place)) := by
@@ -231,7 +266,7 @@ theorem address_sound (h : Inv c extra m s) {t : Nat} (hp : c.isPointer t = true
     have hI₀ := h.less (hless.trans h₀)
     have hu₀ : Usable s₀ x := hroots _ (List.mem_singleton.mpr rfl) x hr
     have hspots : Spots c m s₀ place x b p :=
-      ⟨⟨hr, hs, hfit⟩, hu₀, fun hpx v hv => hI₀.toInv₀.is_data hr ((hless.trans h₀).carries hcar) hu₀ hpx hv⟩
+      ⟨⟨hr, hs, hfit⟩, hu₀, fun hpx v hv => hI₀.toInv₀.is_data hr ((hless.trans h₀).carries hcar) (write_lent hw) hu₀ hpx hv⟩
     have hopen := hspots.open hI₀.toInv₀ (hclear.weaken h₀) hf hat (noTag_iff.mp (by simpa using need_ok ht)) (loans := [⟨.at, place⟩]) (List.mem_singleton.mpr rfl) (by nofun)
     refine ⟨fun _ => ⟨_, _, _, rfl⟩, fun h => (by rw [hp] at h; cases h), fun h => (by rw [hp] at h; cases h), hroots, ?_, by simp [V.addrs], ?_, seen_of hI₀.toInv₀ (fun a ha b' hb => ?_), ?_⟩
     rotate_left 2

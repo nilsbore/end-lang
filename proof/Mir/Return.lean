@@ -72,12 +72,12 @@ theorem comes_below (h : Inv₀ d extra m s) {fuel x : Nat} (hx : Usable s x) (h
 structure AtEnd (d : Ctx) (s : State) (fuel : Nat) : Prop where
   usable : Usable s d.function.result
   only : ∀ id ∈ s.live, id = d.function.result ∨ d.isOwner id = false
-  data : d.function.signature.givesMut = false → s.carries ⟨some d.function.result, []⟩ = false
+  data : d.function.signature.givesMut = false → s.carries ⟨some d.function.result, []⟩ = false ∧ (d.var d.function.result).isLent = false
   caller : d.function.signature.givesMut = true → comesFromCaller d s fuel d.function.result = true
 
 theorem return_ok {f : Context} {last : Option Op} {next : List (Nat × State)} (h : ending f s last .return = .ok next) :
     Usable s f.function.result ∧ (∀ id ∈ s.live, id = f.function.result ∨ f.isOwner id = false) ∧
-      (f.function.signature.givesMut = false → s.carries ⟨some f.function.result, []⟩ = false) ∧
+      (f.function.signature.givesMut = false → s.carries ⟨some f.function.result, []⟩ = false ∧ (f.var f.function.result).isLent = false) ∧
       (f.function.signature.givesMut = true → comesFromCaller f s (s.live.length + 2) f.function.result = true) := by
   simp only [ending] at h
   obtain ⟨_, h₁, h⟩ := ok_bind h
@@ -191,7 +191,7 @@ theorem return_sound (h : Inv c given m s) (hd : Inv d extra m' s') (houter : d.
     cases hg : isMut with
     | false =>
       simp only [Bool.false_eq_true, if_false]
-      exact hd.toInv₀.is_data (place := ⟨some d.function.result, []⟩) rfl (he.data hg) he.usable (not_pointer (hkind hg)) hv
+      exact hd.toInv₀.is_data (place := ⟨some d.function.result, []⟩) rfl (he.data hg).1 (by simp [Context.isLent, (he.data hg).2]) he.usable (not_pointer (hkind hg)) hv
     | true =>
       simp only [if_true]
       have hp := (comes_ok (he.caller hg) .refl).1

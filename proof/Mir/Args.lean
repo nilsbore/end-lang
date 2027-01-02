@@ -58,7 +58,7 @@ inductive Passed (c : Context) (isCaptured : Bool) (s : State) : List Arg → Li
       Passed c isCaptured s (.own v :: args) (param :: params) ch rd
   | const {k ty param args params ch rd} : param.kind = .borrowed → isCaptured = false → Passed c isCaptured s args params ch rd →
       Passed c isCaptured s (.borrow (.const k ty) :: args) (param :: params) ch rd
-  | read {place param args params ch rd} : param.kind = .borrowed → isCaptured = false → Clear s place .read → s.carries place = false → Passed c isCaptured s args params ch rd →
+  | read {place param args params ch rd} : param.kind = .borrowed ∧ (isCaptured = true → param.isLent = true) ∧ (param.isLent = true ∨ c.isLent place = false) → Clear s place .read → s.carries place = false → Passed c isCaptured s args params ch rd →
       Passed c isCaptured s (.borrow (.read place) :: args) (param :: params) ch (place :: rd)
   | «mut» {place param args params ch rd} : param.kind = .pointer → param.isLent = false → Clear s place .write → s.carries place = false → place.root.any c.onlyReads = false → Passed c isCaptured s args params ch rd →
       Passed c isCaptured s (.mut place :: args) (param :: params) (place :: ch) rd
@@ -96,9 +96,10 @@ theorem pass_next {isCaptured : Bool} {arg : Arg} {args : List Arg} {param : Par
       obtain ⟨⟨_, _, _⟩, h₂, h₁⟩ := ok_bind h₁
       cases ok_pure h₁
       have hk := ok_unless hk
-      simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hk
+      have hcar := ok_unless hcar
+      simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hk hcar
       obtain ⟨hless, hclear, _⟩ := look_ok hl
-      exact .inr ⟨by nofun, s₁, _, _, hless, h₂, fun hs h => .read hk.1 hk.2 (hclear.small hs) ((hless.small.trans hs).carries (by simpa using ok_unless hcar)) h⟩
+      exact .inr ⟨by nofun, s₁, _, _, hless, h₂, fun hs h => .read ⟨hk.1, fun hcap => hk.2.resolve_left (by simp [hcap]), hcar.2⟩ (hclear.small hs) ((hless.small.trans hs).carries hcar.1) h⟩
   | «mut» place =>
     obtain ⟨_, hk, h₁⟩ := ok_bind hc
     obtain ⟨_, hw, h₁⟩ := ok_bind h₁

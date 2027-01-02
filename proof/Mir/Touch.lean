@@ -82,10 +82,11 @@ theorem carries_iff {s : State} {place : Place} {x : Nat} (hr : place.root = som
   · rintro ⟨q, h⟩; exact ⟨_, h, hr, rfl⟩
 
 /-- A variable that is no function which changes something has only data. -/
-theorem Inv₀.is_data (h : Inv₀ c extra m s) {place : Place} {x : Nat} (hr : place.root = some x) (hc : s.carries place = false) (hu : Usable s x)
+theorem Inv₀.is_data (h : Inv₀ c extra m s) {place : Place} {x : Nat} (hr : place.root = some x) (hc : s.carries place = false) (hlent : c.isLent place = false) (hu : Usable s x)
     (hp : c.isPointer x = false) {v : V} (hv : m.loc (c.slot x) = some v) : v.isData = true := by
-  rcases h.data x v hu hp hv with h' | ⟨q, hq⟩
+  rcases h.data x v hu hp hv with (h' | ⟨h', _⟩) | ⟨q, hq⟩
   · exact h'
+  · rw [show c.isLent place = (c.var x).isLent by simp [Context.isLent, hr], h'] at hlent; cases hlent
   · rw [(carries_iff hr).mpr ⟨q, hq⟩] at hc; cases hc
 
 /-- Everything of interest belongs to somebody. -/

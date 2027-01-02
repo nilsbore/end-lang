@@ -13,7 +13,7 @@ theorem Passed.mut_at {isCaptured : Bool} {args : List Arg} {params : List Param
     (hi : args[i]? = some (.mut place)) : place ∈ ch ∧ Clear s place .write ∧ s.carries place = false ∧ place.root.any c.onlyReads = false := by
   induction h generalizing i with
   | nil => simp at hi
-  | own _ _ ih | const _ _ _ ih | read _ _ _ _ _ ih | view _ _ _ _ _ ih =>
+  | own _ _ ih | const _ _ _ ih | read _ _ _ _ ih | view _ _ _ _ _ ih =>
     cases i with
     | zero => simp at hi
     | succ i => exact ih (by simpa using hi)
@@ -52,7 +52,7 @@ structure Lends (c : Ctx) (m : Mem) (s : State) (loans : List Loan) (o : Way) : 
 /-- What is true after everything was passed. -/
 structure PassOk (c : Ctx) (extra : Nat → Nat) (m : Mem) (s : State) (args : List Arg) (params : List Param) (vs : List V) : Prop where
   inv : ∃ given, Inv c given m s ∧ ∀ a, given a = extra a + occ a (ofList (List.zipWith (fun arg v => if arg.isOwn then v else .nil) args vs))
-  takes : args.length = params.length ∧ ∀ (i : Nat) (arg : Arg) (param : Param), args[i]? = some arg → params[i]? = some param → Takes param arg
+  takes : args.length = params.length ∧ ∀ (i : Nat) (arg : Arg) (param : Param), args[i]? = some arg → params[i]? = some param → Takes c param arg
   gifts : ∃ ls ch rd, Gifts c m s ls false ch rd args vs
   lends : ∀ loans, (∀ place, .mut place ∈ args → (⟨.at, place⟩ : Loan) ∈ loans) → ∀ (i : Nat) (place : Place) (v : V), args[i]? = some (.mut place) → vs[i]? = some v →
     ∀ a ∈ v.addrs, ∀ o, Points c m o a → Lends c m s loans o
@@ -74,14 +74,14 @@ theorem give_sound (h : Inv c extra m s) {args : List Arg} {params : List Param}
     · exact he e h'
     · obtain ⟨hI, _, hg⟩ := hok m₁ vs₀ hv
       rcases run_error h' with h' | ⟨_, _, h'⟩
-      · exact (looks_sound hI (Less.refl _) hp h₁ h₂ h₃ hls hroots hg).1 e h'
+      · exact (looks_sound hI (Less.refl _) hp h₁ h₂ h₃ ⟨fun p h => hls p (List.mem_append_left _ h), fun p h => ⟨_, hls p (List.mem_append_right _ h)⟩⟩ hroots hg).1 e h'
       · exact (run_no_error h').elim
   · intro m₁ vs h'
     obtain ⟨⟨m₂, vs₀⟩, hv, h'⟩ := run_ok h'
     obtain ⟨vs', hvs, h'⟩ := run_ok h'
     cases run_pure h'
     obtain ⟨hI, hpend, hg⟩ := hok _ vs₀ hv
-    obtain ⟨g, hocc⟩ := (looks_sound hI (Less.refl _) hp h₁ h₂ h₃ hls hroots hg).2 vs hvs
+    obtain ⟨g, hocc⟩ := (looks_sound hI (Less.refl _) hp h₁ h₂ h₃ ⟨fun p h => hls p (List.mem_append_left _ h), fun p h => ⟨_, hls p (List.mem_append_right _ h)⟩⟩ hroots hg).2 vs hvs
     refine ⟨hpend, ⟨_, hI, fun a => by rw [hocc a]⟩, hp.takes, ⟨_, _, _, g⟩, ?_⟩
     intro loans hloans i place v hi hvi a hin o ho
     obtain ⟨hch, hclear, hcar, hreads⟩ := hp.mut_at hi
@@ -90,7 +90,7 @@ theorem give_sound (h : Inv c extra m s) {args : List Arg} {params : List Param}
     have hmem : (⟨.at, place⟩ : Loan) ∈ loans := hloans place (List.mem_iff_getElem?.mpr ⟨i, hi⟩)
     have hu := hroots place (List.mem_append_left _ hch)
     have gift := fun s₀ (h₀ : Less c s₁ s₀) (hr : ∀ x, place.root = some x → Usable s₀ x) =>
-      (mut_gift (isCaptured := false) hI h₀ (k := .at) (by nofun) hw hr hclear hcar hmem).2 v hlook
+      (mut_gift (isCaptured := false) hI h₀ (k := .at) (by nofun) hw hr hclear hcar (by assumption) hmem).2 v hlook
     obtain ⟨w, h₄, h₅, _, x, hux, hgrab⟩ := (gift s₁ (Less.refl _) hu).opens a hin
     cases h₄.points.unique hI.counts ho
     refine ⟨⟨a, h₄.toOpen⟩, h₅, ?_, fun s₀ h₀ hr => ?_⟩
@@ -102,7 +102,7 @@ theorem give_sound (h : Inv c extra m s) {args : List Arg} {params : List Param}
       | function hr _ hpx hh =>
         -- A place that can be changed is no function.
         obtain ⟨v', a', hv', ha', _⟩ := hh
-        have := hI.toInv₀.is_data hr hcar hux hpx hv'
+        have := hI.toInv₀.is_data hr hcar (write_lent hw) hux hpx hv'
         rw [not_data ha'] at this; cases this
     · obtain ⟨w', h₆, _⟩ := (gift s₀ h₀ fun x hx => hr _ hmem x hx).opens a hin
       cases h₆.points.unique hI.counts ho

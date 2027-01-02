@@ -58,7 +58,7 @@ structure NewOpen (c : Ctx) (m : Mem) (s : State) (loans : List Loan) (a : Addre
 
 structure New (c : Ctx) (m : Mem) (s : State) (t : Nat) (v : V) (loans : List Loan) : Prop where
   pointer : c.isPointer t = true → ∃ b k f, v = .addr b k f
-  data : c.isPointer t = false → v.isData = true ∨ ∃ p, (⟨.changes, p⟩ : Loan) ∈ loans
+  data : c.isPointer t = false → (v.isData = true ∨ (c.var t).isLent = true ∧ v.addrs = []) ∨ ∃ p, (⟨.changes, p⟩ : Loan) ∈ loans
   bits : c.isPointer t = false → c.counted (c.var t).ty = false → v.isBits = true
   roots : ∀ l ∈ loans, ∀ x, l.place.root = some x → Usable s x
   opens : ∀ a ∈ v.addrs, ∃ w, NewOpen c m s loans a w

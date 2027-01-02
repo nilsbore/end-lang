@@ -132,7 +132,7 @@ theorem begin_sound {args : List Arg} {params : List Param} {vs vs' captured : L
     -- Either only arguments are passed, or also the function itself.
     (hcase : (args = args' ∧ vs = vs' ∧ captured = [] ∧ f.captures = []) ∨
       ∃ place v symbol, args = .lend place :: args' ∧ vs = v :: vs' ∧ m.code v = .ok (symbol, captured))
-    (htakes : args'.length = f.signature.params.length ∧ ∀ (i : Nat) (arg : Arg) (param : Param), args'[i]? = some arg → f.signature.params[i]? = some param → Takes param arg)
+    (htakes : args'.length = f.signature.params.length ∧ ∀ (i : Nat) (arg : Arg) (param : Param), args'[i]? = some arg → f.signature.params[i]? = some param → Takes c param arg)
     (hholds : f.holds captured = true) {site : Site} (hsite : site.function = f) (hoff : site.off = c.top)
     (hempty : ∀ ty, (site.type ty).size = 0 → site.counted ty = false) (htyped : Typed site (m.enter site vs' captured)) :
     ∃ lent, Inv (c.called m s site lent) extra (m.enter site vs' captured) (start site) ∧
@@ -175,12 +175,12 @@ theorem begin_sound {args : List Arg} {params : List Param} {vs vs' captured : L
     simp only [Function.holds, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hholds
     have holds_ : ∀ (k id : Nat) (v : V), f.captures[k]? = some id → captured[k]? = some v →
         ((f.locals.getD id default).kind = .pointer ∧ (f.locals.getD id default).isLent = false ∧ ∃ b k f, v = .addr b k f) ∨
-        ((f.locals.getD id default).kind = .pointer ∧ (f.locals.getD id default).isLent = true ∧ ∃ x, v = .view x) ∨ ((f.locals.getD id default).kind = .borrowed ∧ v.isData = true) := by
+        ((f.locals.getD id default).isLent = true ∧ ((f.locals.getD id default).kind ≠ .pointer → v.addrs = []) ∧ ∃ x, v = .view x) ∨ ((f.locals.getD id default).kind = .borrowed ∧ v.isData = true) := by
       intro k id v h₁ h₂
       have := hholds.2 (id, v) (List.mem_iff_getElem?.mpr ⟨k, by rw [List.getElem?_zip_eq_some]; exact ⟨h₁, h₂⟩⟩)
       cases v with
       | addr b k f => simp at this; exact .inl ⟨this.1, this.2, _, _, _, rfl⟩
-      | view x => simp at this; exact .inr (.inl ⟨this.1, this.2, _, rfl⟩)
+      | view x => simp at this; exact .inr (.inl ⟨this.1, fun hk => (this.2.resolve_left hk).2, _, rfl⟩)
       | _ => simp at this; exact .inr (.inr (by simpa using this))
     refine ⟨hholds.1, fun k id v h₁ h₂ => ?_, fun k id w u h₁ h₂ hp hu => ?_⟩
     · rcases holds_ k id v h₁ h₂ with h | ⟨h, h', _⟩ | h
@@ -261,7 +261,7 @@ theorem begin_sound {args : List Arg} {params : List Param} {vs vs' captured : L
         rcases hcase with ⟨rfl, _⟩ | ⟨_, _, _, rfl, _⟩
         · exact hloans _ hx
         · exact hloans _ (by simpa using hx)
-    | own | borrow => rw [harg] at ht; rw [show (site.var i).kind = _ from ht] at hpk; cases hpk.1
+    | own | borrow => rw [harg] at ht; first | (rw [show (site.var i).kind = _ from ht] at hpk; cases hpk.1) | (rename_i w; cases w <;> first | (rw [show (site.var i).kind = _ from ht] at hpk; cases hpk.1) | (rw [show (site.var i).kind = _ from ht.1] at hpk; cases hpk.1))
     | lend => rw [harg] at ht; rw [ht.2] at hpk; cases hpk.2
   · obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hin
     rw [List.getElem?_zip_eq_some] at hi

@@ -62,20 +62,26 @@ theorem toList_refs (v : V) (h : v.refs = []) {u : V} (hu : u ∈ v.toList) : u.
 @[simp] theorem seen_addrs (v : V) : v.seen.addrs = v.addrs := by cases v <;> rfl
 
 /-- Whether an argument is what a parameter asks for. -/
-def Takes (param : Param) : Arg → Prop
+def Takes (c : Context) (param : Param) : Arg → Prop
   | .own _ => param.kind = .owned
-  | .borrow _ => param.kind = .borrowed
+  | .borrow (.const _ _) => param.kind = .borrowed
+  | .borrow (.read place) => param.kind = .borrowed ∧ (param.isLent = true ∨ c.isLent place = false)
   | .mut _ => param.kind = .pointer ∧ param.isLent = false
   | .lend _ => param.kind = .pointer ∧ param.isLent = true
 
 theorem Passed.takes {args : List Arg} {params : List Param} {ch rd : List Place} (h : Passed c false s args params ch rd) :
-    args.length = params.length ∧ ∀ (i : Nat) (arg : Arg) (param : Param), args[i]? = some arg → params[i]? = some param → Takes param arg := by
+    args.length = params.length ∧ ∀ (i : Nat) (arg : Arg) (param : Param), args[i]? = some arg → params[i]? = some param → Takes c param arg := by
   induction h with
   | nil => simp
-  | own hk _ ih | const hk _ _ ih | read hk _ _ _ _ ih =>
+  | own hk _ ih | const hk _ _ ih =>
     refine ⟨by simp [ih.1], fun i arg param h₁ h₂ => ?_⟩
     cases i with
     | zero => simp at h₁ h₂; subst h₁; subst h₂; simpa [Takes] using hk
+    | succ i => exact ih.2 i arg param (by simpa using h₁) (by simpa using h₂)
+  | read hk _ _ _ ih =>
+    refine ⟨by simp [ih.1], fun i arg param h₁ h₂ => ?_⟩
+    cases i with
+    | zero => simp at h₁ h₂; subst h₁; subst h₂; exact ⟨hk.1, hk.2.2⟩
     | succ i => exact ih.2 i arg param (by simpa using h₁) (by simpa using h₂)
   | «mut» hk hl _ _ _ _ ih | lend hk hl _ _ ih | view hk hl _ _ _ ih =>
     refine ⟨by simp [ih.1], fun i arg param h₁ h₂ => ?_⟩
@@ -83,20 +89,22 @@ theorem Passed.takes {args : List Arg} {params : List Param} {ch rd : List Place
     | zero => simp at h₁ h₂; subst h₁; subst h₂; exact ⟨hk, hl⟩
     | succ i => exact ih.2 i arg param (by simpa using h₁) (by simpa using h₂)
 
-theorem fits_takes {signature : Signature} {args : List Arg} {isPointer : Bool} (h : signature.fits args isPointer = true) :
+theorem fits_takes {signature : Signature} {args : List Arg} {isPointer : Bool} (h : signature.fits c args isPointer = true) :
     signature.givesMut = isPointer ∧ args.length = signature.params.length ∧
-      ∀ (i : Nat) (arg : Arg) (param : Param), args[i]? = some arg → signature.params[i]? = some param → Takes param arg := by
+      ∀ (i : Nat) (arg : Arg) (param : Param), args[i]? = some arg → signature.params[i]? = some param → Takes c param arg := by
   simp only [Signature.fits, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
   refine ⟨h.1.1, h.1.2.symm, fun i arg param h₁ h₂ => ?_⟩
   have := h.2 (param, arg) (List.mem_iff_getElem?.mpr ⟨i, by rw [List.getElem?_zip_eq_some]; exact ⟨h₂, h₁⟩⟩)
-  cases arg <;> simpa [Takes] using this
+  cases arg with
+  | borrow i => cases i <;> simpa [Takes] using this
+  | _ => simpa [Takes] using this
 
 /-- The values that a function has captured, seen from the value that it is. -/
 structure Captured (c : Ctx) (m : Mem) (s : State) (f : Function) (captured : List V) (addrs : List Address) : Prop where
   length : f.captures.length = captured.length
   holds : ∀ (k id : Nat) (v : V), f.captures[k]? = some id → captured[k]? = some v →
     ((f.locals.getD id default).kind = .pointer ∧ (f.locals.getD id default).isLent = false ∧ ∃ b k f, v = .addr b k f) ∨
-    ((f.locals.getD id default).kind = .pointer ∧ (f.locals.getD id default).isLent = true) ∨ ((f.locals.getD id default).kind = .borrowed ∧ v.isData = true)
+    ((f.locals.getD id default).isLent = true ∧ ((f.locals.getD id default).kind ≠ .pointer → v.addrs = [])) ∨ ((f.locals.getD id default).kind = .borrowed ∧ v.isData = true)
   sources : ∀ (k id : Nat) (v u : V), f.captures[k]? = some id → captured[k]? = some v → (f.locals.getD id default).kind ≠ .pointer ∨ (f.locals.getD id default).isLent = true →
     u ∈ v.seen :: v.seen.views → u.refs = [] ∨ ∃ w : Way, c.isRoot w.root ∧ Holds m (home w.root) w.path u ∧
     (∀ a, (c.interest m s).alone a → ¬ w.le a) ∧ (∀ a, (c.interest m s).way a → a.le w ∨ Sep w a) ∧ ∀ a ∈ addrs, ∀ b, Points c m b a → Sep w b
@@ -127,8 +135,8 @@ theorem mem_allSeen {isCaptured : Bool} {args : List Arg} {vs : List V} {i : Nat
       | succ i => exact .inr (ih (by simpa using ha) (by simpa using hv))
 
 theorem call_arrives (h : Inv c given m s) {f : Function} (hfits : f.fits = true) {args : List Arg} {vs : List V} (hlen : args.length = vs.length)
-    (hshape : ∀ (i : Nat) (arg : Arg) (v : V), args[i]? = some arg → vs[i]? = some v → Shape' false arg v)
-    (htakes : args.length = f.signature.params.length ∧ ∀ (i : Nat) (arg : Arg) (param : Param), args[i]? = some arg → f.signature.params[i]? = some param → Takes param arg)
+    (hshape : ∀ (i : Nat) (arg : Arg) (v : V), args[i]? = some arg → vs[i]? = some v → Shape' c false arg v)
+    (htakes : args.length = f.signature.params.length ∧ ∀ (i : Nat) (arg : Arg) (param : Param), args[i]? = some arg → f.signature.params[i]? = some param → Takes c param arg)
     {captured : List V} (hcap : Captured c m s f captured (vs.flatMap (·.addrs) ++ captured.flatMap (·.addrs)))
     (hflat : (vs.flatMap (·.addrs) ++ captured.flatMap (·.addrs)).Pairwise fun a a' => ∀ w w', Points c m w a → Points c m w' a' → Sep w w')
     (hopens : ∀ a ∈ vs.flatMap (·.addrs) ++ captured.flatMap (·.addrs), ∃ ls w, NewOpen c m s ls a w ∧ (c.core m s).Free w)
@@ -176,7 +184,7 @@ theorem call_arrives (h : Inv c given m s) {f : Function} (hfits : f.fits = true
     obtain ⟨⟨h₁, h₂⟩, h₃⟩ := hcaps id hin
     refine ⟨by rw [hn]; exact h₁, h₂, h₃, ?_⟩
     exact idxOf_nodup hnd hk
-  have param_kind : ∀ {id v}, id < vs.length → vs[id]? = some v → ∃ arg, args[id]? = some arg ∧ Shape' false arg v ∧ Takes (site.var id) arg := by
+  have param_kind : ∀ {id v}, id < vs.length → vs[id]? = some v → ∃ arg, args[id]? = some arg ∧ Shape' c false arg v ∧ Takes c (site.var id) arg := by
     intro id v hid hv
     have hid' : id < args.length := by rw [hlen]; exact hid
     refine ⟨args[id], by simp [hid'], hshape id _ v (by simp [hid']) hv, htakes.2 id _ _ (by simp [hid']) (param_ hid)⟩
@@ -195,7 +203,7 @@ theorem call_arrives (h : Inv c given m s) {f : Function} (hfits : f.fits = true
         | nil => intro h; cases ys with | nil => rfl | cons => cases h
         | cons x xs ih => intro h; cases ys with | nil => cases h | cons y ys => simp [ih ys (by simpa using h)]
       exact this _ _ hcap.length
-  refine ⟨hoff, fun i hi => ?_, ⟨rfl, rfl, rfl⟩, fun id => ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨hoff, fun i hi => ?_, ⟨rfl, rfl, rfl⟩, fun id => ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · have : ¬ (site.off ≤ i ∧ i < site.top) := by rw [hoff]; omega
     simp only [Mem.enter, this, if_false]
   · simp only [Context.isGiven, Bool.or_eq_true, decide_eq_true_eq, List.contains_iff_mem, List.mem_append]
@@ -229,10 +237,11 @@ theorem call_arrives (h : Inv c given m s) {f : Function} (hfits : f.fits = true
       obtain ⟨arg, _, hs, ht⟩ := param_kind h₁ h₂
       cases hs with
       | addr => exact ⟨_, _, _, rfl⟩
-      | own | const | read => rw [show (site.var id).kind = _ from ht] at hp; cases hp.1
+      | own | const => rw [show (site.var id).kind = _ from ht] at hp; cases hp.1
+      | read => rw [show (site.var id).kind = _ from ht.1] at hp; cases hp.1
       | lend => rw [ht.2] at hp; cases hp.2
     · obtain ⟨k, w, h₁, h₂, rfl⟩ := second hin
-      rcases hcap.holds k id w h₁ h₂ with ⟨_, _, b, k, f, rfl⟩ | ⟨_, h'⟩ | ⟨h', _⟩
+      rcases hcap.holds k id w h₁ h₂ with ⟨_, _, b, k, f, rfl⟩ | ⟨h', _⟩ | ⟨h', _⟩
       · exact ⟨b, k, f, rfl⟩
       · rw [show (site.var id).isLent = true from h'] at hp; cases hp.2
       · rw [show (site.var id).kind = .borrowed from h'] at hp; cases hp.1
@@ -242,11 +251,12 @@ theorem call_arrives (h : Inv c given m s) {f : Function} (hfits : f.fits = true
       obtain ⟨arg, _, hs, ht⟩ := param_kind h₁ h₂
       cases hs with
       | addr => simp [Context.isPointer, ht.1, ht.2] at hp
-      | own hd | read hd => exact hd
+      | own hd => exact hd
+      | read _ hd => exact hd (ht.2.resolve_left (by simp [hl]))
       | const => rfl
       | lend => rw [ht.2] at hl; cases hl
     · obtain ⟨k, w, h₁, h₂, rfl⟩ := second hin
-      rcases hcap.holds k id w h₁ h₂ with ⟨h', h'', _⟩ | ⟨_, h'⟩ | ⟨_, hd⟩
+      rcases hcap.holds k id w h₁ h₂ with ⟨h', h'', _⟩ | ⟨h', _⟩ | ⟨_, hd⟩
       · simp only [Context.isPointer, show (site.var id).kind = .pointer from h', show (site.var id).isLent = false from h''] at hp; cases hp
       · rw [show (site.var id).isLent = true from h'] at hl; cases hl
       · cases w <;> first | exact hd | cases hd
@@ -255,7 +265,23 @@ theorem call_arrives (h : Inv c given m s) {f : Function} (hfits : f.fits = true
     · obtain ⟨h₁, h₂⟩ := first hin
       obtain ⟨arg, _, hs, ht⟩ := param_kind h₁ h₂
       cases hs with
-      | own hd | read hd => exact hd
+      | own hd => exact data_addrs hd
+      | read ha => exact ha
+      | const => rfl
+      | addr | lend => exact absurd ht.1 hk
+    · obtain ⟨k, w, h₁, h₂, rfl⟩ := second hin
+      rw [seen_addrs]
+      rcases hcap.holds k id w h₁ h₂ with ⟨h', _⟩ | ⟨_, h'⟩ | ⟨_, hd⟩
+      · exact absurd h' hk
+      · exact h' hk
+      · exact data_addrs hd
+  · intro id v hin hk
+    rcases List.mem_append.mp hin with hin | hin
+    · obtain ⟨h₁, h₂⟩ := first hin
+      obtain ⟨arg, _, hs, ht⟩ := param_kind h₁ h₂
+      cases hs with
+      | own hd => exact hd
+      | read => rw [ht.1] at hk; cases hk
       | const => rfl
       | addr | lend => rw [ht.1] at hk; cases hk
     · obtain ⟨k, w, h₁, _⟩ := second hin
@@ -272,15 +298,8 @@ theorem call_arrives (h : Inv c given m s) {f : Function} (hfits : f.fits = true
       cases hs with
       | own hd => rw [data_views hd] at hu; simp [show (site.var id).kind = .owned from ht] at hu
       | const => simp [V.views] at hu; left; rw [hu.2]; rfl
-      | read hd =>
-        rw [data_views hd] at hu
-        refine hsources u (seen_ ?_)
-        simp only [List.not_mem_nil, or_false] at hu
-        split at hu
-        · exact hu
-        · cases hu
       | addr => simp [V.views, Context.isPointer, ht.1, ht.2] at hu
-      | lend =>
+      | lend | read =>
         refine hsources u (seen_ ?_)
         simp only [seenIn, Bool.false_eq_true, if_false, List.mem_cons] at hu ⊢
         rcases hu with hu | hu
@@ -298,7 +317,7 @@ theorem call_arrives (h : Inv c given m s) {f : Function} (hfits : f.fits = true
           · cases hu
         · exact List.mem_cons_of_mem _ hu
       · simp only [not_or, ne_eq, Classical.not_not, Bool.not_eq_true] at hp
-        rcases hcap.holds k id w h₁ h₂ with ⟨_, _, b, k, f, rfl⟩ | ⟨_, h'⟩ | ⟨h', _⟩
+        rcases hcap.holds k id w h₁ h₂ with ⟨_, _, b, k, f, rfl⟩ | ⟨h', _⟩ | ⟨h', _⟩
         · simp [sourcesOf, V.seen, V.views, Context.isPointer, show (site.var id).kind = .pointer from hp.1, show (site.var id).isLent = false from hp.2] at hu
         · rw [hp.2] at h'; cases h'
         · rw [hp.1] at h'; cases h'
@@ -316,7 +335,9 @@ theorem call_arrives (h : Inv c given m s) {f : Function} (hfits : f.fits = true
         simp only [List.getElem?_map, List.getElem?_zipWith, ha, h₂, Option.map_some, Option.getD_some]
         cases arg with
         | own => simp [show (site.var id).kind = .owned from ht]
-        | borrow => simp [show (site.var id).kind = .borrowed from ht, occ]
+        | borrow i =>
+          have hkb : (site.var id).kind = .borrowed := by cases i <;> first | exact ht | exact ht.1
+          simp [hkb, occ]
         | «mut» | lend => simp [ht.1, occ]
       · rw [if_neg hv]
         have : (List.zipWith (fun arg v => if arg.isOwn then v else V.nil) args vs)[id]? = none := by simp [hlen]; omega

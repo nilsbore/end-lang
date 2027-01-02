@@ -59,11 +59,12 @@ end Mem
 
 These do not say anything about memory, so the proof is not about programs where they are wrong. -/
 
-/-- Whether a function can be called like that. The type of a value says so for the functions that it stands for. -/
-def Signature.fits (signature : Signature) (args : List Arg) (isPointer : Bool) : Bool :=
+/-- Whether a function can be called like that, by the function of `c`. The type of a value says so for the functions that it stands for. -/
+def Signature.fits (c : Context) (signature : Signature) (args : List Arg) (isPointer : Bool) : Bool :=
   signature.givesMut = isPointer && signature.params.length = args.length && (signature.params.zip args).all fun
     | (param, .own _) => param.kind = .owned
-    | (param, .borrow _) => param.kind = .borrowed
+    | (param, .borrow (.const _ _)) => param.kind = .borrowed
+    | (param, .borrow (.read place)) => param.kind = .borrowed && (param.isLent || !c.isLent place)
     | (param, .mut _) => param.kind = .pointer && !param.isLent
     | (param, .lend _) => param.kind = .pointer && param.isLent
 
@@ -73,7 +74,7 @@ def Function.holds (f : Function) (captured : List V) : Bool :=
     let param := f.locals.getD id default
     match v with
     | .addr _ _ _ => param.kind = .pointer && !param.isLent
-    | .view _ => param.kind = .pointer && param.isLent
+    | .view x => param.isLent && (param.kind = .pointer || param.kind = .borrowed && x.addrs.isEmpty)
     | v => param.kind = .borrowed && v.isData
 
 /-- What nobody counts has no pointers. -/
@@ -183,7 +184,7 @@ inductive Next : Config → Config → Prop where
   | call {k target callee args rest n m vs symbol vs' captured f} {b : Block} {bs} : k.mem.pending = [] → k.ops = .assign target (.call callee args) :: rest →
       k.mem.pass (k.site p) n false args = .ok (m, vs) → Calls m vs callee symbol vs' captured →
       p.functions symbol = some f → f.blocks = b :: bs →
-      (callee = .value → f.signature.fits args.tail ((k.site p).isPointer target) = true) → f.holds captured = true →
+      (callee = .value → f.signature.fits (k.site p) args.tail ((k.site p).isPointer target) = true) → f.holds captured = true →
       Typed (p.site f (k.site p).top) (m.enter (p.site f (k.site p).top) vs' captured) →
       Next k { function := f, off := (k.site p).top, ops := b.ops, last := b.end, mem := m.enter (p.site f (k.site p).top) vs' captured,
                callers := ⟨k.function, k.off, target, rest, k.last⟩ :: k.callers }

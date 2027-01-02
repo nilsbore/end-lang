@@ -409,7 +409,7 @@ def owns (m : Mem) (n : Nat → Int) : List Arg → Run (Mem × List V)
 /-- The value of an argument. `v` is what is given away. -/
 def look (m : Mem) (isCaptured : Bool) (v : V) : Arg → Run V
   | .own _ | .borrow (.const _ _) => pure v
-  | .borrow (.read place) => m.read c place
+  | .borrow (.read place) => do let v ← m.read c place; pure (if isCaptured then .view v else v)
   | .mut place => m.address c place
   -- A program has the address of the function. It stays there and does not change, so this is the same.
   | .lend place => do let v ← m.read c place; pure (if isCaptured then .view v else v)

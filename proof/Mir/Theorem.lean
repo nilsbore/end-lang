@@ -276,8 +276,8 @@ theorem Program.Accepted.of (hp : p.Accepted) {symbol : String} {f : Function} (
   exact ⟨first, rest, h₁, h₂, h₃, fun b hb => runs (hp.check _ _ hf) hb⟩
 
 theorem agrees_takes {a b : Signature} (h : a.agrees b = true) : a.givesMut = b.givesMut ∧ ∀ args : List Arg,
-    (args.length = a.params.length ∧ ∀ (i : Nat) (arg : Arg) (param : Param), args[i]? = some arg → a.params[i]? = some param → Takes param arg) →
-    args.length = b.params.length ∧ ∀ (i : Nat) (arg : Arg) (param : Param), args[i]? = some arg → b.params[i]? = some param → Takes param arg := by
+    (args.length = a.params.length ∧ ∀ (i : Nat) (arg : Arg) (param : Param), args[i]? = some arg → a.params[i]? = some param → Takes c param arg) →
+    args.length = b.params.length ∧ ∀ (i : Nat) (arg : Arg) (param : Param), args[i]? = some arg → b.params[i]? = some param → Takes c param arg := by
   simp only [Signature.agrees, Bool.and_eq_true, decide_eq_true_eq] at h
   refine ⟨h.1, fun args ⟨h₁, h₂⟩ => ⟨h₁.trans (by simpa using congrArg List.length h.2), fun i arg param ha hb => ?_⟩⟩
   have := congrArg (·[i]?) h.2
@@ -352,7 +352,7 @@ theorem Holding.back {k : Config} (hp : p.Accepted) (h : Holding p k d s') (ho :
 
 theorem Holding.call (hp : p.Accepted) {k : Config} (h : Holding p k c s) {callee : Callee} {args : List Arg} {rest : List Op} {n : Nat → Int} {m : Mem} {vs vs' captured : List V} {target : Nat} {symbol : String} {f : Function}
     {b : Block} {bs : List Block} (ho : k.ops = .assign target (.call callee args) :: rest) (hpass : k.mem.pass (k.site p) n false args = .ok (m, vs)) (hcalls : Calls m vs callee symbol vs' captured)
-    (hf : p.functions symbol = some f) (hb : f.blocks = b :: bs) (hfit : callee = .value → f.signature.fits args.tail ((k.site p).isPointer target) = true)
+    (hf : p.functions symbol = some f) (hb : f.blocks = b :: bs) (hfit : callee = .value → f.signature.fits (k.site p) args.tail ((k.site p).isPointer target) = true)
     (hholds : f.holds captured = true) (htyped : Typed (p.site f (k.site p).top) (m.enter (p.site f (k.site p).top) vs' captured)) :
     ∃ d s', Holding p { function := f, off := (k.site p).top, ops := b.ops, last := b.end, mem := m.enter (p.site f (k.site p).top) vs' captured,
                         callers := ⟨k.function, k.off, target, rest, k.last⟩ :: k.callers } d s' ∧
@@ -370,7 +370,7 @@ theorem Holding.call (hp : p.Accepted) {k : Config} (h : Holding p k c s) {calle
   have agree : ∃ args', ((args = args' ∧ vs = vs' ∧ captured = [] ∧ f.captures = []) ∨
       ∃ place v symbol, args = .lend place :: args' ∧ vs = v :: vs' ∧ m.code v = .ok (symbol, captured)) ∧
       f.signature.givesMut = hcalled.signature.givesMut ∧ (∀ place, .mut place ∈ args' → .mut place ∈ args) ∧
-      (args'.length = f.signature.params.length ∧ ∀ (i : Nat) (arg : Arg) (param : Param), args'[i]? = some arg → f.signature.params[i]? = some param → Takes param arg) := by
+      (args'.length = f.signature.params.length ∧ ∀ (i : Nat) (arg : Arg) (param : Param), args'[i]? = some arg → f.signature.params[i]? = some param → Takes c param arg) := by
     cases hcalls with
     | func =>
       obtain ⟨hagree, hnone⟩ := h.agrees hp hf hcalled.known

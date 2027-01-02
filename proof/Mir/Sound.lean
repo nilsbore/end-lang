@@ -264,8 +264,8 @@ structure Inv₀ (c : Ctx) (extra : Nat → Nat) (m : Mem) (s : State) : Prop wh
   some_ : ∀ id, id ∈ s.live → ∃ v, m.loc (c.slot id) = some v
   bits : ∀ id v, id ∈ s.live → c.isPointer id = false → c.counted (c.var id).ty = false → m.loc (c.slot id) = some v → v.isBits = true
   pointer : ∀ id, Usable s id → c.isPointer id = true → ∃ b k f, m.loc (c.slot id) = some (.addr b k f)
-  /-- The checker knows which functions change something. -/
-  data : ∀ id v, Usable s id → c.isPointer id = false → m.loc (c.slot id) = some v → v.isData = true ∨ ∃ p, (id, ⟨.changes, p⟩) ∈ s.loans
+  /-- The checker knows which functions change something, and which can have something of others in them. -/
+  data : ∀ id v, Usable s id → c.isPointer id = false → m.loc (c.slot id) = some v → (v.isData = true ∨ (c.var id).isLent = true ∧ v.addrs = []) ∨ ∃ p, (id, ⟨.changes, p⟩) ∈ s.loans
   around : Respects c.outer c.mem m
   rooted : c.outer.Rooted c.off
   opens : ∀ id v a, Usable s id → m.loc (c.slot id) = some v → a ∈ v.addrs → ∃ w, Open c m s a w
@@ -709,7 +709,7 @@ theorem Inv₀.keep (hi : Inv₀ c extra m s) (h : Respects (c.core m s) m m') {
     rw [h.same hu.1 hk]; exact hi.pointer id hu hp
   data id v hu hp hv := by
     cases hd : v.isData with
-    | true => exact .inl rfl
+    | true => exact .inl (.inl rfl)
     | false =>
       have := hi.data id v hu hp (h.value hi hu hv hd)
       rw [hd] at this; exact this

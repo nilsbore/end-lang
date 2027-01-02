@@ -182,7 +182,7 @@ theorem operand_sound (h : Inv c extra m s) {o : Operand} (n : Int) {ty : Nat} (
         obtain ⟨h₅, h₆, h₇, _⟩ := look_ok h₃
         refine ⟨h₅, rfl, fun v hv => ?_⟩
         obtain ⟨p, hfit, hh⟩ := (hok v hv).1
-        exact read_source (h.less h₅).toInv₀ hr (h₇ x (mentions_root hr)) ho hfit hh h₆ (h₅.carries (by simpa using hcar))
+        exact read_source (h.less h₅).toInv₀ hr (h₇ x (mentions_root hr)) ho hfit hh h₆ (h₅.carries (by simp at hcar; exact hcar.1)) (by simp at hcar; exact hcar.2)
     obtain ⟨hless, rfl, hdone⟩ := done
     have hI := h.less hless
     constructor
@@ -205,7 +205,8 @@ theorem operand_sound (h : Inv c extra m s) {o : Operand} (n : Int) {ty : Nat} (
     obtain ⟨hk, h₂⟩ := ok_if h₂
     have hk : (c.var id).kind = .owned := by simpa using hk
     obtain ⟨_, _, h₂⟩ := ok_bind h₂
-    obtain ⟨_, _, h₂⟩ := ok_bind h₂
+    obtain ⟨_, hnl, h₂⟩ := ok_bind h₂
+    have hnl := ok_unless hnl
     obtain ⟨s₁, h₃, h₄⟩ := ok_bind h₂
     have h₄ := ok_pure h₄
     simp only [Prod.mk.injEq] at h₄
@@ -215,8 +216,9 @@ theorem operand_sound (h : Inv c extra m s) {o : Operand} (n : Int) {ty : Nat} (
     have hu := h₆ id (by simp [Place.mentions])
     obtain ⟨v, hv⟩ := hI.some_ id hu.1
     have hd : v.isData = true := by
-      rcases hI.data id v hu (not_pointer hk) hv with h' | ⟨p, hp⟩
+      rcases hI.data id v hu (not_pointer hk) hv with (h' | ⟨h', _⟩) | ⟨p, hp⟩
       · exact h'
+      · simp [h'] at hnl
       · have : (⟨.changes, p⟩ : Loan) ∈ (s₁.loans.filter (·.1 = id)).map (·.2) := List.mem_map.mpr ⟨_, List.mem_filter.mpr ⟨hp, by simp⟩, rfl⟩
         rw [hl] at this; cases this
     refine ⟨fun e he => by simp [Mem.operand, hv, pure, Except.pure] at he, fun m' v' he => ?_⟩

@@ -77,7 +77,7 @@ theorem assign_sound {given : Nat → Nat} (h : Inv c given m s) {t : Nat} {loan
 /-- Data that nobody else owns. -/
 theorem new_data (h : Inv₀ c extra m s) {t : Nat} {v : V} {loans : List Loan} (hroots : ∀ l ∈ loans, ∀ x, l.place.root = some x → Usable s x) (hd : v.isData = true)
     (hk : (c.var t).kind = .owned ∨ v.refs = []) (hp : c.isPointer t = false) (hbits : c.counted (c.var t).ty = false → v.isBits = true) : New c m s t v loans := by
-  refine ⟨fun h => ?_, fun _ => .inl hd, fun _ => hbits, hroots, by simp [data_addrs hd], by simp [data_addrs hd], ?_, seen_data h hd, fun h => ?_⟩
+  refine ⟨fun h => ?_, fun _ => .inl (.inl hd), fun _ => hbits, hroots, by simp [data_addrs hd], by simp [data_addrs hd], ?_, seen_data h hd, fun h => ?_⟩
   · rw [hp] at h; cases h
   · intro u hu
     simp only [sourcesOf, data_views hd, List.append_nil] at hu

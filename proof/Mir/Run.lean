@@ -20,8 +20,8 @@ def Mem.callee (m : Mem) (vs : List V) : Callee → Run (String × List V × Lis
   | .panic => throw .types
 
 /-- Whether a function has the type that a value promises which is called. -/
-def Callee.fits (callee : Callee) (args : List Arg) (isPointer : Bool) (f : Function) : Bool := match callee with
-  | .value => f.signature.fits args.tail isPointer
+def Callee.fits (c : Context) (callee : Callee) (args : List Arg) (isPointer : Bool) (f : Function) : Bool := match callee with
+  | .value => f.signature.fits c args.tail isPointer
   | _ => true
 
 /-- What happens next, if every number is `n`. Only for programs without functions that nobody has checked. -/
@@ -40,7 +40,7 @@ def Program.step (p : Program) (n : Int) (k : Config) : Run Config :=
         let m := m.enter site vs captured
         match f.blocks with
         | b :: _ =>
-          if callee.fits args (c.isPointer target) f && f.holds captured && m.isTyped site then
+          if callee.fits c args (c.isPointer target) f && f.holds captured && m.isTyped site then
             pure { function := f, off := c.top, ops := b.ops, last := b.end, mem := m, callers := ⟨k.function, k.off, target, rest, k.last⟩ :: k.callers }
           else throw .types
         | [] => throw .types

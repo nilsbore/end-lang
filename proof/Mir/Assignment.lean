@@ -21,7 +21,7 @@ theorem views_ofList (vs : List V) : (ofList vs).views = vs.flatMap (·.views) :
 
 /-- A function without a name owns what it was given, and nothing else. -/
 theorem captured_occ {args : List Arg} {params : List Param} {ch rd : List Place} (hp : Passed c true s args params ch rd) {vs : List V} (hlen : args.length = vs.length)
-    (hshape : ∀ (i : Nat) (arg : Arg) (v : V), args[i]? = some arg → vs[i]? = some v → Shape' true arg v) :
+    (hshape : ∀ (i : Nat) (arg : Arg) (v : V), args[i]? = some arg → vs[i]? = some v → Shape' c true arg v) :
     (∀ a, occ a (ofList (List.zipWith (fun arg v => if arg.isOwn then v else .nil) args vs)) = occ a (ofList vs)) ∧
       ∀ u ∈ (ofList vs).views, u ∈ allSeen true args vs := by
   induction hp generalizing vs with
@@ -33,7 +33,7 @@ theorem captured_occ {args : List Arg} {params : List Param} {ch rd : List Place
       obtain ⟨i₁, i₂⟩ := ih (by simpa using hlen) fun i arg v h₁ h₂ => hshape (i + 1) arg v (by simpa using h₁) (by simpa using h₂)
       cases hshape 0 _ v (by simp; rfl) (by simp) with
       | own hd => exact ⟨fun a => by simp [ofList, occ, i₁ a], fun u hu => by simp [ofList, V.views, data_views hd] at hu; simp [allSeen, i₂ u hu]⟩
-  | const _ h | read _ h => cases h
+  | const _ h => cases h
   | «mut» _ _ _ _ _ hp ih =>
     cases vs with
     | nil => cases hlen
@@ -41,7 +41,7 @@ theorem captured_occ {args : List Arg} {params : List Param} {ch rd : List Place
       obtain ⟨i₁, i₂⟩ := ih (by simpa using hlen) fun i arg v h₁ h₂ => hshape (i + 1) arg v (by simpa using h₁) (by simpa using h₂)
       cases hshape 0 _ v (by simp; rfl) (by simp)
       exact ⟨fun a => by simp [ofList, occ, i₁ a], fun u hu => by simp [ofList, V.views] at hu; simp [allSeen, i₂ u hu]⟩
-  | lend _ _ _ hp ih | view _ _ _ _ hp ih =>
+  | lend _ _ _ hp ih | view _ _ _ _ hp ih | read _ _ _ hp ih =>
     cases vs with
     | nil => cases hlen
     | cons v vs =>
@@ -52,44 +52,68 @@ theorem captured_occ {args : List Arg} {params : List Param} {ch rd : List Place
       simp only [allSeen, seenIn, List.mem_append]
       exact hu.imp (fun h => by simpa [V.views] using h) (i₂ u)
 
-theorem passed_loans {isCaptured : Bool} {args : List Arg} {params : List Param} {ch rd : List Place} (hp : Passed c isCaptured s args params ch rd) (hcap : isCaptured = true) :
-    (∀ p ∈ ch ++ rd, (⟨.changes, p⟩ : Loan) ∈ args.filterMap (·.loan?)) ∧ ∀ l ∈ args.filterMap (·.loan?), l.kind = .changes ∧ l.place ∈ ch ++ rd := by
-  induction hp with
-  | nil => simp
-  | own _ _ ih => simpa [Arg.loan?] using ih
-  | const _ h | read _ h => rw [hcap] at h; cases h
-  | «mut» _ _ _ _ _ _ ih | lend _ _ _ _ ih | view _ _ _ _ _ ih =>
-    constructor
-    · intro p hp
-      simp only [List.filterMap_cons, Arg.loan?, List.mem_append, List.mem_cons] at hp ⊢
-      have := ih.1 p
-      simp only [List.mem_append] at this
-      rcases hp with hp | hp <;> first | (rcases hp with rfl | hp; exact .inl rfl; exact .inr (this (by simp [hp]))) | exact .inr (this (by simp [hp]))
-    · intro l hl
-      simp only [List.filterMap_cons, Arg.loan?, List.mem_cons] at hl
-      rcases hl with rfl | hl
-      · exact ⟨rfl, by simp⟩
-      · have := ih.2 l hl
-        exact ⟨this.1, by have h := this.2; simp only [List.mem_append, List.mem_cons] at h ⊢; rcases h with h | h <;> simp [h]⟩
+theorem mem_captured {args : List Arg} {l : Loan} : l ∈ captured args ↔ ∃ arg ∈ args, arg.loan? = some l ∨ arg.seen? = some l := by
+  simp only [captured, List.mem_append, List.mem_filterMap]
+  constructor
+  · rintro (⟨a, h₁, h₂⟩ | ⟨a, h₁, h₂⟩)
+    · exact ⟨a, h₁, .inl h₂⟩
+    · exact ⟨a, h₁, .inr h₂⟩
+  · rintro ⟨a, h₁, h₂ | h₂⟩
+    · exact .inl ⟨a, h₁, h₂⟩
+    · exact .inr ⟨a, h₁, h₂⟩
 
-theorem all_own {args : List Arg} (h : args.all (·.isOwn) = true) : args.filterMap (·.loan?) = [] := by
-  rw [List.filterMap_eq_nil_iff]
-  intro a ha
+theorem passed_loans {isCaptured : Bool} {args : List Arg} {params : List Param} {ch rd : List Place} (hp : Passed c isCaptured s args params ch rd) :
+    (∀ p ∈ ch, (⟨.changes, p⟩ : Loan) ∈ captured args) ∧ (∀ p ∈ rd, ∃ k, (⟨k, p⟩ : Loan) ∈ captured args) ∧ ∀ l ∈ captured args, l.place ∈ ch ++ rd := by
+  have more : ∀ {l : Loan} {arg : Arg} {args : List Arg}, l ∈ captured args → l ∈ captured (arg :: args) := fun h => by
+    obtain ⟨a, h₁, h₂⟩ := mem_captured.mp h; exact mem_captured.mpr ⟨a, List.mem_cons_of_mem _ h₁, h₂⟩
+  induction hp with
+  | nil => exact ⟨by simp, by simp, by simp [captured]⟩
+  | own _ _ ih | const _ _ _ ih =>
+    refine ⟨fun p h => more (ih.1 p h), fun p h => (ih.2.1 p h).imp fun _ h => more h, fun l hl => ?_⟩
+    obtain ⟨a, h₁, h₂⟩ := mem_captured.mp hl
+    rcases List.mem_cons.mp h₁ with rfl | h₁
+    · simp [Arg.loan?, Arg.seen?] at h₂
+    · exact ih.2.2 l (mem_captured.mpr ⟨a, h₁, h₂⟩)
+  | @«mut» place _ args₀ _ _ _ _ _ _ _ _ _ ih | @lend place _ args₀ _ _ _ _ _ _ _ ih =>
+    refine ⟨fun p h => ?_, fun p h => (ih.2.1 p h).imp fun _ h => more h, fun l hl => ?_⟩
+    · rcases List.mem_cons.mp h with rfl | h
+      · first | exact mem_captured.mpr ⟨.mut p, List.mem_cons_self, .inl rfl⟩ | exact mem_captured.mpr ⟨.lend p, List.mem_cons_self, .inl rfl⟩
+      · exact more (ih.1 p h)
+    · obtain ⟨a, h₁, h₂⟩ := mem_captured.mp hl
+      rcases List.mem_cons.mp h₁ with rfl | h₁
+      · simp [Arg.loan?, Arg.seen?] at h₂; subst h₂; simp
+      · exact List.mem_cons_of_mem _ (ih.2.2 l (mem_captured.mpr ⟨a, h₁, h₂⟩))
+  | @read place _ _ _ _ _ _ _ _ _ ih | @view place _ _ _ _ _ _ _ _ _ _ ih =>
+    refine ⟨fun p h => more (ih.1 p h), fun p h => ?_, fun l hl => ?_⟩
+    · rcases List.mem_cons.mp h with rfl | h
+      · first | exact ⟨.changes, mem_captured.mpr ⟨.lend p, List.mem_cons_self, .inl rfl⟩⟩ | exact ⟨.like, mem_captured.mpr ⟨.borrow (.read p), List.mem_cons_self, .inr rfl⟩⟩
+      · exact (ih.2.1 p h).imp fun _ h => more h
+    · obtain ⟨a, h₁, h₂⟩ := mem_captured.mp hl
+      rcases List.mem_cons.mp h₁ with rfl | h₁
+      · simp [Arg.loan?, Arg.seen?] at h₂; subst h₂; simp
+      · have := ih.2.2 l (mem_captured.mpr ⟨a, h₁, h₂⟩)
+        simp only [List.mem_append, List.mem_cons] at this ⊢
+        exact this.imp (fun h => h) .inr
+
+theorem all_own {args : List Arg} (h : args.all (·.isOwn) = true) : captured args = [] := by
+  rw [List.eq_nil_iff_forall_not_mem]
+  intro l hl
+  obtain ⟨a, ha, h'⟩ := mem_captured.mp hl
   have := List.all_eq_true.mp h a ha
-  cases a <;> simp_all [Arg.isOwn, Arg.loan?]
+  cases a <;> simp_all [Arg.isOwn, Arg.loan?, Arg.seen?]
 
 /-- To make a function without a name. -/
 theorem closure_sound (h : Inv c extra m s) {t : Nat} (hk : (c.var t).kind = .owned ∨ (c.var t).kind = .borrowed ∧ c.counted (c.var t).ty = false) {symbol : String}
-    {args : List Arg} {params : List Param} (n : Nat → Int) (hc : give c true s args params = .ok s') :
-    ValueSound c extra m s' t (captured c t args) (m.value c n t (.closure symbol args)) := by
+    {args : List Arg} {params : List Param} (n : Nat → Int) (hc : give c true s args params = .ok s')
+    (hlt : (c.var t).isLent = true ∨ args.all (·.seen?.isNone) = true) :
+    ValueSound c extra m s' t (captured args) (m.value c n t (.closure symbol args)) := by
   obtain ⟨⟨s₁, ch, rd⟩, hc, ha⟩ := ok_bind hc
   obtain ⟨_, ha, hs⟩ := ok_bind ha
   cases ok_pure hs
   obtain ⟨_, hp⟩ := pass_state hc
   obtain ⟨he, hok⟩ := pass_sound h n hc
   obtain ⟨h₁, h₂, h₃⟩ := apart_ok ha
-  obtain ⟨hl₁, hl₂⟩ := passed_loans hp rfl
-  replace hl₁ : ∀ p ∈ ch ++ rd, (⟨.changes, p⟩ : Loan) ∈ captured c t args := fun p hp => List.mem_append_left _ (hl₁ p hp)
+  obtain ⟨hl₁, hl₂, hl₃⟩ := passed_loans hp
   have hnp : c.isPointer t = false := by rcases hk with hk | ⟨hk, _⟩ <;> simp [Context.isPointer, hk]
   refine ValueSound.bind (fun e h' => ?_) ?_
   · rcases run_error h' with h' | ⟨⟨m₁, vs₀⟩, hv, h'⟩
@@ -98,7 +122,7 @@ theorem closure_sound (h : Inv c extra m s) {t : Nat} (hk : (c.var t).kind = .ow
       have hroots : ∀ p ∈ ch ++ rd, ∀ x, p.root = some x → Usable s' x := fun p hp x hx => by
         obtain ⟨_, hr⟩ := h₂ p hp; obtain ⟨_, _, hr', hu, _⟩ := read_ok hr; rw [hx] at hr'; cases hr'; exact hu
       rcases run_error h' with h' | ⟨_, _, h'⟩
-      · exact (looks_sound hI (Less.refl s') hp h₁ h₂ h₃ hl₁ hroots hg).1 e h'
+      · exact (looks_sound hI (Less.refl s') hp h₁ h₂ h₃ ⟨hl₁, hl₂⟩ hroots hg).1 e h'
       · exact (run_no_error h').elim
   · rintro ⟨m₁, vs⟩ hv
     obtain ⟨⟨m₂, vs₀⟩, hv₀, hv⟩ := run_ok hv
@@ -106,8 +130,8 @@ theorem closure_sound (h : Inv c extra m s) {t : Nat} (hk : (c.var t).kind = .ow
     cases run_pure hv
     obtain ⟨hI, hpend, hg⟩ := hok _ vs₀ hv₀
     -- What is true in every state that knows less.
-    have gifts : ∀ s₀, Less c s' s₀ → (∀ p ∈ ch ++ rd, ∀ x, p.root = some x → Usable s₀ x) → Gifts c m₁ s₀ (captured c t args) true ch rd args vs ∧ _ :=
-      fun s₀ h₀ hr => (looks_sound hI h₀ hp h₁ h₂ h₃ hl₁ hr hg).2 vs hvs
+    have gifts : ∀ s₀, Less c s' s₀ → (∀ p ∈ ch ++ rd, ∀ x, p.root = some x → Usable s₀ x) → Gifts c m₁ s₀ (captured args) true ch rd args vs ∧ _ :=
+      fun s₀ h₀ hr => (looks_sound hI h₀ hp h₁ h₂ h₃ ⟨hl₁, hl₂⟩ hr hg).2 vs hvs
     have hroots' : ∀ p ∈ ch ++ rd, ∀ x, p.root = some x → Usable s' x := fun p hp x hx => by
       obtain ⟨_, hr⟩ := h₂ p hp; obtain ⟨_, _, hr', hu, _⟩ := read_ok hr; rw [hx] at hr'; cases hr'; exact hu
     obtain ⟨g₀, hocc⟩ := gifts s' (Less.refl s') hroots'
@@ -119,7 +143,7 @@ theorem closure_sound (h : Inv c extra m s) {t : Nat} (hk : (c.var t).kind = .ow
     by_cases hown : (args.all (·.isOwn) && !(c.var t).isLent) = true
     · -- It has only what it owns, and is on the heap.
       obtain ⟨hown', hlent⟩ := Bool.and_eq_true_iff.mp hown
-      have hnone : captured c t args = [] := by simp at hlent; simp [captured, all_own hown', hlent]
+      have hnone : captured args = [] := all_own hown'
       have hd : (V.cons (.code symbol) (ofList vs)).isData = true := by
         simp only [V.isData, Bool.true_and]
         refine data_ofList fun v hv => ?_
@@ -141,7 +165,10 @@ theorem closure_sound (h : Inv c extra m s) {t : Nat} (hk : (c.var t).kind = .ow
         · simp [hk]
         · simp only [hk, reduceCtorEq, if_false, Nat.add_zero]
           rw [(isBits_spec (hbits hnp hcn)).2 a]; rfl
-      · obtain ⟨g, _⟩ := gifts s₀ h₀ fun p hp x hx => hr _ (hl₁ p hp) x hx
+      · obtain ⟨g, _⟩ := gifts s₀ h₀ fun p hp x hx => by
+          rcases List.mem_append.mp hp with hp | hp
+          · exact hr _ (hl₁ p hp) x hx
+          · obtain ⟨_, hk⟩ := hl₂ p hp; exact hr _ hk x hx
         have haddrs : (V.cons (.code symbol) (ofList vs)).addrs = vs.flatMap (·.addrs) := by simp [V.addrs, addrs_ofList]
         have hI₀ := hI.less h₀
         have hfree : ∀ a ∈ (V.cons (.code symbol) (ofList vs)).addrs, ∀ b, Points c m₁ b a → (c.core m₁ s₀).Free b := by
@@ -149,23 +176,31 @@ theorem closure_sound (h : Inv c extra m s) {t : Nat} (hk : (c.var t).kind = .ow
           rw [haddrs] at ha
           obtain ⟨w, h₁, h₂, _⟩ := g.opens a ha
           cases h₁.points.unique hI₀.counts hb; exact h₂
-        refine ⟨fun h => (by rw [hnp] at h; cases h), fun _ => .inr ?_, hbits, hr, fun a ha => ?_, by rw [haddrs]; exact g.self, fun u hu => ?_, seen_of hI₀.toInv₀ hfree,
+        refine ⟨fun h => (by rw [hnp] at h; cases h), fun _ => ?_, hbits, hr, fun a ha => ?_, by rw [haddrs]; exact g.self, fun u hu => ?_, seen_of hI₀.toInv₀ hfree,
           fun h => by rw [hnp] at h; cases h⟩
-        · cases hlent : (c.var t).isLent with
-          | true => exact ⟨⟨none, []⟩, List.mem_append_right _ (by simp [hlent])⟩
-          | false =>
-          simp only [hlent, Bool.not_false, Bool.and_true, List.all_eq_true, Classical.not_forall] at hown
-          obtain ⟨arg, harg, hno⟩ := hown
-          have hin : ∃ l, arg.loan? = some l := by
-            cases arg with
-            | own => simp [Arg.isOwn] at hno
-            | «mut» p | lend p => exact ⟨_, rfl⟩
-            | borrow => exact absurd harg (no_borrow hp _)
-          obtain ⟨l, hl⟩ := hin
-          have hmem := List.mem_filterMap.mpr ⟨arg, harg, hl⟩
-          have := (hl₂ l hmem).1
-          obtain ⟨k, p⟩ := l; dsimp only at this; subst this
-          exact ⟨p, List.mem_append_left _ hmem⟩
+        · by_cases hchange : ∃ p, (⟨.changes, p⟩ : Loan) ∈ captured args
+          · exact .inr hchange
+          · refine .inl (.inr ⟨?_, ?_⟩)
+            · -- Otherwise it would be on the heap.
+              cases hlent : (c.var t).isLent with
+              | true => rfl
+              | false =>
+                exfalso
+                have hnone := hlt.resolve_left (by simp [hlent])
+                simp only [hlent, Bool.not_false, Bool.and_true, List.all_eq_true, Classical.not_forall] at hown
+                obtain ⟨arg, harg, hno⟩ := hown
+                have hnone := List.all_eq_true.mp hnone arg harg
+                cases arg with
+                | own => simp [Arg.isOwn] at hno
+                | «mut» p | lend p => exact hchange ⟨p, mem_captured.mpr ⟨_, harg, .inl rfl⟩⟩
+                | borrow i =>
+                  cases i with
+                  | read p => simp [Arg.seen?] at hnone
+                  | const => exact absurd harg (no_const hp _ _)
+            · rw [haddrs, List.eq_nil_iff_forall_not_mem]
+              intro a ha
+              obtain ⟨_, _, _, p, hp', _⟩ := g.opens a ha
+              exact hchange ⟨p, hl₁ p hp'⟩
         · rw [haddrs] at ha
           obtain ⟨w, h₁, _⟩ := g.opens a ha; exact ⟨w, h₁⟩
         · have hall : u ∈ allSeen true args vs ∨ u.refs = [] := by
@@ -182,13 +217,13 @@ theorem closure_sound (h : Inv c extra m s) {t : Nat} (hk : (c.var t).kind = .ow
           · refine (g.sources u hall).imp (fun h => h) fun ⟨w, h₁, _⟩ => ⟨w, h₁.all fun a ha b hb => h₁.self a (by simpa [V.addrs] using ha) b hb⟩
           · exact .inl hall
 where
-  no_borrow : ∀ {args : List Arg} {params : List Param} {ch rd : List Place}, Passed c true s' args params ch rd → ∀ i, Arg.borrow i ∉ args := by
+  no_const : ∀ {args : List Arg} {params : List Param} {ch rd : List Place}, Passed c true s' args params ch rd → ∀ k ty, Arg.borrow (.const k ty) ∉ args := by
     intro args params ch rd hp
     generalize hcap : true = isCaptured at hp
     induction hp with
     | nil => simp
-    | const _ h | read _ h => rw [← hcap] at h; cases h
-    | own _ _ ih | «mut» _ _ _ _ _ _ ih | lend _ _ _ _ ih | view _ _ _ _ _ ih => intro i; simpa using ih i
+    | const _ h => rw [← hcap] at h; cases h
+    | own _ _ ih | «mut» _ _ _ _ _ _ ih | lend _ _ _ _ ih | view _ _ _ _ _ ih | read _ _ _ _ ih => intro k ty; simpa using ih k ty
 
 theorem plain_sound (h : Inv c extra m s) {i : Input} {llvm : String} (hc : Mir.plain c s i = .ok (s', llvm)) : (∀ e, m.input c i = .error e → e ≠ .memory) ∧ Inv c extra m s' := by
   obtain ⟨⟨s₁, ty⟩, h₁, h₂⟩ := ok_bind hc
@@ -224,12 +259,13 @@ theorem value_sound (h : Inv c extra m s) {t : Nat} {v : Value} (hlent : (c.var 
     obtain ⟨_, hk, hc⟩ := ok_bind hc
     obtain ⟨ty, h₁, hc⟩ := ok_bind hc
     obtain ⟨_, _, hc⟩ := ok_bind hc
+    obtain ⟨_, hlt, hc⟩ := ok_bind hc
     obtain ⟨s₁, h₂, hc⟩ := ok_bind hc
     have hc := ok_pure hc
     simp only [Prod.mk.injEq] at hc
     obtain ⟨rfl, rfl⟩ := hc
     obtain ⟨x, _, hr, _⟩ := read_ok h₁
-    have := borrow_sound h (by simpa using ok_unless hk) h₁ h₂ hr
+    have := borrow_sound h (by simpa using ok_unless hk) h₁ h₂ (by simpa using ok_unless hlt) hr
     simp only [borrowed, hr]; exact this
   | address place =>
     obtain ⟨_, hk, hc⟩ := ok_bind hc
@@ -385,9 +421,10 @@ theorem value_sound (h : Inv c extra m s) {t : Nat} {v : Value} (hlent : (c.var 
     obtain ⟨_, hk, hc⟩ := ok_bind hc
     split at hc
     · obtain ⟨_, _, hc⟩ := ok_bind hc
+      obtain ⟨_, hlt, hc⟩ := ok_bind hc
       obtain ⟨s₁, h₁, hc⟩ := ok_bind hc
       cases ok_pure hc
-      exact closure_sound h (mine (ok_unless hk)) n h₁
+      exact closure_sound h (mine (ok_unless hk)) n h₁ (by simpa only [Bool.or_eq_true] using ok_unless hlt)
     · cases hc
 
 /-- What the checker has looked at when a variable gets a value. -/

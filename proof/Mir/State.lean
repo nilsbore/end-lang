@@ -202,7 +202,7 @@ theorem ok_mapError {α : Type} {x : Checked α} {f : String → String} {b : α
 
 /-- What the checker has looked at when it lets somebody read a place. -/
 theorem read_ok {s : State} {place : Place} {ty : Nat} (h : Mir.read c s place = .ok ty) :
-    ∃ id known, place.root = some id ∧ Usable s id ∧ (place.path = [] ∨ s.carries place = false) ∧ walk c s id place.path.reverse = .ok (ty, known) := by
+    ∃ id known, place.root = some id ∧ Usable s id ∧ (place.path = [] ∨ s.carries place = false ∧ c.isLent place = false) ∧ walk c s id place.path.reverse = .ok (ty, known) := by
   unfold Mir.read at h
   split at h
   · cases h
@@ -219,7 +219,7 @@ theorem read_ok {s : State} {place : Place} {ty : Nat} (h : Mir.read c s place =
           refine ⟨id, known, hr, ⟨by simpa using h₁, by simpa using h₂⟩, ?_, by rw [h₃]; simp_all⟩
           cases hp : place.path with
           | nil => exact .inl rfl
-          | cons s p => right; simpa [hp] using h₅
+          | cons s p => right; simpa [hp, Context.isLent, hr] using h₅
 
 /-! ## What comes from what -/
 
@@ -444,6 +444,16 @@ theorem look_ok {s s' : State} {place : Place} (h : look c s place = .ok s') : L
   have hl := less_shared (c := c) s₁ place
   have hq : Quiet s₁ place .read := by split at h₄; exact h₄.toRead; exact h₄
   exact ⟨h₃.trans hl, ⟨hq.weaken hl, fun q hq => ⟨shared_alone hq, by nofun⟩, by nofun⟩, fun x hx => h₅ x hx, fun hc => by rw [if_pos hc] at h₄; exact h₄.weaken hl⟩
+
+/-- Nobody changes a function that is lent. -/
+theorem write_lent {s : State} {place : Place} {ty : Nat} (h : Mir.write c s place = .ok ty) : c.isLent place = false := by
+  unfold Mir.write at h
+  split at h
+  · cases h
+  · rename_i id hr
+    obtain ⟨hn, _⟩ := ok_if h
+    simp only [Context.onlyReads, Bool.or_eq_true, not_or, Bool.not_eq_true] at hn
+    simp [Context.isLent, hr, hn.2]
 
 theorem change_ok {s s' : State} {place : Place} (h : change c s place = .ok s') : Less c s s' ∧ Clear s' place .write ∧ ∀ x, place.mentions x = true → Usable s' x := by
   unfold change at h

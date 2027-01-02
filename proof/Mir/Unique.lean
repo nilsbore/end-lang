@@ -169,7 +169,7 @@ theorem pointer_data (h : Inv₀ c extra m s) {place : Place} {ty : Nat} (hread 
   rcases hcar with hpath | hcar
   · rw [hpath] at hfit; cases hfit
     have := holds_start.mp hh; rw [hv] at this; cases this; rfl
-  · exact h.is_data hr hcar hu hp hv
+  · exact h.is_data hr hcar.1 hcar.2 hu hp hv
 
 /-- There is no pointer in bits. -/
 theorem no_pointer {i a : Nat} {p : List Step} {v : V} (hv : m.loc i = some v) (hb : ∀ a, occ a v = 0) (hh : Holds m (home i) p (.ref a)) : False := by
