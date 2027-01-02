@@ -21,11 +21,31 @@ use std::sync::Arc;
 pub struct TypeParam {
     pub name: Arc<str>,
     pub is_size: bool,
+    /// As in `for F: (A) -> B`.
+    pub is_function: bool,
+}
+
+/// `dyn (A) -> B`
+fn is_any_function(ty: &Type) -> bool {
+    matches!(ty, Type::Dyn(inner) if matches!(inner.0, Type::Func(..))) || matches!(ty, Type::Func(..))
+}
+
+/// Whether this asks for a function.
+fn is_function(ty: &Type) -> bool {
+    match ty {
+        Type::Func(..) => true,
+        Type::Intersection(a, b) => is_function(&a.0) || is_function(&b.0),
+        _ => false,
+    }
 }
 
 impl TypeParam {
+    fn param(&self, index: usize) -> Param {
+        Param { index, name: self.name.clone(), is_function: self.is_function }
+    }
+
     pub fn of(param: &GenericParam) -> Self {
-        TypeParam { name: param.name.clone(), is_size: param.is_size }
+        TypeParam { name: param.name.clone(), is_size: param.is_size, is_function: param.is_function() }
     }
 }
 
@@ -228,7 +248,7 @@ impl<'a> Resolver<'a> {
     fn fill(&mut self, symbol: Symbol, args: &mut Vec<Ty>) {
         let defaults = self.default_types(symbol);
         let is_trait = matches!(symbol, Symbol::Trait(_));
-        let mut all: Vec<Ty> = is_trait.then(|| Ty::Param(Param { index: SELF, name: "Self".into() })).into_iter().collect();
+        let mut all: Vec<Ty> = is_trait.then(|| Ty::Param(Param { index: SELF, name: "Self".into(), is_function: false })).into_iter().collect();
         all.append(args);
         for default in &defaults[all.len()..] {
             let next = default.as_ref().map_or(Ty::Error, |ty| ty.subst(&all));
@@ -263,7 +283,7 @@ impl<'a> Resolver<'a> {
         // Mistakes are reported where it is defined.
         let mut resolver = Resolver::new(names, module, &scope);
         resolver.filling = [&self.filling[..], &[symbol]].concat();
-        resolver.params = params.iter().map(|param| TypeParam { name: param.name.as_str().into(), is_size: names::is_size(param) }).collect();
+        resolver.params = params.iter().map(|param| TypeParam { name: param.name.as_str().into(), is_size: names::is_size(param), is_function: is_function(&param.ty.0) }).collect();
         let found: Vec<_> = params.iter().map(|param| param.default_type.as_ref().map(|ty| resolver.arg(ty, names::is_size(param)))).collect();
         self.is_cyclic |= resolver.is_cyclic;
         self.filled.insert(symbol, found.clone());
@@ -301,7 +321,7 @@ impl<'a> Resolver<'a> {
     pub fn function_param(&mut self, ty: &Spanned<Type>) -> Ty {
         match &ty.0 {
             Type::Permission(permission, inner)
-                if permission.kind == PermissionKind::Mut && !matches!(inner.0, Type::Func(..)) =>
+                if permission.kind == PermissionKind::Mut && !is_any_function(&inner.0) =>
             {
                 if let Some((_, span)) = permission.origins.first() {
                     self.error("only a result can say what it borrows from", span);
@@ -404,6 +424,12 @@ impl<'a> Resolver<'a> {
                 self.value(&(ty.clone(), span.clone()));
                 parts.failed = true;
             }
+            Type::Dyn(inner) if matches!(inner.0, Type::Func(..)) => {
+                let Type::Func(params, result) = &inner.0 else { unreachable!("it was just looked at") };
+                let params = params.iter().map(|ty| self.function_param(ty)).collect();
+                let result = Box::new(self.value(result));
+                self.set_base(parts, Ty::Func(params, result), span);
+            }
             Type::Dyn(inner) => {
                 let mut found = Parts::default();
                 self.parts(inner, &mut found);
@@ -459,8 +485,14 @@ impl<'a> Resolver<'a> {
                 self.set_base(parts, Ty::Tuple(items), span);
             }
             Type::Func(params, result) => {
+                let is_bound = self.is_bound;
                 let params = params.iter().map(|ty| self.function_param(ty)).collect();
                 let result = Box::new(self.value(result));
+                if !is_bound {
+                    self.error(format!("each function has a type of its own, and `{}` is only what a parameter or result asks for. Write `dyn {0}` for any of them, which are on the heap", ty), span);
+                    parts.failed = true;
+                    return;
+                }
                 self.set_base(parts, Ty::Func(params, result), span);
             }
             Type::Struct(fields) => {
@@ -528,7 +560,7 @@ impl<'a> Resolver<'a> {
                 if let (None, true, Some(Symbol::Const(id))) = (index, is_size, found) {
                     return self.constant_size(id, name, &ty.1);
                 }
-                index.map(|index| Ty::Param(Param { index, name: self.params[index].name.clone() }))
+                index.map(|index| Ty::Param(self.params[index].param(index)))
             }
             _ => None,
         };
@@ -595,7 +627,7 @@ impl<'a> Resolver<'a> {
                 parts.failed = true;
                 return;
             }
-            let param = Param { index, name: self.params[index].name.clone() };
+            let param = self.params[index].param(index);
             self.set_base(parts, Ty::Param(param), span);
             0
         } else {
@@ -688,11 +720,15 @@ impl<'a> Resolver<'a> {
         match &ty.0 {
             // Not a variable with a function, but a function that can change what it captured.
             Type::Permission(Permission { kind: PermissionKind::Mut, .. }, inner)
-                if matches!(inner.0, Type::Func(..)) =>
+                if is_any_function(&inner.0) =>
             {
                 (Ty::held(Hold::Mut, self.value(inner)), None)
             }
-            Type::Permission(permission, inner) => (self.value(inner), Some(permission.clone())),
+            Type::Permission(permission, inner) => match self.value(inner) {
+                // The same for a type parameter that stands for one.
+                ty @ Ty::Param(Param { is_function: true, .. }) if permission.kind == PermissionKind::Mut => (Ty::held(Hold::Mut, ty), None),
+                ty => (ty, Some(permission.clone())),
+            },
             _ => (self.value(ty), None),
         }
     }
@@ -723,7 +759,8 @@ impl<'a> Resolver<'a> {
             }
             _ => false,
         };
-        let is_fine = parts.iter().any(is_trait) && parts.iter().all(|ty| is_trait(ty) || matches!(ty, Type::Struct(_)));
+        // A function is known by what it takes and gives, as if that was a trait.
+        let is_fine = parts.iter().any(|ty| is_trait(ty) || is_function(ty)) && parts.iter().all(|ty| is_trait(ty) || matches!(ty, Type::Struct(_) | Type::Func(..)));
         is_fine.then_some((ty, permission))
     }
 
@@ -755,7 +792,7 @@ impl<'a> Resolver<'a> {
 
     /// The bound of the type parameter at this position.
     fn bound(&mut self, index: usize, ty: &Spanned<Type>) -> Bound {
-        self.bound_of(Ty::Param(Param { index, name: self.params[index].name.clone() }), ty)
+        self.bound_of(Ty::Param(self.params[index].param(index)), ty)
     }
 
     fn bound_of(&mut self, param: Ty, ty: &Spanned<Type>) -> Bound {
@@ -799,7 +836,7 @@ impl<'a> Resolver<'a> {
             if self.params.iter().any(|param| *param.name == *arg.name) {
                 self.error(format!("type parameter `{}` is repeated", arg.name), &arg.name_span);
             }
-            self.params.push(TypeParam { name: arg.name.as_str().into(), is_size: matches!(arg.ty.0, Type::AnySize) });
+            self.params.push(TypeParam { name: arg.name.as_str().into(), is_size: matches!(arg.ty.0, Type::AnySize), is_function: is_function(&arg.ty.0) });
         }
         args.iter()
             .enumerate()
@@ -822,7 +859,7 @@ impl<'a> Resolver<'a> {
     /// What each field of a type provides. That is no claim about the type itself.
     fn part_bound(&mut self, ty: &Spanned<Type>) -> Bound {
         let claims = std::mem::take(&mut self.claims);
-        self.params.push(TypeParam { name: "a part".into(), is_size: false });
+        self.params.push(TypeParam { name: "a part".into(), is_size: false, is_function: false });
         let bound = self.bound(self.params.len() - 1, ty);
         self.params.pop();
         self.claims = claims;
@@ -1099,9 +1136,13 @@ impl<'a> Resolver<'a> {
                         Some(_) => format!("{} of {}", written.0, item.name).into(),
                         None => written.0.to_string().into(),
                     };
-                    let ty = Ty::Param(Param { index: self.params.len() + unnamed.len(), name: name.clone() });
+                    let ty = Ty::Param(Param { index: self.params.len() + unnamed.len(), name: name.clone(), is_function: is_function(&written.0) });
                     unnamed.push((name, written));
-                    (ty, permission)
+                    match permission {
+                        // Not a variable with a function, but a function that can change what it captured.
+                        Some(Permission { kind: PermissionKind::Mut, .. }) if is_function(&written.0) => (Ty::held(Hold::Mut, ty), None),
+                        permission => (ty, permission),
+                    }
                 }
                 None => self.permitted(&item.ty),
             };
@@ -1121,7 +1162,7 @@ impl<'a> Resolver<'a> {
         }
         // They are never in the scope, where these names mean the traits.
         for (name, ty) in unnamed {
-            let bound = self.bound_of(Ty::Param(Param { index: generics.len(), name: name.clone() }), ty);
+            let bound = self.bound_of(Ty::Param(Param { index: generics.len(), name: name.clone(), is_function: is_function(&ty.0) }), ty);
             let written = Written { module: self.module, span: ty.1.clone() };
             generics.push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: true, written, default: None });
         }
@@ -1139,7 +1180,7 @@ impl<'a> Resolver<'a> {
             if let Some(problem) = problem {
                 self.error(problem, &func.rtn.1);
             } else {
-                result = Ty::Hidden(id, generics.iter().enumerate().map(|(index, param)| Ty::Param(Param { index, name: param.name.clone() })).collect());
+                result = Ty::Hidden(id, generics.iter().enumerate().map(|(index, param)| Ty::Param(param.param(index))).collect());
                 hides = Some(self.bound_of(result.clone(), &written));
             }
         }
@@ -1216,7 +1257,7 @@ fn with_defaults(generics: &[GenericParam]) -> Option<Vec<Ty>> {
     let mut all = Vec::new();
     for (index, param) in generics.iter().enumerate() {
         let next = param.default.as_ref().map(|ty| ty.subst(&all));
-        all.push(next.unwrap_or_else(|| Ty::Param(Param { index, name: param.name.clone() })));
+        all.push(next.unwrap_or_else(|| Ty::Param(param.param(index))));
     }
     (!all.iter().any(Ty::has_error)).then_some(all)
 }
@@ -1489,7 +1530,7 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
         }
         // Those without a name came last.
         if let Ty::Hidden(_, args) = &mut func.result {
-            *args = func.generics.iter().enumerate().map(|(index, param)| Ty::Param(Param { index, name: param.name.clone() })).collect();
+            *args = func.generics.iter().enumerate().map(|(index, param)| Ty::Param(param.param(index))).collect();
         }
         funcs.push(func);
     }
@@ -1568,7 +1609,7 @@ fn add_implicit_generics(module: usize, func: &mut FuncDef, types: &[String]) {
             continue;
         }
         let name: Arc<str> = written.trim_start_matches("mut ").into();
-        let ty = Ty::Param(Param { index: func.generics.len(), name: name.clone() });
+        let ty = Ty::Param(Param { index: func.generics.len(), name: name.clone(), is_function: false });
         let fields = std::mem::replace(&mut param.ty, ty);
         let bound = Bound { ty: Some(fields), traits: Vec::new() };
         let written = Written { module, span: param.span.clone() };
@@ -1663,7 +1704,7 @@ fn add_offer(
         resolver.error(format!("this says what `{0}` offers, but not to which types. Write `for T: type` or `for T: fields {0}` after it, or the type, as in `{0} & Person`", name), span);
         return None;
     };
-    let target = Ty::Param(Param { index, name: generics[index].name.clone() });
+    let target = Ty::Param(generics[index].param(index));
     let trait_ = for_self(trait_, &target);
     // Whoever takes it has the trait.
     if !generics[index].bound.traits.contains(&trait_) {

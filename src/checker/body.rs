@@ -1164,6 +1164,9 @@ impl<'a> BodyChecker<'a> {
         if let Some(count) = self.needed_params(expr, expected) {
             return self.calling(expr, count, expected);
         }
+        if let Some(asked) = self.asked_by_param(expected) {
+            return self.function_arg(expr, expected, &asked);
+        }
         let obligations = (self.obligations.len(), self.deciding.len());
         let value = self.expr(expr, Some(expected));
         if matches!(value.kind, ExprKind::Func(..) | ExprKind::Local(_)) {
@@ -1178,7 +1181,11 @@ impl<'a> BodyChecker<'a> {
     /// convert. `None` if that is not needed, or does not help.
     fn wrapped_function(&mut self, value: &Expr, expr: &Spanned<ast::Expr>, expected: &Ty, before: (usize, usize)) -> Option<Expr> {
         // A variable that changes something has another type.
-        let Ty::Func(own, _) = self.infer.shallow(&value.ty) else { return None };
+        if value.ty.is_changing() {
+            return None;
+        }
+        let Some(Ty::Func(own, _)) = self.infer.function_shape(&value.ty) else { return None };
+        let asked = self.asked_by_param(expected);
         let is_read = match value.kind {
             ExprKind::Func(id, _) => {
                 self.env.func(id).params.iter().all(|param| matches!(permissions::passing(param), permissions::Passing::Borrow))
@@ -1190,11 +1197,11 @@ impl<'a> BodyChecker<'a> {
             Ty::Held(Hold::Mut, inner) => self.infer.shallow(inner),
             _ => needed,
         };
-        let Ty::Func(params, _) = needed else { return None };
+        let Ty::Func(params, _) = asked.clone().unwrap_or(needed) else { return None };
         if !is_read || params.len() != own.len() || params.iter().any(|param| matches!(param, Ty::Held(Hold::MutParam, _))) {
             return None;
         }
-        if self.infer.attempt(|infer| infer.coerce(&value.ty, expected)) {
+        if asked.is_none() && self.infer.attempt(|infer| infer.coerce(&value.ty, expected)) {
             return None;
         }
         // The type arguments of the function are found again.
@@ -1219,9 +1226,17 @@ impl<'a> BodyChecker<'a> {
         let span = &function.1;
         // Nobody can write these names.
         let names: Vec<_> = (0..count).map(|index| (format!("{}", index), span.clone())).collect();
-        let args = names.iter().map(|name| {
+        let params = match expected {
+            Ty::Func(params, _) => &params[..],
+            _ => &[],
+        };
+        let args = names.iter().enumerate().map(|(index, name)| {
             let name = ast::QualifiedType { path: vec![name.clone()], type_args: Vec::new() };
-            (None, (ast::Expr::QualifiedIdent(name), span.clone()))
+            let value = (ast::Expr::QualifiedIdent(name), span.clone());
+            match params.get(index) {
+                Some(Ty::Held(Hold::MutParam, _)) => (None, (ast::Expr::Access(Box::new(value), ast::AccessOp::Mut), span.clone())),
+                _ => (None, value),
+            }
         });
         let body = ast::Expr::Call(Box::new(function.clone()), args.collect());
         let closure = ast::Closure {
@@ -1245,7 +1260,7 @@ impl<'a> BodyChecker<'a> {
             Ty::Held(Hold::Mut, inner) => self.infer.shallow(&inner),
             expected => expected,
         };
-        let Ty::Func(params, _) = expected else { return None };
+        let Ty::Func(params, _) = self.asked_by_param(&expected).unwrap_or(expected) else { return None };
         // Without the ones that have a default, if that is what is needed.
         let fits = def.rest.is_some() || (def.params.len() - def.defaults.len()..def.params.len()).contains(&params.len());
         fits.then_some(params.len())
@@ -1884,10 +1899,21 @@ impl<'a> BodyChecker<'a> {
     /// `x.dyn`, where something says which trait.
     fn dyn_(&mut self, value: &Spanned<ast::Expr>, span: &Span, hint: Option<&Ty>) -> Expr {
         let wanted = hint.map(|ty| self.infer.resolve(ty).unheld().clone());
+        let wanted_function = wanted.clone().filter(|ty| matches!(ty, Ty::Func(..)));
+        if let ast::Expr::Closure(closure) = &value.0 {
+            let any = || Ty::Func(closure.params.iter().map(|_| self.infer.fresh_any()).collect(), Box::new(self.infer.fresh_any()));
+            let hint = wanted_function.unwrap_or_else(any);
+            let made = self.expr(value, Some(&hint));
+            return self.stored(made);
+        }
+        let source = value;
         let value = self.expr(value, None);
         let value = self.stored(value);
         if value.ty.has_error() {
             return error_expr(span);
+        }
+        if let (Some(shape), false) = (self.infer.function_shape(&value.ty), matches!(wanted, Some(Ty::Dyn(_)))) {
+            return self.function_on_heap(source, value, &wanted_function.unwrap_or(shape), span);
         }
         let Some(ty @ Ty::Dyn(_)) = wanted else {
             let message = match wanted {
@@ -1911,6 +1937,31 @@ impl<'a> BodyChecker<'a> {
         let name = self.show(&ty);
         self.obligations.push(Obligation { ty: value.ty.clone(), bound, span: value.span.clone(), asked_by: (name, written), of_parts: None });
         Expr { kind: ExprKind::Dyn(Box::new(value)), ty, span: span.clone() }
+    }
+
+    /// `f.dyn`, which is `fn(x) => f(x)` on the heap.
+    fn function_on_heap(&mut self, source: &Spanned<ast::Expr>, value: Expr, shape: &Ty, span: &Span) -> Expr {
+        let Ty::Func(params, _) = shape else { unreachable!("{:?} is no function", shape) };
+        if let Ty::Func(..) = self.infer.shallow(&value.ty).unheld() {
+            // A function with a name is one already, without anything on the heap.
+            if let ExprKind::Func(..) = value.kind {
+                return value;
+            }
+            return self.failed(format!("this is a `{}` already. Leave out the `.dyn`", self.show(&value.ty)), span);
+        }
+        if let ExprKind::Local(_) = value.kind {
+            return self.calling(source, params.len(), shape);
+        }
+        // Nobody can write this name.
+        let name = "the function".to_string();
+        self.scoped(|checker| {
+            let (ty, at) = (value.ty.clone(), value.span.clone());
+            let id = checker.declare(name.clone(), ty);
+            let variable = unit_expr(ExprKind::Let(id, Box::new(value)), &at);
+            let function = ast::QualifiedType { path: vec![(name.clone(), at.clone())], type_args: Vec::new() };
+            let made = checker.calling(&(ast::Expr::QualifiedIdent(function), at), params.len(), shape);
+            Expr { ty: made.ty.clone(), kind: ExprKind::Block(vec![variable, made]), span: span.clone() }
+        })
     }
 
     /// `v[a..b]` borrows `v`. If that is a new value, the slice owns it.
@@ -2475,7 +2526,7 @@ impl<'a> BodyChecker<'a> {
                 let number = self.numbers;
                 self.numbers += 1;
                 closure.number = Some(number);
-                let args = args.iter().enumerate().map(|(index, param)| Ty::Param(Param { index, name: param.name.clone() })).collect();
+                let args = args.iter().enumerate().map(|(index, param)| Ty::Param(param.param(index))).collect();
                 let result = closure.result.clone();
                 Ty::Own(Box::new(OwnFunc { home, number, args, params, result }))
             }
@@ -2489,6 +2540,76 @@ impl<'a> BodyChecker<'a> {
     fn asked_function(&self, ty: &Ty) -> Option<Ty> {
         let asked = self.obligations.iter().rev().filter(|obligation| self.infer.shallow(&obligation.ty) == *ty);
         asked.filter_map(|obligation| obligation.bound.ty.clone()).map(|ty| self.infer.shallow(&ty)).find(|ty| matches!(ty, Ty::Func(..)))
+    }
+
+    /// The same for a parameter, which can be `mut`.
+    fn asked_by_param(&self, ty: &Ty) -> Option<Ty> {
+        match self.infer.shallow(ty) {
+            Ty::Held(Hold::Mut, inner) if matches!(self.infer.shallow(&inner), Ty::Meta(_)) => self.asked_function(&self.infer.shallow(&inner)),
+            ty @ Ty::Meta(_) => self.asked_function(&ty),
+            _ => None,
+        }
+    }
+
+    /// An argument for a parameter of any type that can be called like `asked`. It decides which type that is.
+    fn function_arg(&mut self, expr: &Spanned<ast::Expr>, expected: &Ty, asked: &Ty) -> Expr {
+        let Ty::Func(asked_params, _) = asked else { unreachable!("{:?} is no function", asked) };
+        let is_mut = self.infer.shallow(expected).is_changing();
+        let obligations = (self.obligations.len(), self.deciding.len());
+        let value = self.expr(expr, Some(expected));
+        if value.ty.has_error() {
+            self.infer.unify(self.infer.shallow(expected).unheld(), &Ty::Error);
+            return error_expr(&expr.1);
+        }
+        // A function with a name can be called without looking it up, and one in a variable can ask for less.
+        if matches!(value.kind, ExprKind::Func(..) | ExprKind::Local(_)) && !value.ty.is_changing() {
+            let is_named = matches!(value.kind, ExprKind::Func(..));
+            let fits = match self.infer.function_shape(&value.ty) {
+                Some(shape) if !is_named => self.infer.attempt(|infer| infer.coerce_functions(&shape, asked)),
+                _ => false,
+            };
+            let can_wrap = !fits && !asked_params.iter().any(|param| param.as_param().1);
+            if let Some(value) = Some(()).filter(|_| can_wrap).and_then(|_| self.wrapped_function(&value, expr, expected, obligations)) {
+                return value;
+            }
+        }
+        let problem = match self.infer.function_shape(&value.ty) {
+            _ if value.ty.is_changing() && !is_mut => None,
+            Some(shape) => Some(self.infer.coerce_functions(&shape, asked)),
+            None => Some(false),
+        };
+        let shown = |checker: &Self| {
+            let text = checker.show(asked);
+            let text = text.strip_prefix("dyn ").map(str::to_string).unwrap_or(text);
+            if is_mut { format!("mut {}", text) } else { text }
+        };
+        match problem {
+            None => self.only_called(&value),
+            Some(false) => {
+                let mut message = format!("expected `{}`, found {}", shown(self), self.described(&value.ty));
+                let result = match asked {
+                    Ty::Func(params, result) if params.is_empty() => Some(result),
+                    _ => None,
+                };
+                if result.map_or(false, |result| self.infer.attempt(|infer| infer.coerce(&value.ty, result))) {
+                    message += ". Write `fn() => ...` around it";
+                }
+                self.error(message, &value.span);
+            }
+            Some(true) => {
+                let ty = match self.infer.shallow(&value.ty) {
+                    Ty::Held(_, inner) => *inner,
+                    ty @ Ty::Named(..) => self.infer.function_shape(&ty).expect("it was just found"),
+                    ty => ty,
+                };
+                let place = self.infer.shallow(expected);
+                let place = if let Ty::Held(Hold::Mut, inner) = place { *inner } else { place };
+                self.infer.unify(&place, &ty);
+                return self.fit(value, expected);
+            }
+        }
+        self.infer.unify(self.infer.shallow(expected).unheld(), &Ty::Error);
+        error_expr(&expr.1)
     }
 
     /// `const f(x)`, which is like a function that uses nothing around it.
@@ -3385,7 +3506,7 @@ impl<'a> BodyChecker<'a> {
         let permission = match callee {
             Callee::Func(id, _) => &self.env.func(*id).result_permission,
             Callee::TraitMember { trait_, member, .. } => &self.env.trait_(trait_.id).members[*member].result_permission,
-            Callee::Value(_) => return false,
+            Callee::Value(..) => return false,
         };
         permission.as_ref().map_or(false, |found| matches!(found.kind, ast::PermissionKind::Ref | ast::PermissionKind::Mut))
     }
@@ -3939,7 +4060,7 @@ impl<'a> BodyChecker<'a> {
     /// A type parameter for the type of a field, whose variable this is.
     fn add_part(&mut self, field: LocalId, bound: Bound, whole: usize) -> Param {
         let name: std::sync::Arc<str> = offers::part_name(&self.frame.locals[field].name).into();
-        let part = Param { index: self.infer.generics.len(), name: name.clone() };
+        let part = Param { index: self.infer.generics.len(), name: name.clone(), is_function: false };
         let written = self.infer.generics[whole].written.clone();
         self.infer.generics.to_mut().push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: false, written, default: None });
         self.frame.locals[field].part = Some(part.clone());
@@ -3950,7 +4071,7 @@ impl<'a> BodyChecker<'a> {
     fn add_values(&mut self, variant: LocalId, whole: usize) -> Param {
         let whole = self.infer.generics[whole].clone();
         let name: std::sync::Arc<str> = offers::values_name(&self.frame.locals[variant].name).into();
-        let part = Param { index: self.infer.generics.len(), name: name.clone() };
+        let part = Param { index: self.infer.generics.len(), name: name.clone(), is_function: false };
         let each = whole.variants().cloned().unwrap_or_default();
         for _ in 0..2 {
             let parts = Some((PartsKind::Tuple, each.clone()));
@@ -4130,7 +4251,7 @@ impl<'a> BodyChecker<'a> {
             return message + ". Find out which one it is with `match`";
         }
         // Every iterator has these, so what to implement does not matter.
-        let of_iterators = |env: &Env, id: TraitId| ["Iterator", "HasMap", "HasZip", "HasFold", "HasOrder", "HasJoin"].iter().any(|name| env.prelude_trait(name) == Some(id));
+        let of_iterators = |env: &Env, id: TraitId| ["Iterator", "HasFilter", "HasTest", "HasMap", "HasZip", "HasFold", "HasOrder", "HasJoin"].iter().any(|name| env.prelude_trait(name) == Some(id));
         let env = self.env;
         let is_method = |id: &TraitId| env.trait_(*id).members.iter().any(|member| member.name == name);
         let mut shared = env.modules[PRELUDE].scope.values().filter_map(|symbol| match symbol {
@@ -4428,7 +4549,7 @@ impl<'a> BodyChecker<'a> {
     /// `N` of `for N: size`, which can be used like a constant.
     fn size_param(&self, name: &str) -> Option<Ty> {
         let index = self.infer.generics.iter().position(|param| param.is_size && *param.name == *name)?;
-        Some(Ty::Param(Param { index, name: self.infer.generics[index].name.clone() }))
+        Some(Ty::Param(self.infer.generics[index].param(index)))
     }
 
     /// When a type is used like a value, as in `Vec[T].new()`, the type and how it was written.
@@ -4561,19 +4682,11 @@ impl<'a> BodyChecker<'a> {
             return self.failed(message, &function.span);
         };
         let ty = Ty::Func(params.clone(), result.clone());
-        let function = if function.ty.is_changing() {
-            function
-        } else if is_own {
-            // Only the program knows which function it is. What follows only needs its parameters and its result.
-            let span = function.span.clone();
-            Expr { kind: ExprKind::Coerce(Box::new(function)), ty, span }
-        } else {
-            self.fit(function, &ty)
-        };
+        let function = if function.ty.is_changing() || is_own { function } else { self.fit(function, &ty) };
         let function = Box::new(function);
         let params: Vec<_> = params.iter().map(|ty| (None, ty.as_param().0.clone())).collect();
         let args = self.args("this function", &params, args, span, &Places::default());
-        Expr { kind: ExprKind::Call(Callee::Value(function), args), ty: *result, span: span.clone() }
+        Expr { kind: ExprKind::Call(Callee::Value(function, ty), args), ty: *result, span: span.clone() }
     }
 
     /// Match arguments with parameters. Named arguments can come in any order.
@@ -6917,7 +7030,7 @@ let method = &self.env.trait_(trait_).members[0].name;
             _ => "value".to_string(),
         };
         let name: std::sync::Arc<str> = offers::part_name(&shown).into();
-        let part_param = Param { index: self.infer.generics.len(), name: name.clone() };
+        let part_param = Param { index: self.infer.generics.len(), name: name.clone(), is_function: false };
         let bound = param.tuple().cloned().unwrap_or_default();
         self.infer.generics.to_mut().push(GenericParam { name, bound, parts: None, ..param });
         let ty = Ty::Param(part_param.clone());
@@ -8766,7 +8879,7 @@ struct Test {
 
 /// The type parameter for a tuple with the values of a variant, next to the one with references to them.
 fn own_values(part: &Param) -> Ty {
-    Ty::Param(Param { index: part.index + 1, name: part.name.clone() })
+    Ty::Param(Param { index: part.index + 1, name: part.name.clone(), is_function: part.is_function })
 }
 
 /// How a pattern gets the values that it takes apart.
@@ -9063,7 +9176,8 @@ fn type_before(known: &Known, ty: &Ty) -> Ty {
 fn called_here(closure: typed::Closure, span: &Span) -> Expr {
     let ty = closure.result.clone();
     let function = Expr { ty: Ty::Func(Vec::new(), Box::new(ty.clone())), kind: ExprKind::Closure(Box::new(closure)), span: span.clone() };
-    Expr { kind: ExprKind::Call(Callee::Value(Box::new(function)), Vec::new()), ty, span: span.clone() }
+    let shape = function.ty.clone();
+    Expr { kind: ExprKind::Call(Callee::Value(Box::new(function), shape), Vec::new()), ty, span: span.clone() }
 }
 
 /// The items and states of loops that this value needs.

@@ -70,6 +70,8 @@ impl Prim {
 pub struct Param {
     pub index: usize,
     pub name: Arc<str>,
+    /// Its bound is a function such as `(A) -> B`, so it can be copied like one.
+    pub is_function: bool,
 }
 
 impl PartialOrd for Param {
@@ -316,7 +318,7 @@ mod size_tests {
     /// Whatever is put in for the unknown part has to be found again.
     #[test]
     fn equations_are_solved() {
-        let param = |index: usize| Ty::Param(Param { index, name: ["N", "M", "K"][index].into() });
+        let param = |index: usize| Ty::Param(Param { index, name: ["N", "M", "K"][index].into(), is_function: false });
         let unknown = Ty::Meta(0);
         let of = |ty: &Ty| Polynomial::of(ty).unwrap();
         let number = |n: i128| Polynomial::number(n);
@@ -369,7 +371,9 @@ impl Ty {
         match ty {
             // These can always be copied, and nothing is borrowed twice.
             Ty::Prim(_) | Ty::Held(..) | Ty::Never | Ty::Error => ty,
-            Ty::Func(..) | Ty::Own(_) if hold != Hold::Mut => ty,
+            Ty::Func(..) | Ty::Param(Param { is_function: true, .. }) if hold != Hold::Mut => ty,
+            // It changes nothing, also where one that does would be fine.
+            Ty::Own(_) => ty,
             Ty::Tuple(_) if hold != Hold::Mut && ty.is_copied(&|_| false) => ty,
             ty => Ty::Held(hold, Box::new(ty)),
         }
@@ -378,7 +382,7 @@ impl Ty {
     /// Can always be copied, whatever is known about types with a name. `is_known` decides about the others.
     pub fn is_copied(&self, is_known: &dyn Fn(&Ty) -> bool) -> bool {
         match self {
-            Ty::Prim(_) | Ty::Never | Ty::Error | Ty::Func(..) | Ty::Own(_) | Ty::Held(Hold::Ref, _) => true,
+            Ty::Prim(_) | Ty::Never | Ty::Error | Ty::Func(..) | Ty::Own(_) | Ty::Param(Param { is_function: true, .. }) | Ty::Held(Hold::Ref, _) => true,
             Ty::Tuple(items) => items.iter().all(|item| item.is_copied(is_known)),
             ty => is_known(ty),
         }
@@ -619,6 +623,16 @@ pub struct GenericParam {
 }
 
 impl GenericParam {
+    /// Whether it stands for a function.
+    pub fn is_function(&self) -> bool {
+        matches!(self.bound.ty, Some(Ty::Func(..)))
+    }
+
+    /// As a type, if this is its position.
+    pub fn param(&self, index: usize) -> Param {
+        Param { index, name: self.name.clone(), is_function: self.is_function() }
+    }
+
     /// What each field provides, for `T: fields ToJson`.
     pub fn fields(&self) -> Option<&Bound> {
         self.parts.as_ref().filter(|(kind, _)| *kind == PartsKind::Fields).map(|(_, bound)| bound)
@@ -951,7 +965,7 @@ impl Env {
     pub fn is_borrowing(&self, ty: &Ty) -> bool {
         ty.any(&mut |ty| match ty {
             // A function can hold what it borrowed from the place where it was made.
-            Ty::Held(Hold::Ref, _) | Ty::Func(..) | Ty::Own(_) | Ty::Dyn(_) | Ty::Hidden(..) => true,
+            Ty::Held(Hold::Ref, _) | Ty::Func(..) | Ty::Own(_) | Ty::Param(Param { is_function: true, .. }) | Ty::Dyn(_) | Ty::Hidden(..) => true,
             Ty::Named(id, _) => self.borrowing.contains(id),
             Ty::Meet(meet) => meet.named.keys().any(|id| self.borrowing.contains(id)),
             _ => false,
@@ -1304,8 +1318,9 @@ impl Env {
                 items => format!("({})", list(items)),
             },
             Ty::Union(items) => items.iter().map(|ty| self.show(ty)).collect::<Vec<_>>().join(" | "),
-            Ty::Func(params, result) => format!("({}) -> {}", list(params), self.show(result)),
-            Ty::Own(own) => self.show(&own.shape()),
+            Ty::Func(params, result) => format!("dyn ({}) -> {}", list(params), self.show(result)),
+            // Nobody can write it, but this is what it is good for.
+            Ty::Own(own) => format!("({}) -> {}", list(&own.params), self.show(&own.result)),
             Ty::Param(param) => param.name.to_string(),
             Ty::Size(size) => size.to_string(),
             Ty::Sum(products, rest) => {

@@ -55,7 +55,10 @@ pub fn copyable(env: &Env, ty: &Ty) -> bool {
     match ty {
         Ty::Held(Hold::Mut, _) => false,
         Ty::Prim(_) | Ty::Func(..) | Ty::Own(_) | Ty::Held(..) | Ty::Never | Ty::Error => true,
-        Ty::Param(_) | Ty::Meta(_) | Ty::Size(_) | Ty::Sum(..) | Ty::Dyn(_) | Ty::Hidden(..) => false,
+        Ty::Param(param) => param.is_function,
+        // What others know is that it is a function.
+        Ty::Hidden(id, _) => matches!(env.func(*id).hides, Some(Bound { ty: Some(Ty::Func(..)), .. })),
+        Ty::Meta(_) | Ty::Size(_) | Ty::Sum(..) | Ty::Dyn(_) => false,
         Ty::Tuple(items) | Ty::Union(items) => items.iter().all(|ty| copyable(env, ty)),
         Ty::Named(id, _) if env.is_recursive(*id) => false,
         Ty::Named(..) | Ty::Meet(_) => {
@@ -1141,9 +1144,9 @@ impl<'a> Checker<'a> {
                 let member = &env.trait_(trait_.id).members[*member];
                 (member.params.iter().map(passing).collect(), &member.result_permission)
             }
-            Callee::Value(function) => {
+            Callee::Value(function, shape) => {
                 self.expr(function, Need::Read);
-                (function.ty.function_params().iter().map(value_passing).collect(), &None)
+                (shape.function_params().iter().map(value_passing).collect(), &None)
             }
         };
         let mut changed: Vec<(Path, &Span)> = Vec::new();
@@ -1178,7 +1181,7 @@ impl<'a> Checker<'a> {
                         let is_slice = match callee {
                             Callee::Func(id, _) => env.is_slice(&env.func(*id).params[*index].ty),
                             Callee::TraitMember { .. } => false,
-                            Callee::Value(_) => true,
+                            Callee::Value(..) => true,
                         };
                         if !is_slice {
                             let message = "this function could put another list in the place of this part, which has a fixed length. So its parameter has to be a `mut Slice[...]`, and not any type";
@@ -1223,7 +1226,7 @@ impl<'a> Checker<'a> {
                 let member = &self.env.trait_(trait_.id).members[*member];
                 (&member.params, &member.result_permission, &member.origins, &member.result)
             }
-            Callee::Value(_) => return self.env.is_referring(ty),
+            Callee::Value(..) => return self.env.is_referring(ty),
         };
         let is_named = |origins: &Vec<crate::ast::Place>| origins.iter().any(|place| params[index].name.as_ref() == Some(&place.root));
         (permission.is_some() || self.env.is_referring(result)) && origins.as_ref().map_or(true, is_named)
@@ -1234,7 +1237,7 @@ impl<'a> Checker<'a> {
         let (module, param) = match callee {
             Callee::Func(id, _) => (id.module, &self.env.func(*id).params[index]),
             Callee::TraitMember { trait_, member, .. } => (trait_.id.module, &self.env.trait_(trait_.id).members[*member].params[index]),
-            Callee::Value(_) => return,
+            Callee::Value(..) => return,
         };
         let note = match passed {
             Passing::Borrow => "it is only read, as this says",

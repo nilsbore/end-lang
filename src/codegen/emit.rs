@@ -387,7 +387,7 @@ impl<'a> ModuleWriter<'a> {
                 let params = params.map(|param| (self.program.known(&param.ty, args), passing(param)));
                 Signature {
                     params: params.collect(),
-                    lent: def.params.iter().map(|param| param.ty.is_changing()).collect(),
+                    lent: def.params.iter().map(|param| param.ty.subst(args).is_changing()).collect(),
                     result: self.program.known(&def.result, args),
                     gives_mut: is_mut(&def.result_permission),
                     is_value: false,
@@ -401,7 +401,7 @@ impl<'a> ModuleWriter<'a> {
                 let params = params.map(|param| (param.ty.subst(args).erased(), passing(param)));
                 Signature {
                     params: params.collect(),
-                    lent: member.params.iter().map(|param| param.ty.is_changing()).collect(),
+                    lent: member.params.iter().map(|param| param.ty.subst(args).is_changing()).collect(),
                     result: member.result.subst(args).erased(),
                     gives_mut: is_mut(&member.result_permission),
                     is_value: false,
@@ -445,7 +445,7 @@ impl<'a> ModuleWriter<'a> {
                 let params = graph.locals[..graph.params].iter();
                 Signature {
                     params: params.map(|local| (ty(local), passing(local))).collect(),
-                    lent: graph.locals[..graph.params].iter().map(|local| local.ty.is_changing()).collect(),
+                    lent: graph.locals[..graph.params].iter().map(|local| local.ty.subst(args).is_changing()).collect(),
                     result: ty(&graph.locals[graph.result()]),
                     gives_mut: false,
                     is_value: true,
@@ -468,7 +468,7 @@ impl<'a> ModuleWriter<'a> {
                         if let DynPart::Method(_) = part {
                             params[0].0 = boxed();
                         }
-                        Signature { lent: member.params.iter().map(|param| param.ty.is_changing()).collect(), ..plain(params, member.result.subst(&args).erased()) }
+                        Signature { lent: member.params.iter().map(|param| param.ty.subst(&args).is_changing()).collect(), ..plain(params, member.result.subst(&args).erased()) }
                     }
                 }
             }

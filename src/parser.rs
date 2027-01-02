@@ -1141,7 +1141,8 @@ impl Parser {
             Token::Ident(_) => Type::Ident(self.qualified_name("a type")?),
             Token::Dyn => {
                 self.advance();
-                Type::Dyn(Box::new(self.nested(Self::simple_type)?))
+                let inner = if self.at_function_type() { self.type_()? } else { self.nested(Self::simple_type)? };
+                Type::Dyn(Box::new(inner))
             }
             Token::LParen => {
                 self.advance();

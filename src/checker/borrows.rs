@@ -609,7 +609,7 @@ impl<'a> Builder<'a> {
                             _ => None,
                         },
                         Callee::TraitMember { trait_, .. } => Some(trait_.id),
-                        Callee::Value(_) => None,
+                        Callee::Value(..) => None,
                     };
                     if let (Some((_, Expr { kind: ExprKind::Access(AccessOp::Mut, place), .. })), true) = (args.first(), trait_.map_or(false, |id| self.env.is_in_place(id))) {
                         self.assigned(place);
@@ -872,23 +872,23 @@ impl<'a> Builder<'a> {
                 let origins = member.origins.as_ref().map(|origins| origins.iter().filter_map(position).collect());
                 (&member.params, &member.result_permission, origins)
             }
-            Callee::Value(_) => (&[], &None, None),
+            Callee::Value(..) => (&[], &None, None),
         };
         // What a function captured can be in its result. One that changes something is only used once
         // the call starts, so its arguments can use it too.
         let changing = match callee {
-            Callee::Value(function) if function.ty.is_changing() => Path::of(function),
+            Callee::Value(function, _) if function.ty.is_changing() => Path::of(function),
             _ => None,
         };
         let function = match callee {
-            Callee::Value(function) if changing.is_none() => {
+            Callee::Value(function, _) if changing.is_none() => {
                 let sources = self.value(function);
                 self.hold(sources)
             }
             _ => None,
         };
         let value_params = match callee {
-            Callee::Value(function) => function.ty.function_params(),
+            Callee::Value(_, shape) => shape.function_params(),
             _ => &[],
         };
         let is_mut = |index: usize| {
@@ -913,17 +913,17 @@ impl<'a> Builder<'a> {
         for held in held.iter().map(|(_, held)| *held).chain([function]) {
             self.release(held, span);
         }
-        if let (Some(path), Callee::Value(function)) = (&changing, callee) {
+        if let (Some(path), Callee::Value(function, _)) = (&changing, callee) {
             self.add(Event::Access(path.clone(), Access::Change, function.span.clone()));
             self.add(Event::Use(path.root, function.span.clone()));
         }
-        if let Callee::Value(callee) = callee {
+        if let Callee::Value(callee, shape) = callee {
             // It can keep its arguments in what it changes, if they are a `ref`.
             let stored = args.iter().zip(&held).filter(|((_, arg), _)| env.is_borrowing(&arg.ty));
             let stored: Vec<_> = stored.filter_map(|(_, (_, held))| held.map(Source::HeldToRead)).collect();
             if let Some(target) = changing.as_ref().map(|path| path.root).or(function) {
                 if callee.ty.is_changing() {
-                    self.keep_in(target, callee, stored, span);
+                    self.keep_in(target, callee, shape, stored, span);
                 }
             }
         }
@@ -933,7 +933,7 @@ impl<'a> Builder<'a> {
             let others: Vec<_> = others.filter_map(|(_, held)| held.map(Source::HeldToRead)).collect();
             let own = held.iter().find(|(other, _)| other == index).and_then(|(_, held)| *held);
             if let (true, Some(own)) = (arg.ty.is_changing(), own) {
-                self.keep_in(own, arg, others, span);
+                self.keep_in(own, arg, &arg.ty, others, span);
             }
         }
         // The function can put anything that it gets into something that it changes.
@@ -974,7 +974,7 @@ impl<'a> Builder<'a> {
             Callee::TraitMember { trait_, member, .. } => {
                 Inside::of_member(env, trait_.id, &env.trait_(trait_.id).members[*member])
             }
-            Callee::Value(_) => None,
+            Callee::Value(..) => None,
         };
         // What the variable holds, without a loan of the variable. Loans of what can be changed are such ones as well.
         let is_inside = |index: usize| {
@@ -991,7 +991,7 @@ impl<'a> Builder<'a> {
             Path::of(place).map(|path| Source::HeldToRead(path.root))
         };
         // These cannot be in the result.
-        let is_value = matches!(callee, Callee::Value(_));
+        let is_value = matches!(callee, Callee::Value(..));
         let changing_args: Vec<usize> = args
             .iter()
             .filter(|(index, arg)| arg.ty.is_changing() || is_value && is_mut(*index))
@@ -1017,7 +1017,7 @@ impl<'a> Builder<'a> {
         let declared = match callee {
             Callee::Func(id, _) => Some(&env.func(*id).result),
             Callee::TraitMember { trait_, member, .. } => Some(&env.trait_(trait_.id).members[*member].result),
-            Callee::Value(_) => None,
+            Callee::Value(..) => None,
         };
         // Without functions as arguments, or a trait that has some, all that a generic function has of a type parameter was there before too.
         let is_passed_on = is_unknown && !params.iter().any(|param| env.is_borrowing(&param.ty));
@@ -1103,11 +1103,12 @@ impl<'a> Builder<'a> {
     }
 
     /// A function can put something with loans into what it changes. `held` holds its own loans.
-    fn keep_in(&mut self, held: LocalId, function: &Expr, sources: Vec<Source>, span: &Span) {
-        let Ty::Held(_, ty) = &function.ty else { return };
-        let Ty::Func(params, _) = &**ty else { return };
+    fn keep_in(&mut self, held: LocalId, function: &Expr, shape: &Ty, sources: Vec<Source>, span: &Span) {
+        // For a type parameter, it could be anything.
+        let is_any = matches!(shape.unheld(), Ty::Param(_));
+        let params = shape.function_params();
         // Other parameters are only lent for the call, which was checked where it was made.
-        if sources.is_empty() || !params.iter().any(|ty| self.env.is_borrowing(ty)) {
+        if sources.is_empty() || !is_any && !params.iter().any(|ty| self.env.is_borrowing(ty)) {
             return;
         }
         self.add(Event::Keep(held, sources.clone()));

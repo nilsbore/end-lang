@@ -45,7 +45,7 @@ pub fn check(env: &Env, module: usize) -> Vec<Diagnostic> {
 /// With `def type C = A & B`, both can have a default for the same field.
 fn two_defaults(env: &Env, id: TypeId) -> Option<Diagnostic> {
     let def = env.type_(id);
-    let args: Vec<Ty> = def.generics.iter().enumerate().map(|(index, param)| Ty::Param(Param { index, name: param.name.clone() })).collect();
+    let args: Vec<Ty> = def.generics.iter().enumerate().map(|(index, param)| Ty::Param(param.param(index))).collect();
     let infer = Infer::new(env, &def.generics);
     let ty = Ty::Named(id, args);
     let names = infer.facts(&ty).fields.into_keys();

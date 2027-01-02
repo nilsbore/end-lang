@@ -796,6 +796,14 @@ impl Builder<'_, '_> {
             let is_lent = local.ty.subst(self.args).is_changing();
             let ty = self.intern(&local.ty)?;
             let kind = match value {
+                // Nothing changes this one, so the function gets a copy of it. That is not in the function itself, which would need the heap then.
+                ir::Argument::Mut(place) if local.ty.is_changing() && !is_lent => {
+                    let operand = ir::Operand::Place(place.clone(), ir::Mode::Borrow);
+                    let copy = self.give(&operand, ty)?;
+                    let copy = self.made(ty, Value::Use(copy));
+                    args.push(Arg::Mut(Place::local(copy)));
+                    Kind::Pointer
+                }
                 ir::Argument::Value(operand) => {
                     args.push(Arg::Own(self.give(operand, ty)?));
                     Kind::Borrowed

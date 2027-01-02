@@ -243,12 +243,7 @@ impl<'a> Verifier<'a> {
             ExprKind::Call(callee, args) => self.call(callee, args, ty),
             ExprKind::Coerce(inner) => {
                 self.expr(inner);
-                // To call one that is only known as a type of its own.
-                let is_called = match self.infer.function_shape(&inner.ty) {
-                    Some(shape) if shape != inner.ty => self.infer.unify(&shape, ty),
-                    _ => false,
-                };
-                assert!(is_called || self.infer.coerce(&inner.ty, ty), "{:?}", expr);
+                assert!(self.infer.coerce(&inner.ty, ty), "{:?}", expr);
             }
             ExprKind::Block(items) => {
                 items.iter().for_each(|item| self.expr(item));
@@ -393,10 +388,11 @@ impl<'a> Verifier<'a> {
                 let params = member.params.iter().map(|param| param.ty.subst(&self_type)).collect();
                 (params, given(&member.result_permission, member.result.subst(&self_type)))
             }
-            Callee::Value(function) => {
+            Callee::Value(function, shape) => {
                 self.expr(function);
-                let ty = if let Ty::Held(Hold::Mut, ty) = &function.ty { ty } else { &function.ty };
-                let Ty::Func(params, result) = ty else { panic!("{:?} is not a function", function) };
+                let found = self.infer.function_shape(&function.ty);
+                assert!(found.map_or(false, |found| self.infer.unify(&found, shape)), "{:?}", function);
+                let Ty::Func(params, result) = shape else { panic!("{:?} is not a function", function) };
                 for (index, arg) in args {
                     let is_mut = matches!(arg.kind, ExprKind::Access(AccessOp::Mut, _) | ExprKind::Call(..));
                     assert!(is_mut || !params[*index].as_param().1, "{:?}", arg);

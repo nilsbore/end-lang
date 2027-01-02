@@ -148,6 +148,12 @@ impl<'a> Infer<'a> {
                 return if self.is_copied(&inner) { inner } else { Ty::held(*hold, inner) };
             }
         }
+        // One that changes nothing is only itself.
+        if let Ty::Held(Hold::Mut, inner) = ty {
+            if let (Ty::Meta(_), own @ Ty::Own(_)) = (&**inner, self.shallow(inner)) {
+                return own;
+            }
+        }
         ty.clone()
     }
 
@@ -803,7 +809,7 @@ impl<'a> Infer<'a> {
     }
 
     /// Parameters are borrowed anyway. So an `(A) -> B` can be called with a `ref A`, which is the same when a program runs.
-    fn coerce_functions(&mut self, from: &Ty, to: &Ty) -> bool {
+    pub fn coerce_functions(&mut self, from: &Ty, to: &Ty) -> bool {
         let (from, to) = (self.shallow(from), self.shallow(to));
         let (Ty::Func(params, result), Ty::Func(needed, given)) = (&from, &to) else {
             return self.unify(&from, &to);
@@ -948,7 +954,7 @@ impl<'a> Infer<'a> {
         let Some(bound) = param.tuple().cloned() else { return Vec::new() };
         let candidates = self.env.impls_of.get(&trait_.id).cloned().unwrap_or_default();
         // Stands for a value of the tuple.
-        let part = Ty::Param(Param { index: self.generics.len(), name: param.name.clone() });
+        let part = Ty::Param(Param { index: self.generics.len(), name: param.name.clone(), is_function: false });
         self.generics.to_mut().push(GenericParam { bound, parts: None, ..param });
         let mut found = Vec::new();
         for id in candidates {
@@ -1188,7 +1194,7 @@ impl<'a> Infer<'a> {
             (Ty::Param(param), _) if self.generics[param.index].parts.as_ref().map_or(false, |(other, _)| *other == kind) => {
                 // Stands for one of them.
                 let param = self.generics[param.index].clone();
-                let part = Ty::Param(Param { index: self.generics.len(), name: offers::part_name("each value").into() });
+                let part = Ty::Param(Param { index: self.generics.len(), name: offers::part_name("each value").into(), is_function: false });
                 let bound = param.parts.clone().map(|(_, bound)| bound).unwrap_or_default();
                 self.generics.to_mut().push(GenericParam { name: offers::part_name("each value").into(), bound, parts: None, ..param });
                 let problem = self.unsatisfied(&part, each);
@@ -1480,6 +1486,14 @@ impl<'a> Infer<'a> {
                 Ty::Hidden(..) => ". Each function gives a type of its own. If they are the same, write it as the result of both. Otherwise, put each on the heap with `.dyn`".to_string(),
                 _ => format!(". Nothing else is known about what `{}` gives. If others have to know the type, write it there", name),
             };
+        }
+        if let (Ty::Func(..), Some(shape)) = (&to, self.function_shape(&from)) {
+            if !matches!(from, Ty::Func(..)) && self.attempt(|infer| infer.coerce_functions(&shape, &to)) {
+                return ". Write `.dyn` after the function, in parentheses if it has no name. That puts it on the heap".to_string();
+            }
+        }
+        if let (true, Some(_)) = (matches!(from, Ty::Own(_)), self.function_shape(&to)) {
+            return ". Each function has a type of its own. To have any of several, put each on the heap with `.dyn`".to_string();
         }
         if let Ty::Dyn(trait_) = &to {
             return match &from {

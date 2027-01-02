@@ -298,7 +298,8 @@ pub enum Callee {
     /// A member of a trait, for a type that is or contains a type parameter. The function is
     /// known once the type arguments are.
     TraitMember { trait_: TraitRef, member: usize, ty: Ty },
-    Value(Box<Expr>),
+    /// A value, and its parameters and result as a `Ty::Func`, since its type can be one of its own.
+    Value(Box<Expr>, Ty),
 }
 
 #[derive(Debug, Clone)]
@@ -363,7 +364,7 @@ impl Expr {
         match callee {
             Callee::Func(id, _) => is_mut(&env.func(*id).result_permission),
             Callee::TraitMember { trait_, member, .. } => is_mut(&env.trait_(trait_.id).members[*member].result_permission),
-            Callee::Value(_) => false,
+            Callee::Value(..) => false,
         }
     }
 
@@ -459,7 +460,7 @@ impl Expr {
                 arms.iter().for_each(|(_, expr)| each(expr));
             }
             ExprKind::Call(callee, args) => {
-                if let Callee::Value(function) = callee {
+                if let Callee::Value(function, _) = callee {
                     each(function);
                 }
                 args.iter().for_each(|(_, expr)| each(expr));
@@ -533,7 +534,7 @@ impl Expr {
                 arms.iter_mut().for_each(|(_, expr)| each(expr));
             }
             ExprKind::Call(callee, args) => {
-                if let Callee::Value(function) = callee {
+                if let Callee::Value(function, _) = callee {
                     each(function);
                 }
                 args.iter_mut().for_each(|(_, expr)| each(expr));

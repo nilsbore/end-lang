@@ -834,8 +834,8 @@ impl<'a> Lowering<'a> {
                 let callee = Callee::Member { trait_: trait_.clone(), member: *member, ty: ty.clone() };
                 (callee, params.iter().map(passing).collect())
             }
-            typed::Callee::Value(function) => {
-                let passed = function.ty.function_params().iter().map(value_passing).collect();
+            typed::Callee::Value(function, shape) => {
+                let passed = shape.function_params().iter().map(value_passing).collect();
                 // One that changes variables is never replaced, and cannot be copied.
                 let later = if function.ty.is_changing() { &[][..] } else { &all[..] };
                 let value = self.operand(function, Mode::Borrow, later);
