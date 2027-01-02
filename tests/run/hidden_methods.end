@@ -1,0 +1,92 @@
+# Methods of a trait that only say what their result can do. Each implementation gives a type of its own.
+def trait Lines for T: type = {lines: (T) -> Iterate[String]}
+def trait Grow for T: type = {grow: (mut T) -> ()}
+def type Bag without copy = {items: Vec[String]}
+def type Tree without copy = {name: String, kids: Vec[Tree]}
+def type Wrap for T: type = {inner: T}
+def type Countdown without copy = {from_: i32}
+
+def (Lines & Bag).lines(self: Bag) -> Iterate[String] = self.items.items().map(fn(x) => x + " in a bag that needs the heap")
+def (Grow & Bag).grow(self: mut Bag) -> () = self.items.mut.push("more")
+
+# A generator
+def (Lines & Tree).lines(self: Tree) -> Iterate[String] =
+    yield self.name
+    for kid in self.kids: yield self.name + "/" + kid.name
+
+# One that somebody can know
+def (Iterate[String] & Countdown).next(self: mut Countdown) -> Option[String] =
+    if self.from_ == 0: return None
+    self.from_ -= 1
+    Some((self.from_ + 1).toString())
+def (Lines & i32).lines(self: i32) -> Countdown = {from_ = self}
+
+# It has the type of another implementation in it.
+def (Lines & Wrap[T]).lines(self: Wrap[T]) -> Iterate[String] for T: Lines = self.inner.lines().map(fn(x) => "<" + x + ">")
+
+open Lines & Vec[T] for T: Lines
+def lines(self: Vec[T]) -> Iterate[String] =
+    for x in self:
+        for line in x.lines(): yield "- " + line
+close Lines & Vec[T]
+
+def show(x: Lines) -> () = for line in x.lines(): print(line)
+def both(a: Lines, b: Lines) -> Iterate[String] = a.lines().zip(b.lines()).map(fn((x, y)) => x + " and " + y)
+def kept(x: T) -> Iterate[String] for T: Lines =
+    yield "first"
+    let own = x.share
+    for line in own.lines(): yield line
+def grown(x: mut T) -> () for T: Lines & Grow =
+    let before = x.lines().count()
+    x.mut.grow()
+    print(before, x.lines().count())
+    let all = collect(x.lines())
+    x.mut.grow()
+    print(all.len())
+def make(n: i32) -> Lines = Bag(items = ["made", n.toString()])
+
+# Several in one trait, inside of other types, and with arguments
+def trait Load for T: type, Item: type = {
+    load: (T) -> Result[Iterate[Item], String],
+    rows: (T) -> Iterate[Iterate[Item]],
+    change: (T, i32) -> (i32) -> i32,
+    taken_: (given T) -> Iterate[Item],
+}
+def type Grid without copy = {cells: Vec[Vec[String]]}
+def (Load[String] & Grid).load(self: Grid) -> Result[Iterate[String], String] =
+    if self.cells.isEmpty(): Err("empty") else: Ok(self.cells[0].items().shared())
+def (Load[String] & Grid).rows(self: Grid) -> Iterate[Iterate[String]] = self.cells.items().map(fn(row) => row.items().shared().map(fn(x) => x + "."))
+def (Load[String] & Grid).change(self: Grid, by: i32) -> (i32) -> i32 =
+    let size = self.cells.len()
+    fn(x) => x * size + by
+def (Load[String] & Grid).taken_(self: given Grid) -> Iterate[String] =
+    for row in self.cells.give:
+        for x in row.give: yield x
+
+def use(x: given Load[String]) -> () =
+    match x.load():
+        | Ok(all) => print(collect(all.give))
+        | Err(e) => print(e)
+    for row in x.rows(): print(join(collect(row.give), " "))
+    print([1, 2].map(x.change(3)))
+    print(collect(x.give.taken_()))
+
+# The compiler can use them too.
+def constant: Vec[String] = collect(both(3, Wrap(inner = 2)))
+
+def main() -> () =
+    let bag = Bag(items = ["a", "b"])
+    let tree = Tree(name = "root", kids = [Tree(name = "x", kids = []), Tree(name = "y", kids = [])])
+    show(bag)
+    show(tree)
+    show(2)
+    show(Wrap(inner = Wrap(inner = tree.share)))
+    show([tree.share, Tree(name = "z", kids = [])])
+    for line in both(bag, tree): print(line)
+    for line in kept(tree): print(line)
+    grown(bag.mut)
+    show(make(4))
+    for line in bag.lines().take(1): print(line)
+    use(Grid(cells = [["p", "q"], ["r"]]))
+    use(Grid(cells = []))
+    print(constant)

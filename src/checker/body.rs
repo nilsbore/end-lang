@@ -441,11 +441,21 @@ fn check_written(env: &Env, names: &[Names], id: FuncId) -> (typed::Body, Vec<Di
     let value = checker.assigned(body, want);
     let because = if func.has_yield { "a `yield` gives the values of this, so there is none at the end" } else { BECAUSE };
     checker.explain_since(before, &results(body), None, Some(Note::new(because, func.rtn.1.clone())));
-    for (ty, part) in checker.hidden.clone().into_iter().zip(&def.hides) {
-        let Bound { ty: needed, traits } = &part.bound;
-        let with = |arg: &Ty| arg.with_hidden(&checker.hidden);
-        let traits = traits.iter().map(|trait_| TraitRef { id: trait_.id, args: trait_.args.iter().map(with).collect() }).collect();
-        let bound = Bound { ty: needed.as_ref().map(with), traits };
+    let with = |arg: &Ty| arg.with_hidden(&checker.hidden);
+    let bounds = def.hides.iter().map(|HiddenPart { bound, .. }| {
+        let traits = bound.traits.iter().map(|trait_| TraitRef { id: trait_.id, args: trait_.args.iter().map(with).collect() }).collect();
+        Bound { ty: bound.ty.as_ref().map(with), traits }
+    });
+    let bounds: Vec<Bound> = bounds.collect();
+    // In `-> Iterate[Iterate[i32]]`, the first says what the second is.
+    for (ty, bound) in checker.hidden.clone().iter().zip(&bounds) {
+        if checker.infer.open_kind(ty).is_none() {
+            for trait_ in &bound.traits {
+                let _ = checker.infer.implementation(ty, trait_);
+            }
+        }
+    }
+    for ((ty, part), bound) in checker.hidden.clone().into_iter().zip(&def.hides).zip(bounds) {
         checker.hides(ty, &bound, part, &func.rtn.1, &value, &results(body));
     }
     let extra = checker.infer.generics.len() - def.generics.len();
@@ -4140,9 +4150,9 @@ impl<'a> BodyChecker<'a> {
     /// A type parameter for the type of a field, whose variable this is.
     fn add_part(&mut self, field: LocalId, bound: Bound, whole: usize) -> Param {
         let name: std::sync::Arc<str> = offers::part_name(&self.frame.locals[field].name).into();
-        let part = Param { index: self.infer.generics.len(), name: name.clone(), is_function: false };
+        let part = Param { index: self.infer.generics.len(), name: name.clone(), is_function: false, is_hidden: false };
         let written = self.infer.generics[whole].written.clone();
-        self.infer.generics.to_mut().push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: false, written, default: None });
+        self.infer.generics.to_mut().push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: false, is_hidden: false, written, default: None });
         self.frame.locals[field].part = Some(part.clone());
         part
     }
@@ -4151,7 +4161,7 @@ impl<'a> BodyChecker<'a> {
     fn add_values(&mut self, variant: LocalId, whole: usize) -> Param {
         let whole = self.infer.generics[whole].clone();
         let name: std::sync::Arc<str> = offers::values_name(&self.frame.locals[variant].name).into();
-        let part = Param { index: self.infer.generics.len(), name: name.clone(), is_function: false };
+        let part = Param { index: self.infer.generics.len(), name: name.clone(), is_function: false, is_hidden: false };
         let each = whole.variants().cloned().unwrap_or_default();
         for _ in 0..2 {
             let parts = Some((PartsKind::Tuple, each.clone()));
@@ -7111,7 +7121,7 @@ let method = &self.env.trait_(trait_).members[0].name;
             _ => "value".to_string(),
         };
         let name: std::sync::Arc<str> = offers::part_name(&shown).into();
-        let part_param = Param { index: self.infer.generics.len(), name: name.clone(), is_function: false };
+        let part_param = Param { index: self.infer.generics.len(), name: name.clone(), is_function: false, is_hidden: false };
         let bound = param.tuple().cloned().unwrap_or_default();
         self.infer.generics.to_mut().push(GenericParam { name, bound, parts: None, ..param });
         let ty = Ty::Param(part_param.clone());
@@ -8974,7 +8984,7 @@ struct Test {
 
 /// The type parameter for a tuple with the values of a variant, next to the one with references to them.
 fn own_values(part: &Param) -> Ty {
-    Ty::Param(Param { index: part.index + 1, name: part.name.clone(), is_function: part.is_function })
+    Ty::Param(Param { index: part.index + 1, name: part.name.clone(), is_function: part.is_function, is_hidden: part.is_hidden })
 }
 
 /// How a pattern gets the values that it takes apart.

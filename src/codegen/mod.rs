@@ -173,6 +173,11 @@ impl<'a> Program<'a> {
         if ty.any(&mut |ty| matches!(ty, Ty::Hidden(..))) { self.shown(&ty, 0).erased() } else { ty.erased() }
     }
 
+    /// The same for a type with type parameters, which stay there.
+    fn known_part(&self, ty: &Ty) -> Ty {
+        self.shown(ty, 0).erased()
+    }
+
     fn shown(&self, ty: &Ty, depth: usize) -> Ty {
         ty.map(&mut |ty| {
             let Ty::Hidden(id, args) = ty else { return None };

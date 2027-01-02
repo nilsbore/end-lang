@@ -17,9 +17,9 @@
 # error: 54: expected `Iterate[i32] of rec`, found `Range`
 # error: 55: a function with a `yield` gives one value after another, so its result has to be an iterator, such as `Iterate[i32]`
 # error: 56: `Show` is a trait, and cannot be a type here, because only parameters and results of functions can have one in their type. Use a type parameter: `T` with `for T: Show`, or `dyn Show` for a value on the heap
-# error: 56: `Show` is a trait, and cannot be a type here, because only parameters and results of functions can have one in their type. Use a type parameter: `T` with `for T: Show`, or `dyn Show` for a value on the heap
-# error: 57: the result of this method has the type that its trait says, and nobody else would know this one. Write the type
-# error: 57: cannot tell what `T` of `Option` is here. Add a type annotation
+# A method of a trait can leave a part of its result open, and each implementation has to say what it is.
+# error: 57: nothing here says which type with `Show` this is, as it never gives one
+#
 # error: 58: `n` must have the type parameters of its implementation. A trait in the type of a parameter stands for one. Write the type that the trait says
 # error: 59: `n` cannot give something that borrows from `v`, which it can change, as the type of the result does not say so. Use a `.share` of it
 # error: 63: `v` cannot be changed while it is borrowed

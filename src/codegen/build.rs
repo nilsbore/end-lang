@@ -845,7 +845,8 @@ impl Builder<'_, '_> {
                 let ty = self.known(ty);
                 let args = trait_.args.iter().map(|ty| self.known(ty)).collect();
                 let trait_ = TraitRef { id: trait_.id, args };
-                let found = Infer::erased(env).implementation(&ty, &trait_);
+                let known = |ty: &Ty| self.module.program.known_part(ty);
+                let found = Infer::compiled(env, &known).implementation(&ty, &trait_);
                 if let (Ok(Implementation::Bound(_)), Ty::Hidden(id, args)) = (&found, &ty) {
                     // All that is known about it is that it is an `Iterate`.
                     let instance = Instance::Next(id.func, args.clone());

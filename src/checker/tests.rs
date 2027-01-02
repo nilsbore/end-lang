@@ -4709,9 +4709,67 @@ fn a_result_can_hide_its_type() {
         // Not where somebody else says the type
         ("def f(x: A) -> ref[x] Show = x", "always a value of its own"),
         ("def trait Make for T: type = {make: (T) -> A}\ndef (Make & B).make(self: B) -> Show = A(n = 1)", "has the type that its trait says"),
-        ("def trait Make for T: type = {make: (T) -> Show}", "`Show` is a trait"),
         ("def f(*values: T) -> Show for T: tuple Show = A(n = 1)", "any number of arguments"),
         ("def test \"a\" -> Show = A(n = 1)", "a test gives nothing, or a `Result`"),
+    ] {
+        rejects(&with(source), message);
+    }
+}
+
+#[test]
+fn a_method_of_a_trait_can_hide_its_result() {
+    let with = |code: &str| format!("def trait Lines for T: type = {{lines: (T) -> Iterate[String]}}\ndef trait Grow for T: type = {{grow: (mut T) -> ()}}\ndef type Bag without copy = {{items: Vec[String]}}\ndef (Lines & Bag).lines(self: Bag) -> Iterate[String] = self.items.items().map(fn(x) => x + \"!\")\ndef (Grow & Bag).grow(self: mut Bag) -> () = self.items = []\n{}", code);
+    for source in [
+        "def f(x: Lines) -> () = for line in x.lines(): print(line)\ndef g(b: Bag) -> () = f(b)",
+        "def f(x: T) -> i32 for T: Lines = x.lines().count()\ndef g(b: Bag) -> i32 = f(b) + b.lines().count()",
+        // A type with a name, and a generator
+        "def type One without copy = {n: i32}\ndef (Iterate[String] & One).next(self: mut One) -> Option[String] = None\ndef (Lines & i32).lines(self: i32) -> One = {n = self}\ndef f() -> i32 = 1.lines().n",
+        "def (Lines & i32).lines(self: i32) -> Iterate[String] = yield self.toString()",
+        "def type W for T: type = {x: T}\ndef (Lines & W[T]).lines(self: W[T]) -> Iterate[String] for T: Lines = self.x.lines()\ndef f(b: Bag) -> i32 = W(x = W(x = b.share)).lines().count()",
+        "def type W for T: type = {x: T}\nopen Lines & W[T] for T: Lines\ndef lines(self: W[T]) -> Iterate[String] = self.x.lines()\nclose Lines & W[T]",
+        "def f() -> Lines = Bag(items = [])\ndef g() -> i32 = f().lines().count()",
+        "def f(a: Lines, b: Lines) -> Iterate[(String, String)] = a.lines().zip(b.lines())",
+        // Nothing borrows here any more.
+        "def f(x: mut T) -> () for T: Lines & Grow =\n    let all = collect(x.lines())\n    x.mut.grow()\n    print(all)",
+        "def trait Make for T: type = {make: (T) -> (i32) -> i32}\ndef (Make & i32).make(self: i32) -> (i32) -> i32 = fn(x) => x + self\ndef f(x: Make) -> Vec[i32] = [1].map(x.make())",
+        "def trait Rows for T: type = {rows: (T) -> Iterate[Iterate[i32]]}\ndef (Rows & i32).rows(self: i32) -> Iterate[Iterate[i32]] = range(0, self).map(fn(x) => range(0, x).filter(fn(y) => y > 1))",
+        "def f() -> Iterate[Iterate[i32]] = range(0, 3).map(fn(x) => range(0, x))",
+        // What is already the same for all needs nothing else.
+        "def trait Node for T: type = {next: (T) -> Option[dyn Node]}\ndef f(x: dyn Node) -> () = ()",
+    ] {
+        accepts(&with(source));
+    }
+    let another = "def type One without copy = {n: i32}\ndef (Iterate[i32] & One).next(self: mut One) -> Option[i32] = None\n";
+    for (source, message) in [
+        // Generic code knows that it can be borrowed.
+        ("def f(x: mut T) -> () for T: Lines & Grow =\n    let it = x.lines()\n    x.mut.grow()\n    for line in it.give: print(line)", "`x` cannot be changed while it is borrowed"),
+        ("def f(x: mut T) -> () for T: Lines & Grow =\n    let it = Some(x.lines())\n    x.mut.grow()\n    let _ = it", "`x` cannot be changed while it is borrowed"),
+        ("def f(b: mut Bag) -> () =\n    let it = b.lines()\n    b.mut.grow()\n    for line in it.give: print(line)", "`b` cannot be changed while it is borrowed"),
+        ("def f(x: given T) -> Iterate[String] for T: Lines = x.lines()", "this borrows from `x`, which ends with the function"),
+        ("def f(x: T) -> Iterate[String] for T: Lines =\n    let own = x.share\n    own.lines()", "this borrows from `own`, which ends with the function"),
+        // It has to be what the trait says.
+        ("def (Lines & i32).lines(self: i32) -> bool = true", "`bool` does not implement `Iterate[String]` (needed by `Lines`)"),
+        ("def (Lines & i32).lines(self: i32) -> Iterate[i32] = range(0, 1)", "does not implement `Iterate[String]`, only `Iterate[i32]`"),
+        ("def trait Load for T: type = {load: (T) -> Result[Iterate[i32], String]}\ndef (Load & i32).load(self: i32) -> i32 = 1", "`load` must have the type `(i32) -> Result[Iterate[i32], String]`"),
+        (&format!("{}def trait Rows for T: type = {{rows: (T) -> Iterate[Iterate[i32]]}}\ndef type Two without copy = {{n: i32}}\ndef (Iterate[One] & Two).next(self: mut Two) -> Option[One] = None\ndef (Rows & i32).rows(self: i32) -> Two = {{n = 1}}", another), "only one of them has a name"),
+        ("def (Lines & Bag).lines(self: given Bag) -> Iterate[String] = yield \"\"", "already defined"),
+        ("open Lines & Bag\ndef lines(self: Bag) -> Iterate[String] = yield \"\"\nclose Lines & Bag", "already defined"),
+        ("def f(x: Lines) -> () = ()\ndef g() -> () = f(Some(1))", "`Option[i32]` does not implement `Lines`"),
+        // Two types are never the same.
+        ("def f(a: Lines, b: Lines) -> i32 = [a.lines(), b.lines()].len()", "expected"),
+        // Nobody knows which type it is there.
+        ("def f(x: dyn Lines) -> () = ()", "there is no `dyn Lines`. Each implementation of `Lines` has a type of its own"),
+        ("def f(x: Lines) -> () = ()\ndef (Lines & i32).lines(self: i32) -> Iterate[String] = yield \"\"\ndef g(x: i32 | Bag) -> () = f(x)", "Use a `match`, and call this in each arm"),
+        ("def type Holder for T: Lines = {x: T}", "So it can only be the bound of a type parameter of a function or implementation"),
+        ("def trait More for T: Lines = {more: (T) -> i32}", "So it can only be the bound of a type parameter of a function or implementation"),
+        ("def f(x: Bag & Lines) -> () = ()", "So it can only be a bound"),
+        ("def type Holder = {x: Lines}", "`Lines` is a trait, and cannot be a type here"),
+        ("def Lines.lines(self: T) -> Iterate[String] for T: type = yield \"\"", "a trait with such a method cannot offer anything yet"),
+        // Types without an end
+        ("def trait Node for T: type = {kids: (T) -> Iterate[Node]}", "would lead back to `Node`"),
+        ("def trait A for T: type = {a: (T) -> B}\ndef trait B for T: type = {b: (T) -> A}\ndef f(x: A) -> () = ()", "would lead back to `B`"),
+        ("def type Tree without copy = {kids: Vec[Tree]}\ndef (Lines & Tree).lines(self: Tree) -> Iterate[String] =\n    for kid in self.kids:\n        for x in kid.lines(): yield x", "would contain itself"),
+        ("def through(x: Lines) -> Iterate[String] = x.lines().map(fn(x) => x)\ndef (Lines & i32).lines(self: i32) -> Iterate[String] = through(self)", "would contain itself"),
     ] {
         rejects(&with(source), message);
     }

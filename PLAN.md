@@ -1673,7 +1673,7 @@ In all three, whoever gets the value only knows what is written there.
 - All values that the body gives need the same type. Otherwise, the error suggests an `A | B`, and then `dyn Show`
 - A result always moves, also if its type could be copied. Otherwise, a change of the body could break callers. A `Cleanup` in it is not seen by the checker of the caller, as in generic code. It is kept until the end of the block, as for a `dyn`
 - It can borrow from all arguments, like a `dyn` or a function. The first plan was to write what it borrows, as in `-> ref[self] Iterate[i32]`, but for functions, that already means a reference to one that was there before
-- Errors: a function whose hidden type would contain itself, traits that have a member with such a result, and fields or constants with a trait as their type
+- Errors: a function whose hidden type would contain itself, and fields or constants with a trait as their type
 
 **3. `dyn`**
 
@@ -1688,6 +1688,16 @@ In all three, whoever gets the value only knows what is written there.
 - What a method gives can be a `ref`, but not a `mut`, since the rules for that ask where in the value it is
 - Measured with a list of a million small values of two types, in ms to make it and to call a method of each: 23 and 4 for a `dyn`, 14 and 2 for an `A | B`. For function values it is 17 and 24
 
+**4. Results of methods of a trait** (2027-01-02)
+
+- `def trait Numbers for T: type = {numbers: (T) -> Iterate[i32]}` is short for a trait with one more parameter, `I: Iterate[i32]`, which nobody sees. Each implementation says what it is with the result of its method, and `x: Numbers` adds a type parameter for it to the function. So nearly everything was
+  there already, and the last form and the proof know nothing about it
+- The other way would be a type such as "what `numbers` of `T` gives". Then a `for T: Numbers` in a type would be possible, but everything that compares types would have to look up implementations first
+- It can borrow from everything that the method got, and generic code has to expect that. So these type parameters count as something that borrows, unlike others
+- A type has one implementation of such a trait, and what that gives does not tell two apart
+- Errors for now: as the bound of a type or of another trait, which have no place for the parameter, and for what a trait offers. There is no `dyn` of such a trait, and an `A | B` has it only if the results have the same type
+- **Open:** if somebody writes that parameter, as in `{numbers: (ref T) -> I}` with `for T: Numbers[I]`, generic code can still change `x` while it uses `x.numbers()`. What was borrowed has another owner then, so no memory is used wrongly, but it sees the old value
+
 **Order**
 
 - [x] 1. Parameters. In errors, the type of the second `x: Show` is called `Show of x`, as it is another one
@@ -1701,7 +1711,7 @@ In all three, whoever gets the value only knows what is written there.
 - **Why not like in Rust,** where `dyn Show` has no size, and is behind a `&`, `Box` or `Arc`: the address of the methods is next to that of the value there, so everything can be a `&dyn Show` without being moved. But there are no such pointers here, and everything on the heap is one address with a count of its owners. `x.ref.dyn` only borrows, but makes a small box for the reference.
   A `ref dyn Show` with two addresses would need new rules and proofs, and no program needs it yet. Measured like above, `Box<dyn>` takes 16 to 37 ms and 4 to 6 ms
 - A value is made first, and then moved into its box, like all others on the heap. With `--release`, LLVM writes the fields of a small one right into the box. One with a large `Array` is copied, which could be avoided if functions could write their result there
-- Later, if somebody needs it: results of methods of a trait, which would be a type that each implementation has, and functions with any number of arguments
+- Later, if somebody needs it: functions with any number of arguments. Results of methods of a trait are done, see below
 - Each step has tests of what is accepted and rejected, programs that valgrind and the interpreter run, random programs for 2 and 3, and for 3 also a case in `tests/changes`, where the hidden type changes
 
 #### Traits inside of other types
@@ -1723,7 +1733,7 @@ def maker(k: i32) -> (i32) -> Iterate[i32]
   - Fields, as the type would have a parameter that nobody sees
   - What another function gets, as in `f: (Show) -> i32`. It looks like a function for anything with `Show`, but would be one for a type that the caller chooses
   - An `A | B`, whose types have names so that a `match` can tell them apart, and a `dyn`, which has to be the same everywhere
-  - Methods of traits, as before
+  - Methods of traits, which got this later, see below
 - Only the checker changed. Code generation has always looked for hidden types inside of others, and the last form and the proof know nothing about them
 - It also showed that a plain `(A) -> B` was still accepted in what another function gets, where it was a `dyn` without the word
 
@@ -1800,7 +1810,7 @@ allocation for each node, and each value goes up through all levels. With a list
 - [x] 2. Compile them. `tests/run/generators.end` and `generator_owners.end` have most of what there is, and every other function of the random programs is one now. The checker in Lean accepts them too
 - [ ] `endless_results` looks at all variables of a generator, and not only at those that are kept. So `let inner = walk(kid)` is an error, also if only `inner.give.dyn` is there after the next `yield`
 - [x] `walk` of `std.files` is one (2027-01-02), since `-> Result[Iterate[T], E]` is possible. It is half as long as the type with a `next` before, and as fast: 105 and 107 ms for 88800 files. `csvRows` keeps its type, which has a method for the names of the columns
-- Later, if somebody needs it: methods of a trait that give an `Iterate`, such as `taken` of `CollectionGive`, where each implementation has a type of its own. Then a loop over a tree could be a generator too. Also all values of another generator without going through each level, as C++ has it
+- Later, if somebody needs it: `taken` of `CollectionGive` as `(given C) -> Iterate[Item]`, which is possible now. Then a loop over a tree could be a generator too. Also all values of another generator without going through each level, as C++ has it
 
 #### Functions that change what they capture
 

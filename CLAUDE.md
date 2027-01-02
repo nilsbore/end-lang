@@ -151,7 +151,10 @@ for shape in shapes: print(draw(shape))
 
 - `x: Show` is for every type with the trait, and as fast as `x: T` with `for T: Show`. `a: Show, b: Show` can be two types
 - `-> Show` gives a value on the stack, as fast as if the type was written. Whoever calls it only knows the trait, so the function can change the type later. All of its values need the same type, each such function has one of its own, and a value always moves
-- What it gives can borrow from all arguments, like a function does. It is not for a method of a trait. There, it can be `dyn Show`
+- What it gives can borrow from all arguments, like a function does
+- A method of a trait can have such a result too, as in `def trait Numbers for T: type = {numbers: (T) -> Iterate[i32]}`. Each implementation has a type of its own for it, on the stack: a generator, a chain with functions in it, or one with
+  a name, as in `def (Numbers & Bag).numbers(self: Bag) -> Odds`. Generic code with `x: Numbers` only knows the `Iterate[i32]`. Such a trait is only possible as a bound of a function or implementation, and as a result. There is no `dyn Numbers`, no bound of a type or of another trait, nothing
+  that it offers, and an `A | B` does not have it. If one of these is needed, the trait says `dyn Iterate[i32]`
 - Both also work inside of another type: `f: (T) -> Iterate[U]`, `all: Vec[Show]`, `-> Result[Iterate[Path], AccessError]` and `-> (i32) -> Iterate[i32]`. Each `Show` is one type, so a `Vec[Show]` has values of the same one, and a `Vec[dyn Show]` is for different ones.
   A result with an error still has to say somewhere what the iterator is. Not possible in a field, in an `A | B` or `dyn`, and in what another function gets, as in `f: (Show) -> i32`, since nothing says who chooses it
 - `dyn` is for when nothing else works: a list or field for types that others can add, such as the views of an interface, or plugins. Before that, think of a parameter `x: Show`, a result `-> Show`, and an `A | B` if all types are known, which needs no heap and is faster.
@@ -1449,6 +1452,9 @@ Rules that are easy to miss:
   without a name in it, which have a `ClosureId::shape`. `with_rest` in `body.rs` puts the arguments of a call together, and `needed_params` finds out how many a value like `print` has.
   A `Field` of a tuple has the position as its name in the typed tree
 - Over a computed list of fields, a `const for` is a normal loop, which looks at the position to find the body for this field
+- What `numbers: (T) -> Iterate[i32]` of a trait gives is one more type parameter of the trait, after those that are written (`GenericParam::is_hidden`). The argument for it is the `Ty::Hidden` of the method, or the type that this has written (`decide_hidden` in `interface.rs`). In a bound such as
+  `x: Numbers`, it is an implicit type parameter of the function (`add_hidden`). Since modules are resolved on their own, `Resolver::hiding` finds out for a trait of another one what it leaves open. `Param::is_hidden` makes such a value count as something that borrows (`Env::is_borrowing`), which generic code
+  relies on. Nobody can write these arguments, so messages and symbols leave them out (`Env::written_args`), and so does `overlap`, since a type has only one implementation. In code generation, `Infer::compiled` replaces them by the real types when it looks for an implementation
 - A size is a `Ty::Size`, and `N` a `Ty::Param` whose parameter has `is_size`. Only `Resolver::arg` accepts them, so they
   never are the type of a value. `size` is only a special word as the bound of a type parameter
 - `N + 2 * M` is a `Ty::Sum`, which only `Polynomial::size` makes, so that equal sizes look the same. `Infer::unify_sizes` solves equations with one unknown

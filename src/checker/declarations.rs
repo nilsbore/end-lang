@@ -242,7 +242,7 @@ fn implementation(env: &Env, id: ImplId, def: &ImplDef, errors: &mut Vec<Diagnos
             let message = format!(
                 "`{}` must have the type `{}` to implement `{}`, not `{}`{}",
                 name,
-                show(params, &result),
+                show(params, &member.result.subst(&trait_.with_hidden(&def.target, &def.trait_.args))),
                 trait_.name,
                 show(actual, &func.result),
                 difference

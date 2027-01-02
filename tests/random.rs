@@ -1382,6 +1382,10 @@ fn is_generator(index: usize) -> bool {
     index % 2 == 1
 }
 
+fn is_method(index: usize) -> bool {
+    index % 8 == 3
+}
+
 fn yielding(line: &str) -> String {
     let code = line.trim_start();
     match code.strip_prefix("print(").and_then(|rest| rest.strip_suffix(')')) {
@@ -1409,6 +1413,14 @@ fn make(seed: u64, path: &Path) -> Result<Program, String> {
                 _ => format!("def case{}() -> () =", index),
             };
             let first = lines.len();
+            // Some of them are methods of a trait, and called by a function that does not know more.
+            let head = match is_method(index) {
+                true => {
+                    lines.push((format!("def type Case{} = {{n: i32}}", index), 0));
+                    head.replace(&format!("def case{}(", index), &format!("def (Told & Case{0}).told(self: Case{0}, ", index))
+                }
+                false => head,
+            };
             lines.push((head, 0));
             lines.push((format!("    print(\"case {}\")", index), 0));
             write(case, 1, &rejected, &mut lines);
@@ -1423,7 +1435,10 @@ fn make(seed: u64, path: &Path) -> Result<Program, String> {
                 continue;
             };
             lines.extend([(format!("    let {} = {}", lent, lent_code), 0), (format!("    let {} = {}", own, own_code), 0)]);
-            let call = format!("case{}({}, {}.share)", index, lent, own);
+            let call = match is_method(index) {
+                true => format!("tell(Case{}(n = 1), {}, {}.share)", index, lent, own),
+                false => format!("case{}({}, {}.share)", index, lent, own),
+            };
             lines.push((if index % 8 == 1 { format!("    for line in {}: print(line)", call) } else if index % 8 == 5 { format!("    printThrough({})", call) } else { format!("    printAhead({})", call) }, 0));
             lines.push((format!("    print(sumT({}) + sumT({}))", lent, own), 0));
         }

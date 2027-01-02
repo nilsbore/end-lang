@@ -212,3 +212,6 @@ def printAhead(it: given Iterate[String]) -> () =
             let other = it.share
             let _ = other.mut.next()
             let _ = other.mut.next()
+
+def trait Told for T: type = {told: (T, Tree, given Tree) -> Iterate[String]}
+def tell(x: Told, lent: Tree, own: given Tree) -> Iterate[String] = x.told(lent, own.give)

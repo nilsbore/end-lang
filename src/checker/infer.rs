@@ -43,6 +43,8 @@ pub struct Infer<'a> {
     changed: Vec<(usize, Slot)>,
     /// Compiled programs do not have `ref`, so implementations are found without.
     erased: bool,
+    /// What is behind a `Ty::Hidden` in a compiled program.
+    known: Option<&'a dyn Fn(&Ty) -> Ty>,
     /// While bounds are checked. Generic code finds fields where the type of its argument has them, so
     /// nothing can become an `A | B` there, or the other way around.
     in_place: bool,
@@ -94,7 +96,7 @@ const MAX_DEPTH: usize = 32;
 
 impl<'a> Infer<'a> {
     pub fn new(env: &'a Env, generics: &'a [GenericParam]) -> Self {
-        Infer { env, generics: Cow::Borrowed(generics), slots: Vec::new(), viewer: None, attempts: 0, changed: Vec::new(), erased: false, in_place: false, waiting: Vec::new(), different: Vec::new(), place: 0..0 }
+        Infer { env, generics: Cow::Borrowed(generics), slots: Vec::new(), viewer: None, attempts: 0, changed: Vec::new(), erased: false, known: None, in_place: false, waiting: Vec::new(), different: Vec::new(), place: 0..0 }
     }
 
     /// For the code of a module, which does not see the private fields of others.
@@ -107,11 +109,19 @@ impl<'a> Infer<'a> {
         Infer { erased: true, ..Infer::new(env, &[]) }
     }
 
+    /// The same, where the arguments of traits are types that the program has.
+    pub fn compiled(env: &'a Env, known: &'a dyn Fn(&Ty) -> Ty) -> Self {
+        Infer { known: Some(known), ..Infer::erased(env) }
+    }
+
     /// What an implementation is for.
     fn implemented(&self, id: ImplId) -> (TraitRef, Ty) {
         let def = self.env.impl_(id);
         match self.erased {
-            true => (def.trait_.erased(), def.target.erased()),
+            true => match self.known {
+                Some(known) if self.env.trait_(def.trait_.id).is_hiding() => (TraitRef { id: def.trait_.id, args: def.trait_.args.iter().map(known).collect() }, def.target.erased()),
+                _ => (def.trait_.erased(), def.target.erased()),
+            },
             false => (def.trait_.clone(), def.target.clone()),
         }
     }
@@ -960,7 +970,7 @@ impl<'a> Infer<'a> {
         let Some(bound) = param.tuple().cloned() else { return Vec::new() };
         let candidates = self.env.impls_of.get(&trait_.id).cloned().unwrap_or_default();
         // Stands for a value of the tuple.
-        let part = Ty::Param(Param { index: self.generics.len(), name: param.name.clone(), is_function: false });
+        let part = Ty::Param(Param { index: self.generics.len(), name: param.name.clone(), is_function: false, is_hidden: false });
         self.generics.to_mut().push(GenericParam { bound, parts: None, ..param });
         let mut found = Vec::new();
         for id in candidates {
@@ -1200,7 +1210,7 @@ impl<'a> Infer<'a> {
             (Ty::Param(param), _) if self.generics[param.index].parts.as_ref().map_or(false, |(other, _)| *other == kind) => {
                 // Stands for one of them.
                 let param = self.generics[param.index].clone();
-                let part = Ty::Param(Param { index: self.generics.len(), name: offers::part_name("each value").into(), is_function: false });
+                let part = Ty::Param(Param { index: self.generics.len(), name: offers::part_name("each value").into(), is_function: false, is_hidden: false });
                 let bound = param.parts.clone().map(|(_, bound)| bound).unwrap_or_default();
                 self.generics.to_mut().push(GenericParam { name: offers::part_name("each value").into(), bound, parts: None, ..param });
                 let problem = self.unsatisfied(&part, each);
@@ -1281,6 +1291,9 @@ impl<'a> Infer<'a> {
                         message += ". This is an iterator. Use `collect(...)` for a `Vec` with its items";
                     }
                     message += &self.missing_in_tuple(ty, trait_);
+                    if matches!(self.resolve(ty).unheld(), Ty::Union(_)) && def.is_hiding() {
+                        message += ", since each of its types would give something else. Use a `match`, and call this in each arm";
+                    }
                     if !message.contains(". ") {
                         message += &self.how_to_implement(ty, trait_);
                     }
@@ -1391,7 +1404,7 @@ impl<'a> Infer<'a> {
         let wanted = self.resolve_trait(trait_);
         let shown = self.env.show_trait_of(&ty, &wanted);
         let name = match &ty {
-            _ if wanted.args.iter().any(|arg| arg.any(&mut |ty| matches!(ty, Ty::Meta(_) | Ty::Error))) => return String::new(),
+            _ if self.env.written_args(&wanted).iter().any(|arg| arg.any(&mut |ty| matches!(ty, Ty::Meta(_) | Ty::Error))) => return String::new(),
             Ty::Param(param) => {
                 let advice = self.with_bound(param, &shown);
                 return format!(". {}{}", advice[..1].to_uppercase(), &advice[1..]);
@@ -1412,7 +1425,7 @@ impl<'a> Infer<'a> {
             [member] => member,
             _ => return String::new(),
         };
-        let own = &wanted.with(&ty)[..];
+        let own = &def.with_hidden(&ty, &wanted.args)[..];
         let param = |(index, param): (usize, &ParamDef)| {
             let letter = ["a", "b", "c", "d"].get(index).unwrap_or(&"x");
             let written = param.name.as_deref().unwrap_or(if member.params.len() == 1 { "self" } else { letter });
@@ -1728,7 +1741,7 @@ impl<'a> Infer<'a> {
         for (ty, trait_, span) in &claims.trait_args {
             let def = self.env.trait_(trait_.id);
             let args = trait_.with(ty);
-            for (param, arg) in def.generics.iter().zip(&args).skip(1) {
+            for (param, arg) in def.generics.iter().zip(&args).skip(1).filter(|(_, arg)| !arg.has_error()) {
                 if let Some(problem) = self.unsatisfied(arg, &param.bound.subst(&args)) {
                     problems.push((needed_by(&problem, &def.name), span.clone()));
                 }
