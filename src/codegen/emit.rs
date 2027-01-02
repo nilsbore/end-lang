@@ -899,6 +899,7 @@ impl<'a> ModuleWriter<'a> {
         let home = self.home(instance);
         let Built { mut function, names, calls } = self.form(instance, symbol, signature)?;
         let types = &self.interned.types;
+        mir::optimize::lend(types, &mut function);
         let found = mir::check::annotate(types, &mut function)
             .and_then(|()| mir::optimize::simplify(types, &mut function))
             // Whatever was done before that, only what passes this becomes a program.
@@ -1970,6 +1971,20 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 let place = (address.clone(), ty.ty.clone());
                 self.checked_promise("unique", &[(place.0.clone(), place.1.clone(), true)], |writer| own(writer).map(|()| vec![place]))
             }
+            Op::Release(id) if function.locals[*id].is_lent => {
+                // The function itself is in the variable, and only what it has captured can be somewhere else.
+                let object = self.value(format!("load ptr, ptr {}, align 8", self.locals[*id]));
+                let (slot, captured) = (self.offset(&object, CLOSURE_RELEASE), self.offset(&object, CLOSURE_CAPTURES));
+                let release = self.value(format!("load ptr, ptr {}, align 8", slot));
+                let is_nothing = self.value(format!("icmp eq ptr {}, null", release));
+                let label = self.fresh()[1..].to_string();
+                self.line(format!("br i1 {}, label %{}.released, label %{1}.release", is_nothing, label));
+                let _ = writeln!(self.body, "{}.release:", label);
+                self.line(format!("call void {}(ptr {})", release, captured));
+                self.line(format!("br label %{}.released", label));
+                let _ = writeln!(self.body, "{}.released:", label);
+                Ok(())
+            }
             Op::Release(id) => {
                 let ty = self.ty(function.locals[*id].ty);
                 let address = self.locals[*id].clone();
@@ -2113,8 +2128,8 @@ impl<'m, 'a> FunctionWriter<'m, 'a> {
                 };
                 let size = CLOSURE_CAPTURES - BOX_HEADER + captured.size;
                 let changes = args.iter().any(|arg| matches!(arg, Arg::Mut(_) | Arg::Lend(_)));
-                let object = if changes && !captured.counted {
-                    // It cannot outlive the variables that it changes, so it does not need the heap.
+                let object = if function.locals[target].is_lent || changes && !captured.counted {
+                    // It cannot outlive its variable, or those that it changes, so it does not need the heap. The checker makes sure of that.
                     let object = self.fresh();
                     let _ = writeln!(self.entry, "  {} = alloca [{} x i8], align 8", object, BOX_HEADER + size);
                     self.line(format!("store i64 0, ptr {}, align 8", object));

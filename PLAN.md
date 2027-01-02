@@ -310,6 +310,35 @@ rules and measurements. The reasons for some choices:
 - [ ] To decide in the last form where variables are released, and not before, in `release.rs`. The types are known there, so a `Cleanup` could last until the end of its block in generic functions too, and one of two
   analyses of which variables are still used could go. **Decided (2026-12-28): not now**, since the last form should be finished when it is made
 - [ ] To move a `unique` out of a loop
+- [x] Functions that are only lent are on the stack, see "Counting less"
+
+### Counting less
+
+**Assessed and decided (2027-01-01).** Everything on the heap counts its owners, and a `unique` looks at that count. So it has to stay, but not every change of it is needed.
+
+**What it costs.** To find out, programs were built that add every owner twice. That is within 2 % for JSON, CSV, regular expressions, `word_count`, and `words`, `sorting` and `trees` of `benches`. It is 5 to 8 % for
+functions without a name and looking up in a `Map`, and only much with threads, where counts are atomic: 17 % for `examples/sales`, and around 30 % for `pools`, which does little else.
+
+| | 1. Lent functions on the stack | 2. And they only borrow what they capture | 3. Borrowed parts in values, as in `Option[ref T]` |
+|---|---|---|---|
+| `any` and `fold` with functions that capture (`benches/functions.end`) | -21 % | -25 % | |
+| `pools` | -4 to -7 % | -7 to -26 % | maybe -40 % more |
+| `examples/sales` | | nothing | at most 17 % |
+
+- [x] **1. is done,** because `list.any(fn(x) => x == y)` took 45 % longer than the same loop, for an allocation that nothing needed. The signature says that `any` cannot keep the function, so nobody has to guess. In the larger examples, around
+  half of all functions that capture something are only lent. The checker got no new kind of rule: such a function counts as one that changes something `%outside`. So it cannot be copied, stored or returned, and the
+  proofs stayed the same, except for about ten lines
+- **2. is left out,** until a real program needs it. It saves counting, and not an allocation, which only matters with threads. The checker would have to know that what is captured stays as it is for as long as there is the function,
+  which is a new kind of loan, and more to prove
+- **3. is left out,** since it does not fit the design. In compiled programs, a `ref` in a type does not exist. So there is one version of a generic function for `T` and `ref T`, and implementations that only differ in that are the same. Both
+  would be gone. Who needs it fast can write `people[key].age`, which reads it where it is, and counts nothing
+
+**A flaw that this has shown (2027-01-02):** `mut (A) -> B` says two things, that a function may change something, and that nobody can keep it. Nobody should have to write the first to get the second. For all other types, a parameter
+is only borrowed, and `given` says that it can be kept. But `def keep(f: (i32) -> i32) -> (i32) -> i32 = f` is accepted, since a function can always be copied. So whoever passes one cannot rely on it, and needs the heap.
+
+- [ ] Functions follow the rule of all other types: `f: (A) -> B` is only called and passed on, and `f: given (A) -> B` can be kept. Then `mut` is only about changes, and what is written without thinking is the fastest
+
+Borrowing instead of copying in the last form itself had been tried before, and helped nowhere (`MIR.md`): it can only borrow a place, and the copies that matter are in values that are made around them.
 
 ## 7. Compiling modules in parallel
 
@@ -1035,7 +1064,7 @@ How functions without a name work, all open to change:
 - It cannot move what it captured. Changing it is described below.
 - Its parameters are borrowed, like those of every function that is called through a value.
 - It cannot call itself, since its name is only known after it is made.
-- One that captures nothing needs no memory. The others are one allocation each.
+- One that captures nothing needs no memory. One that is only lent, to a `mut (A) -> B`, is on the stack (2027-01-01, see below). The others are one allocation each.
 
 #### Constants while compiling
 

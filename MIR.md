@@ -46,6 +46,7 @@ block 1
 - Variables are **owned** (their value has to be moved or released, once), **borrowed** (the same bits as something else, which nobody counts) or a
   **pointer** (the address of a place, for `mut`)
 - `pointer lent` is a function that may change something, and `lend %1_f` passes one. The program passes it as it is, without an address
+- `owned lent` is a function that is made for this variable, and then only called and lent, such as the one in `list.any(fn(x) => x == y)`. It is in the variable, and not on the heap
 
 | Statement | What it does |
 |---|---|
@@ -82,6 +83,8 @@ So each block can be checked on its own, and nothing has to be searched for.
   function is called, whatever the other arguments are
 - A value of a case can only be read if the value is known to have that case
 - A function that can change variables can be called and lent, but not copied, stored or returned. While somebody has it, nobody else has what it changes, so it cannot be lent twice in one call
+- A function in an `owned lent` variable can never leave that, and nothing else gets into one. To the checker, it changes something `%outside`, whatever it does, so all rules for functions that change something
+  are also those for this one. What it has captured has owners as always, and is released with it
 - `unreachable` needs a contradiction, such as a value without any possible case. Where the checker finds none, there is a `stop`, which ends the program
 
 ## The two checkers
@@ -148,7 +151,7 @@ stands still. It also has a program for each kind of mistake, which the checker 
 - The functions that make a `dyn` and call its methods (`DynPart::Make` and `DynPart::Call` in `emit.rs`) turn a handle into a box, or the other way around. The table in it has to be the one for its value. Everything behind them is checked
 - `check.rs` has to do the same as the checker in Lean, which tests compare
 - `emit.rs` has to write LLVM code that does what the machine says. A few things are simpler in the machine: arguments that are given away are taken before others are looked at, and a function that is lent
-  is passed as a value, while programs pass where it is
+  is passed as a value, while programs pass where it is. One in an `owned lent` variable is a value in there too. In a program, it is next to the variable, on the stack
 - The parser of `mircheck`, the few lines of `Main.lean`, Lean, and LLVM
 - That counts are changed atomically, and that whoever sees a count of one also sees everything that former owners did
 - `strongOf`, for a `Weak`, adds an owner to a `Mutex` that somebody else has. For the proof, the runtime counts as one more owner of it for as long as there is a `Weak`. Nothing but the runtime looks at that number

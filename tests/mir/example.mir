@@ -165,7 +165,7 @@ function ":names" ( borrowed Vec[.Tree] ) -> Vec[String]
   var %3 owned ()
   var %4 owned Slice[.Tree]
   var %5 owned Slice[.Tree]
-  var %6 owned (.Tree)->()
+  var %6 owned lent (.Tree)->()
   var %7 owned Vec[String] result
 block 0
   holds %0

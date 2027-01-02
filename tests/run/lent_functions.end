@@ -1,0 +1,73 @@
+# Functions that are only lent are in their variable, and not on the heap. What they have captured still has owners
+def type Tree without copy = | Leaf | Node(Tree, String, Tree)
+
+def names(tree: Tree, f: mut (String) -> ()) -> () = match tree:
+    | Leaf => ()
+    | Node(left, name, right) =>
+        names(left, f)
+        f(name)
+        names(right, f)
+
+# One that is made in each call of a recursion
+def count(words: Vec[String], depth: i32) -> i32 =
+    if depth == 0: return 0
+    let here = words.fold(0, fn(sum, word) => sum + (if words.contains(word + "!"): 1 else: word.len() + depth))
+    here + count(words, depth - 1)
+
+def twice(f: mut (i32) -> i32) -> i32 = f(1) + f(2)
+def both(f: mut (i32) -> i32, g: mut (i32) -> i32) -> i32 = f(1) * 100 + g(1)
+def keep(f: (i32) -> i32) -> (i32) -> i32 = f
+
+def first(words: Vec[String], wanted: String) -> Option[String] =
+    for word in words:
+        # The function is released on the way out
+        if words.any(fn(other) => other == word + wanted): return Some(word.share)
+    None
+
+def main() -> () =
+    let words = "a long enough text, so that it is no constant, and one more a!".split(" ")
+    print(count(words, 3))
+    print(first(words, "!"), first(words, "?"))
+
+    # The same place is used again in each round, also after the list has changed
+    let sizes: Vec[i32] = []
+    for i in range(0, 4):
+        let found = words.filter(fn(word) => word.len() > i and not sizes.contains(word.len()))
+        sizes.mut.push(found.len())
+        words.mut.push("x".repeat(i + 10))
+    print(sizes, words.len())
+
+    # In a variable, used several times, and not the same one as after a change
+    let n = 10
+    let add = fn(x: i32) => x + n + sizes.len()
+    print(twice(add), both(add, add))
+    n = 20
+    let other = if words.len() > 100: fn(x: i32) => x else: fn(x: i32) => x + n + sizes.len()
+    print(twice(other), twice(add))
+    let kept = keep(add)
+    print(kept(1), twice(kept))
+
+    # One that changes something, and has something of its own
+    let tree = Node(Node(Leaf, words[0] + "1", Leaf), words[1] + "2", Node(Leaf, words[2] + "3", Leaf))
+    let all: Vec[String] = []
+    for round in range(0, 3):
+        let prefix = words[round] + "/"
+        names(tree, fn(name) => all.mut.push(prefix + name))
+    print(all.items().join(" "))
+    let add_all = fn(name: String) -> () => all.mut.push(name + words[3])
+    names(tree, add_all)
+    names(tree, fn(name) => add_all(name + "-"))
+    print(all.len(), all[all.len() - 1])
+
+    # Nested, where the inner one is made for each call of the outer one
+    let pairs = words.map(fn(a) => words.fold(0, fn(sum, b) => if a + b == b + a: sum + 1 else: sum))
+    print(pairs)
+
+    # What it has captured is cleaned up once, with its last owner
+    let log = Mutex.new(0)
+    for i in range(0, 3):
+        let guard = onRelease(fn() => log.change(fn(value) => value = value * 10 + i + 1))
+        print(twice(fn(x) =>
+            let inner = guard.share
+            x + i))
+    print(log.get())

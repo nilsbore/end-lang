@@ -1,0 +1,29 @@
+module ""
+type i32 plain 4 bits i32
+type T text 8 counted
+type ()->i32 function 8 counted ( ) -> i32
+
+declare "g" ( pointer lent ()->i32 ) -> i32
+
+function "look" ( ) -> i32
+  captures %0
+  var %0 borrowed T
+  var %1 owned i32 result
+block 0
+  holds %0
+  %1 = const 1 i32
+  return
+
+function "f" ( owned T ) -> i32
+  var %0 owned T
+  var %1 owned lent ()->i32
+  var %2 owned ()->i32
+  var %3 owned i32 result
+block 0
+  holds %0
+  %1 = closure "look" own move %0
+  %2 = copy %1
+  release %1
+  %3 = call "g" lend %2
+  release %2
+  return
