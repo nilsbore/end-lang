@@ -209,7 +209,7 @@ pub fn signature(closure: &Closure, span: &Span) -> FuncDef {
         },
     };
     FuncDef {
-        hides: None,
+        hides: Vec::new(),
         is_test: false,
         must_use: false,
         name: String::new(),

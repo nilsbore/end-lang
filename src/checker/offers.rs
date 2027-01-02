@@ -186,7 +186,7 @@ pub fn add_functions(env: &mut Env) -> Vec<(usize, Diagnostic)> {
         // For whoever calls this, it comes from the line that asks for it.
         let params = written.params.iter().map(|param| ParamDef { ty: param.ty.subst(args), span: span.clone(), ..param.clone() }).collect();
         let new = FuncDef {
-            hides: None,
+            hides: Vec::new(),
             name: name.clone(),
             span: span.clone(),
             exported: written.exported,

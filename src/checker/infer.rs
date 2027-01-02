@@ -809,8 +809,8 @@ impl<'a> Infer<'a> {
     }
 
     /// What is known about the result of a function that is only `-> Show`.
-    pub fn hidden_bound(&self, id: FuncId, args: &[Ty]) -> Bound {
-        let bound = self.env.func(id).hides.as_ref().map(|bound| bound.subst(args)).unwrap_or_default();
+    pub fn hidden_bound(&self, id: HiddenId, args: &[Ty]) -> Bound {
+        let bound = self.env.func(id.func).hides.get(id.part).map(|part| part.bound.subst(args)).unwrap_or_default();
         if self.erased { bound.erased() } else { bound }
     }
 
@@ -1495,7 +1495,7 @@ impl<'a> Infer<'a> {
             return ". Each function has a type of its own. To have any of several, put each on the heap with `.dyn`".to_string();
         }
         if let Ty::Hidden(id, _) = &from {
-            let name = &self.env.func(*id).name;
+            let name = &self.env.func(id.func).name;
             return match &to {
                 Ty::Dyn(trait_) if self.implementation(&from, trait_).is_ok() => ". Write `.dyn` after the value, which puts it on the heap".to_string(),
                 Ty::Hidden(..) => ". Each function gives a type of its own. If they are the same, write it as the result of both. Otherwise, put each on the heap with `.dyn`".to_string(),

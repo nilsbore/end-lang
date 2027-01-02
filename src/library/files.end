@@ -122,21 +122,20 @@ export def setModified(path: Path, moment: Moment) -> Result[(), AccessError] =
 # otherwise the order of the alphabet. Links are given, but it does not go on behind them.
 #
 # A directory can be one that nobody may read. That is an item with an error, and it goes on after that.
-export def walk(directory: Path) -> Result[Walk, AccessError] =
-    let left = listDirectory(directory)?
+export def walk(directory: Path) -> Result[Iterate[Result[Path, AccessError]], AccessError] = Ok(walked(listDirectory(directory)?))
+
+def walked(paths: given Vec[Path]) -> Iterate[Result[Path, AccessError]] =
+    # The next one is the last
+    let left = paths.give
     left.mut.reverse()
-    Ok({left.give})
-
-export def type Walk without copy = {private left: Vec[Path]}
-
-def (Iterate[Result[Path, AccessError]] & Walk).next(self: mut Walk) -> Option[Result[Path, AccessError]] =
-    let path = self.left.mut.pop()?
-    if path.isDirectory() and not info(path.toString()).is_link:
-        match listDirectory(path):
-        | Ok(inside) =>
-            for at in range(0, inside.len()): self.left.mut.push(inside[inside.len() - 1 - at])
-        | Err(e) => return Some(Err(e))
-    Some(Ok(path))
+    while let Some(path) = left.mut.pop():
+        if path.isDirectory() and not info(path.toString()).is_link:
+            match listDirectory(path):
+            | Ok(inside) => for at in range(0, inside.len()): left.mut.push(inside[inside.len() - 1 - at])
+            | Err(e) =>
+                yield Err(e)
+                continue
+        yield Ok(path)
 
 # A new directory that only this user can look into. It is removed with everything in it, once nobody has this any more. So keep it in a
 # variable, and not only its path.

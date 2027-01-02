@@ -184,7 +184,7 @@ fn check_all<'a>(
         let func = names[written.module].funcs.get(written.index).map(|found| found.func);
         let has_const = func.map_or(false, |func| func.has_const);
         let is_foreign = func.map_or(false, |func| env.func(id).made.is_none() && foreign::is_foreign(&env, id, &func.body));
-        is_known && !has_const && env.func(id).generics.is_empty() && env.func(id).hides.is_none() && !is_foreign
+        is_known && !has_const && env.func(id).generics.is_empty() && env.func(id).hides.is_empty() && !is_foreign
     };
 
     let mut work = Vec::new();
@@ -280,7 +280,7 @@ fn endless_results(env: &Env, checked: &[CheckedModule]) -> Vec<ModuleError> {
             for ty in types {
                 ty.any(&mut |ty| {
                     if let Ty::Hidden(id, _) = ty {
-                        needed.push(*id);
+                        needed.push(id.func);
                     }
                     false
                 });
@@ -313,7 +313,7 @@ fn hidden(names: &Names, interface: &Interface) -> Hidden {
             AssignExpr::BlockExpr(_, span) => span.clone(),
         };
         // What its result is depends on the body.
-        if !def.generics.is_empty() || def.hides.is_some() {
+        if !def.generics.is_empty() || !def.hides.is_empty() {
             hidden.generic.push(ast.func.ident_span.start..body.end);
         } else if !foreign::is_body(&ast.func.body) {
             // What is written in C looks different from outside.

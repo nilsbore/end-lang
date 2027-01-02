@@ -1674,8 +1674,31 @@ In all three, whoever gets the value only knows what is written there.
 - **Why not like in Rust,** where `dyn Show` has no size, and is behind a `&`, `Box` or `Arc`: the address of the methods is next to that of the value there, so everything can be a `&dyn Show` without being moved. But there are no such pointers here, and everything on the heap is one address with a count of its owners. `x.ref.dyn` only borrows, but makes a small box for the reference.
   A `ref dyn Show` with two addresses would need new rules and proofs, and no program needs it yet. Measured like above, `Box<dyn>` takes 16 to 37 ms and 4 to 6 ms
 - A value is made first, and then moved into its box, like all others on the heap. With `--release`, LLVM writes the fields of a small one right into the box. One with a large `Array` is copied, which could be avoided if functions could write their result there
-- Later, if somebody needs it: results of methods of a trait, which would be a type that each implementation has, hidden types inside of others, as in `Option[Show]`, and functions with any number of arguments
+- Later, if somebody needs it: results of methods of a trait, which would be a type that each implementation has, and functions with any number of arguments
 - Each step has tests of what is accepted and rejected, programs that valgrind and the interpreter run, random programs for 2 and 3, and for 3 also a case in `tests/changes`, where the hidden type changes
+
+#### Traits inside of other types
+
+**Done (2027-01-02), with the user.** A trait or `(A) -> B` can also be a part of the type of a parameter or result, and not only all of it.
+
+```python
+def flat(it: given Iterate[T], f: (T) -> Iterate[U]) -> Iterate[U] for T: type, U: type
+def showAll(items: Vec[Show]) -> String
+def walk(directory: Path) -> Result[Iterate[Result[Path, AccessError]], AccessError]
+def maker(k: i32) -> (i32) -> Iterate[i32]
+```
+
+- In a parameter, each is a type parameter, as if somebody had written `for I: Iterate[U]`. Whoever calls the function chooses it. Also in a bound, as in `for F: (T) -> Iterate[U]`
+- In a result, each is a type that only the function knows. There can be several, and one can be in what is known about another: `maker` gives a function, and that gives an iterator
+- All values that a function gives have to agree on each of them. `Ok(upto(n))` says what the iterator is, and `Err("negative")` nothing about it. If no value says it, that is an error
+- **`Vec[Show]` has values of a single type.** That is what it means for a type parameter too, but it will surprise some, who wanted a `Vec[dyn Show]`. So the error for two different elements says that
+- **Where it stays an error:**
+  - Fields, as the type would have a parameter that nobody sees
+  - What another function gets, as in `f: (Show) -> i32`. It looks like a function for anything with `Show`, but would be one for a type that the caller chooses
+  - An `A | B`, whose types have names so that a `match` can tell them apart, and a `dyn`, which has to be the same everywhere
+  - Methods of traits, as before
+- Only the checker changed. Code generation has always looked for hidden types inside of others, and the last form and the proof know nothing about them
+- It also showed that a plain `(A) -> B` was still accepted in what another function gets, where it was a `dyn` without the word
 
 #### Generators
 
@@ -1737,7 +1760,7 @@ allocation for each node, and each value goes up through all levels. With a list
 - [x] 1. Syntax, types, borrowing, and everything that is refused
 - [x] 2. Compile them. `tests/run/generators.end` and `generator_owners.end` have most of what there is, and every other function of the random programs is one now. The checker in Lean accepts them too
 - [ ] `endless_results` looks at all variables of a generator, and not only at those that are kept. So `let inner = walk(kid)` is an error, also if only `inner.give.dyn` is there after the next `yield`
-- Left out for now (2027-01-01, decided with the user): writing some of the library with them, such as `walk` of `std.files`. Most of these give a `Result` around the iterator, so that would need hidden types inside of others first, as in `-> Result[Iterate[T], E]`
+- [x] `walk` of `std.files` is one (2027-01-02), since `-> Result[Iterate[T], E]` is possible. It is half as long as the type with a `next` before, and as fast: 105 and 107 ms for 88800 files. `csvRows` keeps its type, which has a method for the names of the columns
 - Later, if somebody needs it: methods of a trait that give an `Iterate`, such as `taken` of `CollectionGive`, where each implementation has a type of its own. Then a loop over a tree could be a generator too. Also all values of another generator without going through each level, as C++ has it
 
 #### Functions that change what they capture

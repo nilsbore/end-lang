@@ -75,7 +75,7 @@ struct ModuleGraphs {
     funcs: Vec<OnceLock<Option<Function>>>,
     consts: Vec<OnceLock<Option<Function>>>,
     /// The types of results that are only known as `FuncDef::hides`.
-    hidden: Vec<OnceLock<Option<Ty>>>,
+    hidden: Vec<OnceLock<Option<Vec<Ty>>>>,
     /// See `Program::plain`.
     plain: Vec<OnceLock<Option<Constant>>>,
 }
@@ -173,20 +173,22 @@ impl<'a> Program<'a> {
             let args: Vec<Ty> = args.iter().map(|ty| self.shown(ty, depth + 1)).collect();
             // What a generator gives stays like that, and only `slots` knows what is in it.
             let is_generator = |body: &crate::checker::typed::Body| body.yields.is_some();
-            let found = self.modules[id.module].hidden[id.index].get_or_init(|| match self.bodies {
-                Bodies::Checked(checked) => match &checked.modules[id.module].funcs[id.index] {
-                    body if is_generator(body) => Some(Ty::Hidden(*id, Vec::new())),
-                    body => body.hidden.clone(),
+            let found = self.modules[id.func.module].hidden[id.func.index].get_or_init(|| match self.bodies {
+                Bodies::Checked(checked) => match &checked.modules[id.func.module].funcs[id.func.index] {
+                    body if is_generator(body) => Some(vec![Ty::Hidden(*id, Vec::new())]),
+                    body => Some(body.hidden.clone()),
                 },
-                Bodies::Early(definitions) => match definitions.early_body(self.env, *id)? {
-                    body if is_generator(&body) => Some(Ty::Hidden(*id, Vec::new())),
-                    body => body.hidden,
+                Bodies::Early(definitions) => match definitions.early_body(self.env, id.func)? {
+                    body if is_generator(&body) => Some(vec![Ty::Hidden(*id, Vec::new())]),
+                    body => Some(body.hidden),
                 },
             });
+            // Nothing after an error
+            let found = found.as_ref().and_then(|found| found.get(id.part));
             if matches!(found, Some(Ty::Hidden(other, _)) if other == id) {
                 return Some(Ty::Hidden(*id, args));
             }
-            Some(found.as_ref().map_or(Ty::Error, |found| self.shown(&found.subst(&args), depth + 1)))
+            Some(found.map_or(Ty::Error, |found| self.shown(&found.subst(&args), depth + 1)))
         })
     }
 

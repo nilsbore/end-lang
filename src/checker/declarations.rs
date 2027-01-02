@@ -186,6 +186,7 @@ fn implementation(env: &Env, id: ImplId, def: &ImplDef, errors: &mut Vec<Diagnos
         if func.generics != def.generics {
             let advice = match func.generics[def.generics.len().min(func.generics.len())..].iter().any(GenericParam::is_function) {
                 true => ". A method of a trait takes any function as a `dyn (A) -> B`, or as a `mut dyn (A) -> B` if that can change something",
+                false if func.generics.last().map_or(false, |param| param.is_implicit) => ". A trait in the type of a parameter stands for one. Write the type that the trait says",
                 false => "",
             };
             error(format!("`{}` must have the type parameters of its implementation{}", name, advice), &func.span, Vec::new());
