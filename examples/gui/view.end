@@ -16,17 +16,17 @@ export def type View without copy =
 export def type Row = {key: String, make: dyn () -> View}
 
 export def text(value: String) -> View = Text((fn() => value).dyn)
-export def live(value: () -> String) -> View = Text(value)
-export def button(label: String, action: () -> ()) -> View = Button(label, action)
+export def live(value: () -> String) -> View = Text(value.dyn)
+export def button(label: String, action: () -> ()) -> View = Button(label, action.dyn)
 export def field(label: String, value: Binding[String]) -> View = Field(label, value)
 export def toggle(label: String, value: Binding[bool]) -> View = Toggle(label, value)
 export def column(views: given Vec[View]) -> View = Stack(false, views.give)
 export def row(views: given Vec[View]) -> View = Stack(true, views.give)
-export def when(test: () -> bool, then: () -> View) -> View = Rows((fn() => if test(): [Row(key = "then", make = then)]
+export def when(test: () -> bool, then: () -> View) -> View = Rows((fn() => if test(): [Row(key = "then", make = then.dyn)]
     else: []).dyn)
 export def either(test: () -> bool, then: () -> View, otherwise: () -> View) -> View =
-    Rows((fn() => [if test(): Row(key = "then", make = then)
-        else: Row(key = "otherwise", make = otherwise)]).dyn)
+    Rows((fn() => [if test(): Row(key = "then", make = then.dyn)
+        else: Row(key = "otherwise", make = otherwise.dyn)]).dyn)
 
 # For example, a timer that stops when the view is gone: `keep(every(seconds(1), fn() => ...), view)`
 export def keep(cleanup: given Cleanup, view: given View) -> View = Keeping(cleanup.give, view.give)
@@ -50,6 +50,6 @@ export def each(ui: Ui, items: Binding[Vec[T]], key: (T) -> String, show: (Bindi
                 let change = fn(f: dyn (mut T) -> ()) => items.change((fn(items) =>
                     for item in items.mut:
                         if key(item) == name: f(item.mut)).dyn)
-                Row(key = name, make = (fn() => show({get = (fn() => state.get()).dyn, change})).dyn))
+                Row(key = name, make = (fn() => show({get = (fn() => state.get()).dyn, change.dyn})).dyn))
             known = kept.give
             rows)).dyn)

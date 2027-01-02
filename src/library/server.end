@@ -350,7 +350,7 @@ export def startServerThrough(
             not all.is_over)
         # Also while the two sides greet each other
         if waits(true): if let Some(wire) = wrap(limited).give:
-            converse(wire.give, connection.peer, limits, answer, {waits, end = (fn() => connection.abort()).dyn})
+            converse(wire.give, connection.peer, limits, answer, {waits.dyn, end = (fn() => connection.abort()).dyn})
         waits(false)
         ()))
     let last = listener.share
@@ -518,7 +518,7 @@ def answerNewer(
             if bytes.isEmpty(): return Ok(())
             connection.answerPart(id, bytes, false, limit).mapErr(fn(e) -> Lost => match e:
                 | TimedOut(e) => e
-                | rest => ConnectionLost(message = f"{peer}: {rest.message}"))).dyn, stops})?
+                | rest => ConnectionLost(message = f"{peer}: {rest.message}"))).dyn, stops.dyn})?
         connection.answerPart(id, [], true, limit)?
     Ok(())
 
@@ -575,7 +575,7 @@ def send(
             let part = (hexText(bytes.len()) + "\r\n").bytes()
             part.mut.extend(bytes)
             part.mut.extend("\r\n".bytes())
-            write(part)).dyn, stops = stops})?
+            write(part)).dyn, stops = stops.dyn})?
         if is_open: return Err({message = "this ends with the connection"})
         if in_parts: write("0\r\n\r\n".bytes())?
         Ok(())

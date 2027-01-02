@@ -151,7 +151,7 @@ for shape in shapes: print(draw(shape))
 - `-> Show` gives a value on the stack, as fast as if the type was written. Whoever calls it only knows the trait, so the function can change the type later. All of its values need the same type, each such function has one of its own, and a value always moves
 - What it gives can borrow from all arguments, like a function does. It is only for a whole result, as in `-> Show` or `-> Show & {id: i32}`, and not for a method of a trait, or inside of another type. There, it can be `dyn Show`
 - `dyn` is for when nothing else works: a list or field for types that others can add, such as the views of an interface, or plugins. Before that, think of a parameter `x: Show`, a result `-> Show`, and an `A | B` if all types are known, which needs no heap and is faster.
-  For two types that only differ in their arguments, such as a `Filtered[Range, i32]` and a `Filtered[Items[Vec[i32], i32], i32]`, write an enum with the trait
+  Types with functions in them, such as a `Filtered[Range, i32, F]`, can only be written with a `dyn (i32) -> bool` there. So two different ones are a `dyn Iterate[i32]`
 - `x.dyn` makes the value, and then puts it on the heap. Something has to say for which trait, such as the type of a variable, parameter or result. It is always written, also where a `dyn Show` is expected
 - A `dyn Show` is a type like all others. It has the trait, and those that it asks for, but nobody finds out which type is inside. It moves, and a `.share` is independent
 - There is none for a trait whose methods do not have the type only as their first parameter, such as `Equal` and `Add`, or that give a `mut` of something in it
@@ -677,11 +677,24 @@ def main() -> () =
   if nothing says what they are
 - They can use the variables around them. Copyable values are copied when the function is made, and others are borrowed.
   Only the fields that are used count, such as `self.items`
+- **Each has a type of its own,** which nobody can write. `f: (A) -> B` takes any type that can be called like this, as `x: Show` takes any with a trait, and `-> (A) -> B` gives one that only the function knows. So the program calls it
+  directly, its value is only what it has captured, and nothing is on the heap. A parameter like that can also be kept: `fn(x) => f(f(x))`, or in a type with `for F: (A) -> B`, as iterators do
+- **`dyn (A) -> B` is any function,** for a list or field of different ones. `f.dyn` and `(fn(x) => x + 1).dyn` make it, and put it on the heap. It is always written. Only the name of a function is one by itself, since that needs no heap:
+
+```python
+def type Button = {label: String, action: dyn () -> ()}
+def button(label: String, action: () -> ()) -> Button = {label, action.dyn}       # whoever calls it writes no `dyn`
+let all: Vec[dyn (i32) -> i32] = [(fn(x) => x + 1).dyn, adder(2).dyn, double]
+```
+
+- Everywhere else, `(A) -> B` is an error: in a field, a `Vec`, another function type, or after `let f:`. A method of a trait takes a `dyn (A) -> B` too, or the trait has a parameter for the type of the function, as `HasMap` does
+- A function that calls itself with an ever larger function needs a `dyn`, or there would be a version of it for each. One that is large and only calls its function a few times should take it as a parameter and pass on a `.dyn`, so that
+  the program has it only once, as in `std.server`
 - A function with a name, or in a variable, can be passed too, as in `rows.map(total)`. It can ask for less than a row has, and means `fn(row) => total(row)` then.
   One that takes a `Vec` or the like over, as in `def eat(t: given Tree)`, is `fn(t) => eat(t.share)`, since a function value only borrows
 - They can be returned and stored, because they keep what they use. They cannot move it
 
-One that changes a variable around it has the type `mut (A) -> B`:
+One that changes a variable around it is for a parameter with the type `mut (A) -> B`:
 
 ```python
 def twice(f: mut () -> ()) -> () =
@@ -696,6 +709,7 @@ def main() -> () =
 
 - A `mut (A) -> B` parameter also takes functions that change nothing. An `(A) -> B` one does not take those that do
 - It can be called, kept in a variable and passed on, as `f` without `.mut`. It cannot be copied, stored or returned
+- `mut dyn (A) -> B` is the same without a version for each function, for C, methods of traits, and functions that call themselves. There, nobody writes `.dyn`, since it is only there for the call
 - While it may still be called, nothing else can use what it changes, and it cannot be used twice at the same time
 - Its result cannot borrow from what it changes. A parameter can only be kept if its type is a `ref`
 
@@ -1063,10 +1077,10 @@ link = ["ssl"]                      # `libssl.so` of the computer. On macOS, the
 - There are no other options for `clang`, and no build scripts. So a dependency still cannot run anything while it is compiled. Libraries that
   need `configure` have to bring what it makes
 - `dacapo build --target=aarch64-linux-gnu` compiles for another system, if the C headers and libraries for it are installed. For Windows, see below
-- C can call a function that it gets, such as `f` in `def each(db: Handle, f: mut (i32) -> bool) -> () = c`, until its own one is done. For C, that
+- C can call a function that it gets, such as `f` in `def each(db: Handle, f: mut dyn (i32) -> bool) -> () = c`, until its own one is done. For C, that
   is `bool raw_each_f(struct raw_each_f *f, int32_t value1)`. It can pass `f` through a library as the `void *` that comes with a callback.
   Such a function can use the same handles again, and gives a number, `bool`, `char` or nothing
-- C can keep a function whose parameter is `given`, as in `def onClick(button: Widget, f: given () -> ()) -> () = c`. `end_keep(&f->kept)` keeps it, and
+- C can keep a function whose parameter is `given`, as in `def onClick(button: Widget, f: given dyn () -> ()) -> () = c`. `end_keep(&f->kept)` keeps it, and
   `end_drop(f)` lets go of it, which most libraries call themselves if they get it as the cleanup function. Any thread can call such a function, also
   one that C has started. As its type says, it changes nothing outside, except through a `Mutex` or a handle. While C keeps one, no deadlock is
   reported, because C could still call it
@@ -1322,7 +1336,10 @@ Rules that are easy to miss:
   makes the instruction of a call once the type is known. `n += 1` is an `Assign` with a `Binary` for numbers (`change_number`), and a call of `addInPlace` for everything else. A literal on the left becomes the type that has the operator, as in `2 * v`
 - The parser cannot tell `v[i]` from type arguments. A `QualifiedIdent` with one is an index if it names a variable
 - All elements of a `Vec` count as the same place for borrows, because an index is only known when the program runs
-- `mut (A) -> B` is `Ty::Held(Hold::Mut, Func)`. `Infer::solve` refuses it, so it is never a type argument
+- `dyn (A) -> B` is a `Ty::Func`. A function without a name has a `Ty::Own`, with the definition around it and a number. Everywhere else, `(A) -> B` is only a bound: `any_type_with` makes a type parameter from it, and `Param::is_function` says that it can be copied, which a `T` cannot.
+  `Infer::function_shape` tells for all of these what they take and give. In a typed tree, `Callee::Value` has that too. In `body.rs`, `function_arg` decides what such a parameter is, as soon as it sees the argument
+- Code that is written once for several types or shapes (offers, `*values`), or goes into a constant, has no types like that, since there would be several functions with the same number. There, a function without a name is a `Ty::Func`, without a `.dyn` (`BodyChecker::home`)
+- `mut (A) -> B` is `Ty::Held(Hold::Mut, F)`. For one that changes something, `F` is its `Ty::Func`, so there is only one version of the function that gets it. For others it is their `Ty::Own`, which is the type of the parameter then (`Ty::held`). `Infer::solve` refuses a `Held(Hold::Mut, ...)`, so it is never a type argument
 - A `mut` parameter in a function type is a `Ty::Held(Hold::MutParam, T)`, the only permission that `erased` keeps, because
   such a parameter is passed as a pointer. `Ty::as_param` takes it apart. In a closure it is the `permission` of the local
 - A `ref` of a built-in value or a function is the type itself, so `ref String` is `String` (`Ty::held`). For a `ref T` where `T`
@@ -1453,7 +1470,7 @@ Rules that are easy to miss:
 - A member of a trait can name its parameters, as in `itemAt: (c: C, place: P) -> ref[c] T`. Then implementations have to keep to it,
   and generic code relies on it. They can also give a value of their own instead of a `ref`, since all results count as owners
 - An argument that is always copied, such as a number, cannot be borrowed by what a function stores, and a `mut` function can only leave what it gives
-- The same goes for a function that gives a type with functions in it, but no `ref`, and has a `mut` parameter, such as `pop` of a `Vec[() -> i32]`:
+- The same goes for a function that gives a type with functions in it, but no `ref`, and has a `mut` parameter, such as `pop` of a `Vec[dyn () -> i32]`:
   the result is not borrowed from the `Vec` (`Inside::of_changed`)
 - A copy of a value with functions in it only borrows what those functions captured, and not what it was copied from. `HeldLoan::is_captured` marks
   such loans, and whatever is not clear counts as captured (`Builder::captured`). Without a type, `let f = list.first().or(g)` is a reference, and no copy
@@ -1515,7 +1532,9 @@ Rules that are easy to miss:
   parameter, the function what it gets through a `given` one. `mut` passes a pointer to the caller's variable
 - Strings, a `Vec`, and types that contain themselves are on the heap behind a count of their owners. Constants have a
   count of zero, which never changes
-- A function value points at its code and what it captured, with a count of owners. The code gets that pointer as its
+- A value of a `Ty::Own` is a record of what it has captured, and a call is one of `Instance::Direct`, which gets that as its first parameter (`with_captured` in `ir.rs`). To the checker of the last form, both are like everything else, so there are no rules for them
+- If a function that changes something calls one that does not, and that it only got as `mut (A) -> B`, it gets a copy of it, which is next to it on the stack (`Builder::copies` in `build.rs`)
+- A `dyn (A) -> B` points at its code and what it captured, with a count of owners. The code gets that pointer as its
   last argument. The value owns what it captured, although the borrow checker treats it as borrowed. Of what it
   changes, it only knows the address, and such a function is on the stack if it owns nothing
 - Counts are changed atomically once `end_threads` is set, which happens when the first task is made. Whoever sees a

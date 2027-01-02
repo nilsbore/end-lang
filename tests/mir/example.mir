@@ -173,7 +173,7 @@ block 0
   %5 = call "-prelude:-prelude.Vec[T].wholeOf[.Tree]" borrow read %0_trees
   %4 = move %5
   %6 = closure "fn 0 in :names" mut %1_found
-  %3 = call "-prelude:-prelude.Slice[T].each[.Tree]" borrow read %4 , lend %6
+  %3 = call "-prelude:-prelude.Slice[T].each[.Tree,(.Tree)->()]" borrow read %4 , lend %6
   release %6
   release %4
   %7 = move %1_found
@@ -344,7 +344,7 @@ block 0
   %2 = call "-prelude:-prelude.Vec[T].push[String]" mut %1_found , own copy %0_tree.1_name
   return
 
-function "-prelude:-prelude.Slice[T].each[.Tree]" ( borrowed Slice[.Tree] , pointer lent (.Tree)->() ) -> ()
+function "-prelude:-prelude.Slice[T].each[.Tree,(.Tree)->()]" ( borrowed Slice[.Tree] , pointer lent (.Tree)->() ) -> ()
   var %0_self borrowed Slice[.Tree]
   var %1_f pointer lent (.Tree)->()
   var %2 borrowed Slice[.Tree]

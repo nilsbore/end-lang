@@ -111,6 +111,16 @@ def found(t: Tree, n: i32) -> Option[ref Tree] =
 def every(c: mut C, f: mut (mut T) -> ()) -> () for C: CollectionMut[T, P], T: type, P: type =
     for x in c.mut: f(x.mut)
 def called(f: () -> i32) -> i32 = cap(f() + f())
+def pairs(f: () -> i32, g: () -> i32) -> i32 = cap(f() * 3 + g())
+# One that is kept in another one, which others can keep too
+def later(f: () -> i32, tree: Tree) -> () -> i32 =
+    let n = tree.share
+    fn() => cap(f() + sumT(n))
+def used(f: () -> i32) -> i32 = pairs(f, fn() => cap(f() + 1))
+def named(f: () -> i32, tree: Tree) -> i32 =
+    let g = fn() => cap(f() + sumT(tree))
+    let h = g
+    pairs(h, fn() => used(g))
 def twice(f: mut () -> ()) -> () =
     f()
     f()

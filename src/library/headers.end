@@ -70,7 +70,7 @@ export def Source.toWire(self: given Source) -> Wire =
     let read = fn() -> Result[Vec[u8], Lost] =>
         let start = left.change(fn(left) => replace(left.mut, []))
         if start.isEmpty(): read() else: Ok(start.give)
-    {read, write}
+    {read.dyn, write}
 
 # Whether all of what was read is used.
 export def Source.isEmpty(self: Source) -> bool = self.at == self.bytes.len()

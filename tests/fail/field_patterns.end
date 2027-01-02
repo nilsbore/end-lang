@@ -13,7 +13,7 @@
 # error: 61: field `age` is already used in this pattern
 # error: 62: `name` is already used in this pattern
 # error: 65: `i32` has no field `a`
-# error: 70: expected `i32`, found `(i32) -> ()`
+# error: 70: expected `i32`, found `dyn (i32) -> ()`
 # error: 70: `{n: i32, tags: Vec[String]}` has no field `m`. Its fields are `n`, `tags`
 # error: 72: `tagz` is not defined. Did you mean `tags`?
 # error: 73: `i32` has no field `x`

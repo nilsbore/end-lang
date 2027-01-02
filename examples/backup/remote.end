@@ -20,7 +20,7 @@ export def remoteStore(address: String, token: String) -> Result[Store, Refused]
         match change(request).send():
         | Ok(response) => Ok(response.body.give)
         | Err(e) => Err(meaning(e))
-    let same = fn(request: Request) => request.share
+    let same = (fn(request: Request) => request.share).dyn
     let binary = "application/octet-stream"
     # These two cannot happen for most of what is asked. If they do, the server is another one than this expects.
     let sure = fn(result: Result[Vec[u8], NotStored | Taken | StoreError]) -> Result[Vec[u8], StoreError] => match result:

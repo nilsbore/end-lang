@@ -154,9 +154,7 @@ A name for several types is of use in a pattern too: `| Err(StoreError(e)) => ..
 It has the traits that all of them have, also if a method changes the value, as in `Iterate[i32]`. So a function can choose between two iterators:
 
 ```python
-def numbers(up: bool) -> Filtered[Range, i32] | Mapped[Range, i32, i32] =
-    if up: range(0, 9).filter(fn(x) => x % 2 == 0)
-    else: range(0, 3).map(fn(x) => x * 2)
+def numbers(up: bool) -> Range | Skipping[Range] = if up: range(0, 9) else: range(0, 9).skip(5)
 
 def main() -> () = print(collect(numbers(true)))
 ```
@@ -345,8 +343,22 @@ def main() -> () =
 - There is no code that turns these checks off
 
 ### Functions Without a Name
-`fn(x) => x + n` can use the variables around it, be stored and returned. One that changes a variable has another type, `mut (A) -> B`. It can only be
-called and passed on, so nothing else can happen to the variable in the meantime.
+`fn(x) => x + n` can use the variables around it, be stored and returned. Each has a type of its own. So `f: (i32) -> i32` takes any type that can be called like this, as `x: Show` takes any with a trait.
+The program calls it directly, and has nothing on the heap, also for `words.items().map(fn(w) => w.len())` or a function that is returned. `dyn (i32) -> i32` is for a list or field with different ones:
+
+```python
+def adder(n: i32) -> (i32) -> i32 = fn(x) => x + n             # one type, which only `adder` knows
+def twice(f: (i32) -> i32) -> (i32) -> i32 = fn(x) => f(f(x))  # any function
+
+def type Button = {label: String, action: dyn () -> String}  # on the heap
+def button(label: String, action: () -> String) -> Button = {label, action.dyn}
+
+def main() -> () =
+    let all: Vec[dyn (i32) -> i32] = [adder(1).dyn, (fn(x) => x * 2).dyn]
+    print(twice(adder(3))(1), all.map(fn(f) => f(5)), button("ok", fn() => "done").label)
+```
+
+One that changes a variable is for a parameter with the type `mut (A) -> B`. It can only be called and passed on, so nothing else can happen to the variable in the meantime.
 
 A function with a name can be a value too. It can ask for less than it gets: `people.map(title)` works if `title` only needs a `{name: String}`.
 It only borrows what it gets. If `eat` takes a `given Tree`, that is `trees.map(fn(tree) => eat(tree.share))`, so that every share is written.
@@ -592,8 +604,8 @@ def type Connection without copy = c
 def lastRow(database: Connection) -> i64 = c                  int64_t raw_lastRow(raw_Connection *database) { ... }
 ```
 
-C can also call a function that it gets as an argument, as long as its own one runs, as in `def each(db: Connection, f: mut (i32) -> bool) -> () = c`.
-With `given`, it can keep the function and call it later, as for `def onClick(button: Widget, f: given () -> ()) -> () = c`.
+C can also call a function that it gets as an argument, as long as its own one runs, as in `def each(db: Connection, f: mut dyn (i32) -> bool) -> () = c`.
+With `given`, it can keep the function and call it later, as for `def onClick(button: Widget, f: given dyn () -> ()) -> () = c`.
 
 The language itself has no pointers and no `unsafe`: whatever could go wrong with memory is in the C files. `clang` checks them against a header that the
 compiler makes from the End module. Packages use the source of the C library, so that it can be compiled for every system. Their `dacapo.toml`

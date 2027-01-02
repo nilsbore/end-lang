@@ -1180,7 +1180,9 @@ impl<'a> BodyChecker<'a> {
         }
         let obligations = (self.obligations.len(), self.deciding.len(), self.unknowns.len());
         let value = self.expr(expr, Some(expected));
-        if matches!(value.kind, ExprKind::Func(..) | ExprKind::Local(_)) {
+        // One in a variable would be on the heap then, for which somebody has to write `.dyn`.
+        let is_dyn = matches!(self.infer.shallow(expected), Ty::Func(..));
+        if matches!(value.kind, ExprKind::Func(..)) || matches!(value.kind, ExprKind::Local(_)) && !is_dyn {
             if let Some(value) = self.wrapped_function(&value, expr, expected, obligations) {
                 return value;
             }
