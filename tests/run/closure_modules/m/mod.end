@@ -5,3 +5,8 @@ export def ops: Vec[dyn (i32) -> i32] = [make(2).dyn, (fn(x) => x - 1).dyn]
 export def twice(f: (T) -> T, x: T) -> T for T: type =
     let g = fn(y: T) => f(f(y))
     g(x)
+# Has another one inside, which changes something and has no type of its own
+export def summed(all: Vec[i32]) -> (i32) -> i32 = fn(x) =>
+    let sum = 0
+    all.each(fn(y) => sum += x * y)
+    sum
