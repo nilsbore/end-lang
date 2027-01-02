@@ -149,7 +149,9 @@ for shape in shapes: print(draw(shape))
 
 - `x: Show` is for every type with the trait, and as fast as `x: T` with `for T: Show`. `a: Show, b: Show` can be two types
 - `-> Show` gives a value on the stack, as fast as if the type was written. Whoever calls it only knows the trait, so the function can change the type later. All of its values need the same type, each such function has one of its own, and a value always moves
-- What it gives can borrow from all arguments, like a function does. It is only for a whole result, as in `-> Show` or `-> Show & {id: i32}`, and not for a method of a trait, or inside of another type. There, it can be `dyn Show`
+- What it gives can borrow from all arguments, like a function does. It is not for a method of a trait. There, it can be `dyn Show`
+- Both also work inside of another type: `f: (T) -> Iterate[U]`, `all: Vec[Show]`, `-> Result[Iterate[Path], AccessError]` and `-> (i32) -> Iterate[i32]`. Each `Show` is one type, so a `Vec[Show]` has values of the same one, and a `Vec[dyn Show]` is for different ones.
+  A result with an error still has to say somewhere what the iterator is. Not possible in a field, in an `A | B` or `dyn`, and in what another function gets, as in `f: (Show) -> i32`, since nothing says who chooses it
 - `dyn` is for when nothing else works: a list or field for types that others can add, such as the views of an interface, or plugins. Before that, think of a parameter `x: Show`, a result `-> Show`, and an `A | B` if all types are known, which needs no heap and is faster.
   Types with functions in them, such as a `Filtered[Range, i32, F]`, can only be written with a `dyn (i32) -> bool` there. So two different ones are a `dyn Iterate[i32]`
 - `x.dyn` makes the value, and then puts it on the heap. Something has to say for which trait, such as the type of a variable, parameter or result. It is always written, also where a `dyn Show` is expected
@@ -1431,7 +1433,7 @@ Rules that are easy to miss:
   can look at it in between, since it is borrowed. That only works for arguments, which `permissions.rs` makes sure of. Nothing else may take the place of such a slice, or the rest of the list would be gone (`is_others_part`). `v[a..b][i]` as a place is a call of `elementOfPart`
 - `dyn Show` is a `Ty::Dyn`, and `x.dyn` an `ExprKind::Dyn`. To the checker of the last form, it is a handle that only the runtime looks into. In fact, it is the address of a `DynBox` of the prelude, with the address of a table and the value. `DynPart` in `emit.rs` has the functions behind it.
   Only `Make` and `Call` turn a handle into a box or the other way around, so they are all that has to be believed. `Env::dyn_methods` is the order of the table, and `Env::no_dyn` says which traits have none. In `borrows.rs` it is like a function value, which can hold what it borrowed
-- The result of `def f() -> Show` is a `Ty::Hidden` with `f` and its type arguments, and `FuncDef::hides` has what is known about it. The checker treats it like a type parameter with this bound, but as something that can have a `Cleanup`, and can borrow. The body is checked against an unknown type, which is `typed::Body::hidden` then.
+- The result of `def f() -> Show` is a `Ty::Hidden` with `f` and its type arguments. There can be several in a result, which `HiddenId::part` counts, and `FuncDef::hides` has what is known about each. The checker treats it like a type parameter with this bound, but as something that can have a `Cleanup`, and can borrow. The body is checked against an unknown type for each, and `typed::Body::hidden` has what they are (`Ty::with_hidden`).
   Only `Program::known` of the code generation looks at that, and everything there has to get its types from it, instead of from `subst`. So other modules depend on the body, and for `changes.rs` such a function is a generic one. `endless_results` finds types that would contain themselves, once all bodies are checked
 - `m[key]` of a `Map` is `m.kept.allValues[m.positionOf(key)]` in the typed tree, and so has the rules of a `Vec`. A loop over a
   `Map` or `Set` goes through positions. `m[key] = value` calls `set`
@@ -1524,7 +1526,7 @@ Rules that are easy to miss:
   Only `mut` and `given` parameters can be changed.
   `x: mut {name: String}` accepts every type with that field
 - `x: Show` is short for `x: T` with `for T: Show`, also as `x: mut Show`, `x: given Iterate[T]` and `x: {id: i32} & Show`. Two of them can have different types, so `a: T, b: T` is for the same one. Everywhere else, a trait is not a type. In the
-  compiler, it is a type parameter at the end that `any_type_with` in `interface.rs` adds (`is_implicit`), which nobody can write in `f[...]`
+  compiler, it is a type parameter at the end that `any_type_with` in `interface.rs` adds (`is_implicit`), which nobody can write in `f[...]`. `Resolver::unnamed` does it for a trait or function type anywhere in the signature, and `Resolver::exactly` turns that off where there can be none. Their bounds are resolved after that, and can add others, as in `(T) -> Iterate[U]`
 
 ### How Compiled Programs Work
 

@@ -191,7 +191,7 @@ impl<'a> Layouts<'a> {
             }
             // The state of a generator: where it goes on, and its variables.
             Ty::Hidden(id, args) => {
-                let slots = self.program.slots(*id, args).ok_or(NOT_KNOWN)?;
+                let slots = self.program.slots(id.func, args).ok_or(NOT_KNOWN)?;
                 let items: Vec<Ty> = std::iter::once(Ty::Prim(Prim::Int(32, true))).chain(slots).collect();
                 let items = self.pack(&mut packer, &items)?;
                 Ok(packer.finish(Kind::Tuple(items)))

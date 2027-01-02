@@ -1,0 +1,50 @@
+# A trait or function type inside of another type, for parameters and results
+def trait Show for T: type = {show: (T) -> String}
+def (Show & i32).show(self: i32) -> String = "i" + self.toString()
+def (Show & bool).show(self: bool) -> String = "b"
+def showAll(items: Vec[Show]) -> String = join(items.map(fn(x) => x.show()), " ")
+def total(r: given Result[Iterate[i32], String]) -> i32 = match r.give:
+    | Ok(it) => it.give.fold(0, fn(a, b) => a + b)
+    | Err(e) => e.len()
+def flat(it: given Iterate[T], f: (T) -> Iterate[U]) -> Iterate[U] for T: type, U: type =
+    for x in it.give: for y in f(x).give: yield y.give
+def flat2(it: given Iterate[T], f: F) -> Iterate[U] for T: type, U: type, F: (T) -> Iterate[U] =
+    for x in it.give: for y in f(x).give: yield y.give
+def pair(p: (Show, Show), q: Option[Show]) -> String = p.show2() + (match q:
+    | Some(x) => x.show()
+    | None => "-")
+def (ShowPair & (A, B)).show2(self: (A, B)) -> String for A: Show, B: Show =
+    let (a, b) = self
+    a.show() + b.show()
+def trait ShowPair for T: type = {show2: (T) -> String}
+def upto(n: i32) -> Iterate[i32] = for i in range(0, n): yield i
+def checked(n: i32) -> Result[Iterate[i32], String] =
+    if n < 0: return Err("negative")
+    Ok(upto(n))
+def lines(n: i32) -> Result[Iterate[String], {message: String}] =
+    let all = checked(n).mapErr(fn(e) => {message = e})?
+    Ok(all.give.map(fn(x) => x.toString() + "!"))
+def maker(k: i32) -> (i32) -> Iterate[i32] = fn(n) => upto(n + k)
+def both(n: i32) -> (Iterate[i32], (i32) -> i32, Show) = (range(0, n), fn(x) => x + n, n)
+def some(b: bool) -> Option[Show] = if b: Some(7) else: None
+def many(n: i32) -> Vec[Show] = [n, n + 1]
+def gen(x: T, n: i32) -> Option[Iterate[T]] for T: type = if n == 0: None else: Some([x.share].give.taken())
+def main() -> () =
+    print(showAll([1, 2]), total(Ok([1, 2].items())))
+    print(collect(flat([1, 2, 3].items(), upto)), collect(flat([1, 2].items(), fn(n) => [n, n * 2].give.taken())))
+    print(collect(flat2([1, 2, 3].items(), upto)))
+    print(pair((1, true), Some(3)), pair((1, 2), q = Some(true)))
+    match checked(3):
+    | Ok(it) => print(collect(it.share))
+    | Err(e) => print(e)
+    print(match checked(-3):
+        | Ok(_) => "ok"
+        | Err(e) => e)
+    match lines(2):
+    | Ok(it) => print(collect(it.share))
+    | Err({message}) => print(message)
+    print(collect(maker(1)(3)), collect(flat([1, 2].items(), maker(2))))
+    let (it, f, s) = both(3).give
+    print(collect(it.give), f(1), s.show())
+    print(some(true).map(fn(x) => x.show()).or("none"), many(4).map(fn(x) => x.show()), showAll(many(1)))
+    print(gen("a", 1).map(fn(it) => collect(it.share)))

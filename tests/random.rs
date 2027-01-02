@@ -1411,7 +1411,7 @@ fn make(seed: u64, path: &Path) -> Result<Program, String> {
             };
             lines.extend([(format!("    let {} = {}", lent, lent_code), 0), (format!("    let {} = {}", own, own_code), 0)]);
             let call = format!("case{}({}, {}.share)", index, lent, own);
-            lines.push((if index % 4 == 1 { format!("    for line in {}: print(line)", call) } else { format!("    printAhead({})", call) }, 0));
+            lines.push((if index % 8 == 1 { format!("    for line in {}: print(line)", call) } else if index % 8 == 5 { format!("    printThrough({})", call) } else { format!("    printAhead({})", call) }, 0));
             lines.push((format!("    print(sumT({}) + sumT({}))", lent, own), 0));
         }
         let source: String = lines.iter().map(|(line, _)| format!("{}\n", line)).collect();

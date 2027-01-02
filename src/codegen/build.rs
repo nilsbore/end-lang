@@ -841,7 +841,7 @@ impl Builder<'_, '_> {
                 let found = Infer::erased(env).implementation(&ty, &trait_);
                 if let (Ok(Implementation::Bound(_)), Ty::Hidden(id, args)) = (&found, &ty) {
                     // All that is known about it is that it is an `Iterate`.
-                    let instance = Instance::Next(*id, args.clone());
+                    let instance = Instance::Next(id.func, args.clone());
                     let signature = self.module.signature(&instance);
                     return Ok((Callee::Func(self.reference(instance)?, false), signature));
                 }

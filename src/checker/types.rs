@@ -126,13 +126,28 @@ pub enum Ty {
     Dyn(Box<TraitRef>),
     /// What a function with a result such as `-> Show` gives, with these type arguments. Nobody else knows more than `FuncDef::hides` says. Only code
     /// generation looks up which type it is (`Program::known`).
-    Hidden(FuncId, Vec<Ty>),
+    Hidden(HiddenId, Vec<Ty>),
     /// Not known yet. Only exists while a body is being checked.
     Meta(usize),
     /// The type of `return`, which never produces a value.
     Never,
     /// Stands in after an error was reported, and is compatible with everything.
     Error,
+}
+
+/// One of the types that only the function itself knows, as in `-> Show` or `-> Result[Iterate[i32], String]`. They are counted in the order in which the signature has them.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct HiddenId {
+    pub func: FuncId,
+    pub part: usize,
+}
+
+/// What others know about such a type, and how that is written.
+#[derive(Clone, Debug)]
+pub struct HiddenPart {
+    pub bound: Bound,
+    pub written: String,
+    pub span: Span,
 }
 
 /// A function without a name, and where it is: the function or constant around it, with the type arguments of that.
@@ -436,6 +451,14 @@ impl Ty {
         self.map(&mut |ty| match ty {
             Ty::Held(Hold::MutParam, inner) => Some(Ty::held(Hold::MutParam, inner.erased())),
             Ty::Held(_, inner) => Some(inner.erased()),
+            _ => None,
+        })
+    }
+
+    /// The result of a function, with what it really gives in place of what others do not know.
+    pub fn with_hidden(&self, found: &[Ty]) -> Ty {
+        self.map(&mut |ty| match ty {
+            Ty::Hidden(id, _) => found.get(id.part).cloned(),
             _ => None,
         })
     }
@@ -812,8 +835,8 @@ pub struct FuncDef {
     pub params: Vec<ParamDef>,
     pub result: Ty,
     pub result_permission: Option<Permission>,
-    /// For a result such as `-> Show`, which is a `Ty::Hidden`: what others know about it.
-    pub hides: Option<Bound>,
+    /// For a result with a `Ty::Hidden` in it: what others know about each.
+    pub hides: Vec<HiddenPart>,
     /// The parameters that a borrowed result, or a `ref` in it, comes from. `None` if it can be
     /// any of them.
     pub origins: Option<Vec<Place>>,
@@ -991,7 +1014,8 @@ impl Env {
     /// If all that is known about the result of a function is that it is an iterator. Nobody would call one for anything else.
     pub fn gives_iterator(&self, id: FuncId) -> bool {
         let iterate = self.prelude_trait("Iterate");
-        self.func(id).hides.iter().flat_map(|bound| &bound.traits).any(|trait_| Some(trait_.id) == iterate)
+        let def = self.func(id);
+        matches!(def.result, Ty::Hidden(..)) && def.hides[0].bound.traits.iter().any(|trait_| Some(trait_.id) == iterate)
     }
 
     /// Whether variables of this type keep their values until the end of their block. Besides those with a `Cleanup`, these are the ones
@@ -1261,7 +1285,7 @@ impl Env {
             Ty::Held(Hold::MutParam, ty) => format!("mut {}", self.symbol(ty)),
             // Only what a function with a `yield` gives has no other name.
             Ty::Hidden(id, args) => {
-                let name = format!("{}.{}^state", self.modules[id.module].path, self.full_name(*id));
+                let name = format!("{}.{}^state", self.modules[id.func.module].path, self.full_name(id.func));
                 if args.is_empty() { name } else { format!("{}[{}]", name, list(args)) }
             }
             Ty::Dyn(trait_) => {
@@ -1340,8 +1364,8 @@ impl Env {
             Ty::Named(id, args) => named(*id, args),
             Ty::Dyn(trait_) => format!("dyn {}", self.show_trait_of(ty, trait_)),
             Ty::Hidden(id, args) => {
-                let def = self.func(*id);
-                let Some(bound) = def.hides.as_ref().map(|bound| bound.subst(args)) else { return def.name.clone() };
+                let def = self.func(id.func);
+                let Some(bound) = def.hides.get(id.part).map(|part| part.bound.subst(args)) else { return def.name.clone() };
                 let of_type = |ty: &Ty| match ty {
                     Ty::Func(params, result) => format!("({}) -> {}", list(params), self.show(result)),
                     ty => self.show(ty),

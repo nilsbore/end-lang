@@ -17,6 +17,7 @@ export def several: Vec[dyn Show] = [hidden(1), Point(x = 2).dyn]
 
 # That is a part of this one.
 export def around(n: i32) -> Show = (wrapped(n), 1)
+export def perhaps(n: i32) -> Option[Show] = if n > 1: Some(wrapped(n)) else: None
 
 export def area(shape: Shape) -> i32 = match shape:
     | Circle(r) => 3 * r * r

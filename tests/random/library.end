@@ -195,6 +195,13 @@ def behindEither(t: given Tree, kept: mut Vec[Tree]) -> Tree =
     let _ = cap(old.total() + now.total())
     kept.mut.push(old.give.back())
     now.give.back()
+# A part of the result is only known as an iterator, and so is what a function gives that it gets.
+def perhaps(it: given Iterate[String], b: bool) -> Option[(Iterate[String], i32)] = if b: Some((it.give, 1)) else: None
+def repeated(n: i32, f: (i32) -> Iterate[String]) -> Iterate[String] =
+    for i in range(0, n): for line in f(i).give: yield line
+def printThrough(it: given Iterate[String]) -> () =
+    let Some((it, n)) = perhaps(it.give, true).give else: return ()
+    for line in repeated(n, fn(_) => it.share).give: print(line)
 # Another owner of a generator goes on by itself, and nobody sees what it changes.
 def printAhead(it: given Iterate[String]) -> () =
     let count = 0

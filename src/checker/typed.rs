@@ -79,7 +79,7 @@ pub struct Body {
     pub locals: Vec<Local>,
     pub value: Expr,
     /// The type that others only know as `FuncDef::hides`, with the type parameters of the function.
-    pub hidden: Option<Ty>,
+    pub hidden: Vec<Ty>,
     /// The type of the values that a generator gives. Then `value` has none, and nobody knows `hidden` yet.
     pub yields: Option<Ty>,
     /// Each `const` in it, like a function without parameters that is only called once, by the compiler. Of what is around it, it only captures variables for

@@ -33,7 +33,7 @@ pub fn verify(checked: &Checked) {
 fn end_of(def: &FuncDef, body: &Body) -> Ty {
     match &body.yields {
         Some(_) => Ty::unit(),
-        None => body.hidden.clone().unwrap_or_else(|| def.given()),
+        None => def.given().with_hidden(&body.hidden),
     }
 }
 

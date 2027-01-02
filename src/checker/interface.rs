@@ -81,6 +81,10 @@ pub struct Resolver<'a> {
     pub aliases: Vec<(String, Ty)>,
     /// Inside the type of a result, the origins of each `ref`.
     origins: Option<Vec<Option<Spanned<Place>>>>,
+    /// In the signature of a function, where a trait or `(A) -> B` stands for some type with that.
+    unnamed: Option<Unnamed>,
+    /// Why there can be none here.
+    is_exact: Option<&'static str>,
     /// Directly in the definition of a type, the private fields so far.
     private: Option<BTreeSet<String>>,
     /// This is a bound, and what was after the `fields` or `tuple` in it.
@@ -89,6 +93,18 @@ pub struct Resolver<'a> {
     pub claims: Claims,
     pub errors: Vec<Diagnostic>,
     pub index: Index,
+}
+
+const IN_DYN: &str = "a `dyn` has to say exactly what it takes and gives";
+const IN_BOUND: &str = "only parameters and results of functions can have one in their type";
+
+/// The types in a signature of which only a trait or function type is written.
+struct Unnamed {
+    /// In a parameter, each is a type parameter. In the result, it is a type that only this function knows.
+    of: Option<(FuncId, Vec<Ty>)>,
+    /// The parameter that they are in.
+    item: String,
+    found: Vec<(Arc<str>, Spanned<Type>)>,
 }
 
 /// The parts of an intersection as it was written.
@@ -121,6 +137,8 @@ impl<'a> Resolver<'a> {
             is_bound: false,
             of_parts: None,
             origins: None,
+            unnamed: None,
+            is_exact: None,
             private: None,
             claims: Claims::default(),
             errors: Vec::new(),
@@ -155,7 +173,63 @@ impl<'a> Resolver<'a> {
             return (self.held(permission, inner, &ty.1), Vec::new());
         }
         if let Type::Union(types) = &ty.0 {
-            return (self.union(types), Vec::new());
+            return (self.exactly("each type in an `A | B` has to be known", |resolver| resolver.union(types)), Vec::new());
+        }
+        // For what comes after it, this is a type like all others, and no bound.
+        let is_bound = std::mem::take(&mut self.is_bound);
+        let found = self.value_of_parts(ty);
+        self.is_bound = is_bound;
+        found
+    }
+
+    /// Nothing in there can be written with only a trait, for this reason.
+    fn exactly<U>(&mut self, because: &'static str, resolve: impl FnOnce(&mut Self) -> U) -> U {
+        let around = (self.unnamed.take(), self.is_exact.replace(because));
+        let result = resolve(self);
+        (self.unnamed, self.is_exact) = around;
+        result
+    }
+
+    /// Some type with this trait, or that can be called like this. What that has to have is resolved later.
+    fn unnamed(&mut self, ty: &Spanned<Type>) -> Option<Ty> {
+        self.unnamed.as_ref()?;
+        let (written, _) = self.any_type_with(ty)?;
+        let written = written.clone();
+        let explicit = self.params.len();
+        let unnamed = self.unnamed.as_mut().expect("it was just looked at");
+        let index = unnamed.found.len();
+        let text = written.0.to_string();
+        let is_new = |name: &str, unnamed: &Unnamed| !unnamed.found.iter().any(|(other, _)| **other == *name);
+        // The second `Show` in `(a: Show, b: Show)` is called `Show of b` in errors.
+        let more = (2..).map(|count| format!("{} {} of {}", text, count, unnamed.item));
+        let names = [text.clone(), format!("{} of {}", text, unnamed.item)].into_iter().chain(more);
+        let name: Arc<str> = names.into_iter().find(|name| is_new(name, unnamed)).expect("there are endless ones").into();
+        let result = match &unnamed.of {
+            Some((func, args)) => Ty::Hidden(HiddenId { func: *func, part: index }, args.clone()),
+            None => Ty::Param(Param { index: explicit + index, name: name.clone(), is_function: is_function(&written.0) }),
+        };
+        unnamed.found.push((name, written));
+        Some(result)
+    }
+
+    /// What these types have to have. The bound of one can have others in it, as in `(T) -> Iterate[U]`.
+    fn unnamed_bounds(&mut self) -> Vec<(Arc<str>, Spanned<Type>, Bound)> {
+        let mut bounds = Vec::new();
+        while let Some((name, written)) = self.unnamed.as_ref().and_then(|unnamed| unnamed.found.get(bounds.len())).cloned() {
+            let ty = match &self.unnamed.as_ref().expect("it was just looked at").of {
+                Some((func, args)) => Ty::Hidden(HiddenId { func: *func, part: bounds.len() }, args.clone()),
+                None => Ty::Param(Param { index: self.params.len() + bounds.len(), name: name.clone(), is_function: is_function(&written.0) }),
+            };
+            let bound = self.bound_of(ty, &written);
+            bounds.push((name, written, bound));
+        }
+        self.unnamed = None;
+        bounds
+    }
+
+    fn value_of_parts(&mut self, ty: &Spanned<Type>) -> (Ty, Vec<(TraitRef, Span)>) {
+        if let Some(ty) = self.unnamed(ty) {
+            return (ty, Vec::new());
         }
         let mut parts = Parts::default();
         self.parts(ty, &mut parts);
@@ -174,13 +248,8 @@ impl<'a> Resolver<'a> {
                 (result, traits)
             }
             None => {
-                self.error(
-                    format!(
-                        "`{0}` is a trait, and only the whole type of a parameter, or of what a function gives, can be one. Use a type parameter here: `T` with `for T: {0}`, or `dyn {0}` for a value on the heap",
-                        ty.0
-                    ),
-                    &ty.1,
-                );
+                let because = self.is_exact.unwrap_or(IN_BOUND);
+                self.error(format!("`{0}` is a trait, and cannot be a type here, because {1}. Use a type parameter: `T` with `for T: {0}`, or `dyn {0}` for a value on the heap", ty.0, because), &ty.1);
                 (Ty::Error, Vec::new())
             }
         }
@@ -426,13 +495,15 @@ impl<'a> Resolver<'a> {
             }
             Type::Dyn(inner) if matches!(inner.0, Type::Func(..)) => {
                 let Type::Func(params, result) = &inner.0 else { unreachable!("it was just looked at") };
-                let params = params.iter().map(|ty| self.function_param(ty)).collect();
-                let result = Box::new(self.value(result));
-                self.set_base(parts, Ty::Func(params, result), span);
+                let ty = self.exactly(IN_DYN, |resolver| {
+                    let params = params.iter().map(|ty| resolver.function_param(ty)).collect();
+                    Ty::Func(params, Box::new(resolver.value(result)))
+                });
+                self.set_base(parts, ty, span);
             }
             Type::Dyn(inner) => {
                 let mut found = Parts::default();
-                self.parts(inner, &mut found);
+                self.exactly(IN_DYN, |resolver| resolver.parts(inner, &mut found));
                 let traits = std::mem::take(&mut found.traits);
                 let is_failed = found.failed;
                 match (&traits[..], self.combine(found)) {
@@ -486,7 +557,7 @@ impl<'a> Resolver<'a> {
             }
             Type::Func(params, result) => {
                 let is_bound = self.is_bound;
-                let params = params.iter().map(|ty| self.function_param(ty)).collect();
+                let params = self.exactly("this is what another function gets, and nothing says who chooses the type", |resolver| params.iter().map(|ty| resolver.function_param(ty)).collect());
                 let result = Box::new(self.value(result));
                 if !is_bound {
                     self.error(format!("each function has a type of its own, and `{}` is only what a parameter or result asks for. Write `dyn {0}` for any of them, which are on the heap", ty), span);
@@ -842,14 +913,14 @@ impl<'a> Resolver<'a> {
             .enumerate()
             .map(|(index, arg)| {
                 let bound = self.bound(first + index, &arg.ty);
-                let parts = self.of_parts.take().map(|(kind, part)| (kind, self.part_bound(&part)));
+                let parts = self.of_parts.take().map(|(kind, part)| (kind, self.exactly(IN_BOUND, |resolver| resolver.part_bound(&part))));
                 GenericParam {
                     name: self.params[first + index].name.clone(),
                     is_size: self.params[first + index].is_size,
                     parts,
                     bound,
                     is_implicit: false,
-                    default: self.own_default(arg, index, first),
+                    default: self.exactly(IN_BOUND, |resolver| resolver.own_default(arg, index, first)),
                     written: Written { module: self.module, span: arg.name_span.start..arg.ty.1.end },
                 }
             })
@@ -1121,23 +1192,18 @@ impl<'a> Resolver<'a> {
     /// `generics` are those of the surrounding `open` block.
     fn func_def(&mut self, id: FuncId, func: &ast::Func, mut generics: Vec<GenericParam>) -> FuncDef {
         self.params = generics.iter().map(TypeParam::of).collect();
+        // For `x: Show`. The function can be for any type with that, as with `x: T` and `for T: Show`.
+        self.unnamed = Some(Unnamed { of: None, item: func.ident.clone(), found: Vec::new() });
         generics.extend(self.generics(&func.generics));
         let mut params: Vec<ParamDef> = Vec::new();
-        // For `x: Show`. The function can be for any type with that, as with `x: T` and `for T: Show`.
-        let mut unnamed: Vec<(Arc<str>, &Spanned<Type>)> = Vec::new();
         for item in &func.args {
             if params.iter().any(|param| param.name.as_ref() == Some(&item.name)) {
                 self.error(format!("parameter `{}` is repeated", item.name), &item.name_span);
             }
+            self.unnamed.as_mut().expect("it was just made").item = item.name.clone();
             let (ty, permission) = match self.any_type_with(&item.ty) {
                 Some((written, permission)) => {
-                    let same = |(other, _): &&(Arc<str>, _)| **other == *written.0.to_string();
-                    let name: Arc<str> = match unnamed.iter().find(same) {
-                        Some(_) => format!("{} of {}", written.0, item.name).into(),
-                        None => written.0.to_string().into(),
-                    };
-                    let ty = Ty::Param(Param { index: self.params.len() + unnamed.len(), name: name.clone(), is_function: is_function(&written.0) });
-                    unnamed.push((name, written));
+                    let ty = self.value(&written.clone());
                     match permission {
                         // Not a variable with a function, but a function that can change what it captured.
                         Some(Permission { kind: PermissionKind::Mut, .. }) if is_function(&written.0) => (Ty::held(Hold::Mut, ty), None),
@@ -1149,43 +1215,42 @@ impl<'a> Resolver<'a> {
             self.origins(&permission, &func.args);
             params.push(ParamDef { name: Some(item.name.clone()), span: item.name_span.start..item.ty.1.end, ty, permission });
         }
+        // They are never in the scope, where these names mean the traits.
+        for (name, ty, bound) in self.unnamed_bounds() {
+            let written = Written { module: self.module, span: ty.1 };
+            generics.push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: true, written, default: None });
+        }
         let (rtn, must_use) = self.without_must_use(&func.rtn);
         let names: Vec<_> = func.args.iter().map(|param| &param.name[..]).collect();
         // `-> Show` is some type with that, which nobody else knows.
-        let hidden = self.any_type_with(&rtn).map(|(written, permission)| (written.clone(), permission));
-        let (mut result, result_permission, origins) = match &hidden {
-            Some(_) => (Ty::Error, None, None),
+        let args = generics.iter().enumerate().map(|(index, param)| Ty::Param(param.param(index))).collect();
+        self.unnamed = Some(Unnamed { of: Some((id, args)), item: func.ident.clone(), found: Vec::new() });
+        let whole = self.any_type_with(&rtn).map(|(written, permission)| (written.clone(), permission));
+        let (mut result, result_permission, origins) = match &whole {
+            Some((written, _)) => (self.value(written), None, None),
             None => self.result(&rtn, &names),
         };
+        let hides = self.unnamed_bounds().into_iter().map(|(_, ty, bound)| HiddenPart { bound, written: ty.0.to_string(), span: ty.1 });
+        let mut hides: Vec<HiddenPart> = hides.collect();
         if must_use && result.is_unit() {
             self.error(format!("`{}` has no result that could be used", func.ident), &func.rtn.1);
         }
-        // They are never in the scope, where these names mean the traits.
-        for (name, ty) in unnamed {
-            let bound = self.bound_of(Ty::Param(Param { index: generics.len(), name: name.clone(), is_function: is_function(&ty.0) }), ty);
-            let written = Written { module: self.module, span: ty.1.clone() };
-            generics.push(GenericParam { name, bound, parts: None, is_size: false, is_implicit: true, written, default: None });
-        }
-        let mut hides = None;
-        if let Some((written, permission)) = hidden {
-            let problem = if is_function(&written.0) && matches!(permission, Some(Permission { kind: PermissionKind::Mut, .. })) {
-                Some("a function that changes what it captured cannot be returned yet".to_string())
-            } else if permission.is_some() && is_function(&written.0) {
-                Some(format!("a function that is made here is always a value of its own, which can still borrow from the parameters. Write `-> {0}`, or `-> ref dyn {0}` for one that was there before", written.0))
-            } else if permission.is_some() {
-                Some(format!("what is only known as `{0}` is always a value of its own, which can still borrow from the parameters. Write `-> {0}`", written.0))
-            } else if func.rest.is_some() {
-                Some(format!("a function with any number of arguments cannot hide the type of its result yet. Write the type, or `dyn {}`", written.0))
-            } else if func.is_test {
-                Some("a test gives nothing, or a `Result`".to_string())
-            } else {
-                None
+        if let Some(first) = hides.first() {
+            let (written, permission) = match whole {
+                Some((written, permission)) => (written.0.to_string(), permission.map(|permission| (permission.kind, is_function(&written.0)))),
+                None => (first.written.clone(), None),
             };
-            if let Some(problem) = problem {
+            let problem = match permission {
+                Some((PermissionKind::Mut, true)) => "a function that changes what it captured cannot be returned yet".to_string(),
+                Some((_, true)) => format!("a function that is made here is always a value of its own, which can still borrow from the parameters. Write `-> {0}`, or `-> ref dyn {0}` for one that was there before", written),
+                Some(_) => format!("what is only known as `{0}` is always a value of its own, which can still borrow from the parameters. Write `-> {0}`", written),
+                None if func.rest.is_some() => format!("a function with any number of arguments cannot hide the type of its result yet. Write the type, or `dyn {}`", written),
+                None if func.is_test => "a test gives nothing, or a `Result`".to_string(),
+                None => String::new(),
+            };
+            if !problem.is_empty() {
                 self.error(problem, &func.rtn.1);
-            } else {
-                result = Ty::Hidden(id, generics.iter().enumerate().map(|(index, param)| Ty::Param(param.param(index))).collect());
-                hides = Some(self.bound_of(result.clone(), &written));
+                (result, hides) = (Ty::Error, Vec::new());
             }
         }
         FuncDef {
@@ -1520,9 +1585,9 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
             let message = "a method of a trait cannot have a default, since code that only knows the trait would not see it. Write another function that calls this one";
             resolver.error(message, default);
         }
-        if let (Owner::Impl(_), Some(_)) = (&func.owner, &func.hides) {
+        if let (Owner::Impl(_), false) = (&func.owner, func.hides.is_empty()) {
             resolver.error("the result of this method has the type that its trait says, and nobody else would know this one. Write the type", &item.func.rtn.1);
-            (func.result, func.hides) = (Ty::Error, None);
+            (func.result, func.hides) = (Ty::Error, Vec::new());
         }
         if let Owner::Impl(id_) = func.owner {
             let methods = &mut impls[id_.index].methods;
@@ -1537,8 +1602,17 @@ pub fn interface(module: usize, names: &[Names]) -> (Interface, Vec<Diagnostic>)
             add_implicit_generics(module, &mut func, &types);
         }
         // Those without a name came last.
-        if let Ty::Hidden(_, args) = &mut func.result {
-            *args = func.generics.iter().enumerate().map(|(index, param)| Ty::Param(param.param(index))).collect();
+        if !func.hides.is_empty() {
+            let all: Vec<Ty> = func.generics.iter().enumerate().map(|(index, param)| Ty::Param(param.param(index))).collect();
+            let with_all = |ty: &Ty| ty.map(&mut |ty| match ty {
+                Ty::Hidden(id, _) => Some(Ty::Hidden(*id, all.clone())),
+                _ => None,
+            });
+            func.result = with_all(&func.result);
+            for part in &mut func.hides {
+                part.bound.ty = part.bound.ty.as_ref().map(with_all);
+                part.bound.traits.iter_mut().flat_map(|trait_| &mut trait_.args).for_each(|arg| *arg = with_all(arg));
+            }
         }
         funcs.push(func);
     }
